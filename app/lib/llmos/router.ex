@@ -1,0 +1,241 @@
+defmodule LlmOs.Router do
+  @moduledoc """
+  The machine's only interface:
+
+      GET  /                       built-in chat page
+      GET  /healthz                liveness (200 as soon as the server is up)
+      GET  /v1/models              OpenAI-compatible model list
+      POST /v1/chat/completions    OpenAI-compatible chat, SSE when "stream": true
+      GET  /v1/llmos/status        model, memory and last-generation numbers
+  """
+  use Plug.Router
+
+  @external_resource Path.expand("../../priv/index.html", __DIR__)
+  @index File.read!(Path.expand("../../priv/index.html", __DIR__))
+  @max_body 1_000_000
+  @idle_timeout 600_000
+
+  plug(:match)
+  plug(:dispatch)
+
+  get "/" do
+    conn |> put_resp_content_type("text/html") |> send_resp(200, @index)
+  end
+
+  get "/healthz" do
+    send_resp(conn, 200, "ok\n")
+  end
+
+  get "/v1/models" do
+    st = LlmOs.Engine.status()
+    data = if st.status == "ready", do: [%{id: model_id(st), object: "model", created: 0, owned_by: "llm-os"}], else: []
+    json(conn, 200, %{object: "list", data: data})
+  end
+
+  get "/v1/llmos/status" do
+    st = LlmOs.Engine.status()
+
+    json(conn, 200, %{
+      engine: st,
+      nif: if(LlmOs.Native.loaded?(), do: Map.new(LlmOs.Native.info()), else: nil),
+      uptime_s: LlmOs.System.uptime(),
+      memory: %{
+        rss_kb: LlmOs.System.rss_kb(),
+        peak_rss_kb: LlmOs.System.peak_rss_kb(),
+        erlang_total_kb: div(:erlang.memory(:total), 1024),
+        meminfo_kb: LlmOs.System.meminfo()
+      },
+      schedulers: System.schedulers_online()
+    })
+  end
+
+  post "/v1/chat/completions" do
+    with {:ok, body, conn} <- read_all(conn),
+         {:ok, %{} = req} <- decode(body),
+         {:ok, prompt} <- LlmOs.ChatTemplate.render(req["messages"]),
+         {:ok, opts} <- gen_opts(req) do
+      st = LlmOs.Engine.status()
+
+      case st.status do
+        "ready" -> chat(conn, req, prompt, opts, model_id(st))
+        "loading" -> error(conn, 503, "model is still loading", "model_loading")
+        _ -> error(conn, 503, "model unavailable: #{st.error}", "model_unavailable")
+      end
+    else
+      {:error, msg} when is_binary(msg) -> error(conn, 400, msg, "invalid_request_error")
+      {:ok, _not_a_map} -> error(conn, 400, "request body must be a JSON object", "invalid_request_error")
+      _ -> error(conn, 400, "invalid request", "invalid_request_error")
+    end
+  end
+
+  match _ do
+    error(conn, 404, "no such route", "not_found")
+  end
+
+  # ------------------------------------------------------------------- chat
+
+  defp chat(conn, req, prompt, opts, model) do
+    case LlmOs.Engine.generate(prompt, opts) do
+      {:ok, ref} ->
+        id = "chatcmpl-" <> Base.encode16(:crypto.strong_rand_bytes(8), case: :lower)
+        created = System.os_time(:second)
+        base = %{id: id, created: created, model: model}
+
+        if req["stream"] == true do
+          stream(conn, ref, base, get_in(req, ["stream_options", "include_usage"]) == true)
+        else
+          complete(conn, ref, base)
+        end
+
+      {:error, reason} ->
+        error(conn, 503, "engine: #{inspect(reason)}", "model_unavailable")
+    end
+  end
+
+  defp complete(conn, ref, base) do
+    case collect(ref, []) do
+      {:ok, text, reason, stats} ->
+        json(
+          conn,
+          200,
+          Map.merge(base, %{
+            object: "chat.completion",
+            choices: [%{index: 0, message: %{role: "assistant", content: text}, finish_reason: finish(reason)}],
+            usage: usage(stats),
+            llmos: stats
+          })
+        )
+
+      {:error, msg} ->
+        error(conn, 500, msg, "server_error")
+    end
+  end
+
+  defp collect(ref, acc) do
+    receive do
+      {:llmos, ^ref, {:token, t}} -> collect(ref, [t | acc])
+      {:llmos, ^ref, {:done, reason, stats}} -> {:ok, acc |> Enum.reverse() |> IO.iodata_to_binary(), reason, stats}
+      {:llmos, ^ref, {:error, msg}} -> {:error, msg}
+    after
+      @idle_timeout ->
+        LlmOs.Engine.cancel(ref)
+        {:error, "generation timed out"}
+    end
+  end
+
+  defp stream(conn, ref, base, include_usage?) do
+    conn =
+      conn
+      |> put_resp_content_type("text/event-stream")
+      |> put_resp_header("cache-control", "no-cache")
+      |> put_resp_header("x-accel-buffering", "no")
+      |> send_chunked(200)
+
+    chunk0 = Map.merge(base, %{object: "chat.completion.chunk"})
+
+    case sse(conn, Map.put(chunk0, :choices, [%{index: 0, delta: %{role: "assistant", content: ""}, finish_reason: nil}])) do
+      {:ok, conn} -> stream_loop(conn, ref, chunk0, include_usage?)
+      {:error, _} -> abandon(conn, ref)
+    end
+  end
+
+  defp stream_loop(conn, ref, chunk0, include_usage?) do
+    receive do
+      {:llmos, ^ref, {:token, t}} ->
+        case sse(conn, Map.put(chunk0, :choices, [%{index: 0, delta: %{content: t}, finish_reason: nil}])) do
+          {:ok, conn} -> stream_loop(conn, ref, chunk0, include_usage?)
+          {:error, _} -> abandon(conn, ref)
+        end
+
+      {:llmos, ^ref, {:done, reason, stats}} ->
+        last = Map.merge(chunk0, %{choices: [%{index: 0, delta: %{}, finish_reason: finish(reason)}], llmos: stats})
+
+        with {:ok, conn} <- sse(conn, last),
+             {:ok, conn} <- maybe_usage(conn, chunk0, stats, include_usage?),
+             {:ok, conn} <- Plug.Conn.chunk(conn, "data: [DONE]\n\n") do
+          conn
+        else
+          _ -> conn
+        end
+
+      {:llmos, ^ref, {:error, msg}} ->
+        _ = sse(conn, %{error: %{message: msg, type: "server_error"}})
+        conn
+    after
+      @idle_timeout -> abandon(conn, ref)
+    end
+  end
+
+  defp maybe_usage(conn, _chunk0, _stats, false), do: {:ok, conn}
+  defp maybe_usage(conn, chunk0, stats, true), do: sse(conn, Map.merge(chunk0, %{choices: [], usage: usage(stats)}))
+
+  # The client went away: stop burning CPU on its answer.
+  defp abandon(conn, ref) do
+    LlmOs.Engine.cancel(ref)
+    conn
+  end
+
+  defp sse(conn, payload), do: Plug.Conn.chunk(conn, ["data: ", JSON.encode!(payload), "\n\n"])
+
+  # ---------------------------------------------------------------- helpers
+
+  defp read_all(conn, acc \\ []) do
+    case Plug.Conn.read_body(conn, length: @max_body) do
+      {:ok, body, conn} -> {:ok, IO.iodata_to_binary([acc, body]), conn}
+      {:more, _partial, _conn} -> {:error, "request body larger than #{@max_body} bytes"}
+      {:error, _} -> {:error, "could not read request body"}
+    end
+  end
+
+  defp decode(body) do
+    case JSON.decode(body) do
+      {:ok, v} -> {:ok, v}
+      {:error, _} -> {:error, "request body is not valid JSON"}
+    end
+  end
+
+  defp gen_opts(req) do
+    max = req["max_completion_tokens"] || req["max_tokens"]
+
+    opts =
+      %{}
+      |> put_num(:max_tokens, max, &(is_integer(&1) and &1 > 0))
+      |> put_num(:temperature, req["temperature"], &(is_number(&1) and &1 >= 0))
+      |> put_num(:top_p, req["top_p"], &(is_number(&1) and &1 > 0 and &1 <= 1))
+      |> put_num(:top_k, req["top_k"], &(is_integer(&1) and &1 >= 0))
+      |> put_num(:seed, req["seed"], &(is_integer(&1) and &1 >= 0))
+      |> put_num(:repeat_penalty, req["repeat_penalty"], &(is_number(&1) and &1 > 0))
+
+    case opts do
+      {:error, _} = e -> e
+      opts -> {:ok, opts}
+    end
+  end
+
+  defp put_num({:error, _} = e, _k, _v, _ok?), do: e
+  defp put_num(opts, _k, nil, _ok?), do: opts
+  defp put_num(opts, k, v, ok?), do: if(ok?.(v), do: Map.put(opts, k, v), else: {:error, "invalid value for #{k}"})
+
+  defp usage(s) do
+    p = trunc(s["prompt_tokens"])
+    c = trunc(s["completion_tokens"])
+    %{prompt_tokens: p, completion_tokens: c, total_tokens: p + c}
+  end
+
+  defp finish(:stop), do: "stop"
+  defp finish(:length), do: "length"
+  defp finish(:cancelled), do: "stop"
+
+  defp model_id(st) do
+    case st.model["name"] do
+      n when is_binary(n) and n != "" -> n |> String.downcase() |> String.replace(" ", "-")
+      _ -> "llmos-model"
+    end
+  end
+
+  defp json(conn, status, payload) do
+    conn |> put_resp_content_type("application/json") |> send_resp(status, JSON.encode!(payload))
+  end
+
+  defp error(conn, status, message, type), do: json(conn, status, %{error: %{message: message, type: type}})
+end

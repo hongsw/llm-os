@@ -1,0 +1,68 @@
+#!/usr/bin/env bash
+# build.sh [images|release|initramfs|kernel-linux|kernel-asterinas|all]
+#
+# Builds the llm-os image on an x86-64 Linux host with Docker (buildx).
+#   images            the two upstream base stages (slow once: ~15 min cold)
+#   release           NIF + relinked beam.smp + mix release  -> build/out, build/rootfs
+#   initramfs         build/initramfs.cpio.gz
+#   kernel-linux      stock Linux reference kernel            -> build/vmlinux-m0
+#   kernel-asterinas  Asterinas + upstream patches            -> build/asterinas/aster-nix-osdk-bin
+#   all               everything above (default)
+#
+# Environment: NIF_FEATURES (default "llm llama"; "" builds the add/echo NIF only),
+# NIF_TARGET_CPU (default x86-64-v3), JOBS (default 8), BUILD (default build).
+set -euo pipefail
+cd "$(dirname "$0")/.."
+UP=upstream/elixir_unikernel
+BUILD=${BUILD:-build}
+JOBS=${JOBS:-8}
+NIF_FEATURES=${NIF_FEATURES-llm llama}
+NIF_TARGET_CPU=${NIF_TARGET_CPU:-x86-64-v3}
+# Pins, read from the upstream Makefile so there is one source of truth.
+pin() { sed -n "s/^$1 *?= *//p" "$UP/Makefile" | head -1; }
+OTP_TAG=$(pin OTP_TAG); ELIXIR_TAG=$(pin ELIXIR_TAG); ALPINE=$(pin ALPINE); ASTERINAS_REF=$(pin ASTERINAS_REF)
+
+[ -f "$UP/Makefile" ] || { echo "run: git submodule update --init" >&2; exit 1; }
+[ "$(uname -s)/$(uname -m)" = Linux/x86_64 ] || echo "warning: only tested on an x86-64 Linux host" >&2
+
+images() {
+  for stage in otp-cross elixir; do
+    docker buildx build --load --target "$stage" -t "llmos-$stage" \
+      --build-arg OTP_TAG="$OTP_TAG" --build-arg ELIXIR_TAG="$ELIXIR_TAG" \
+      --build-arg ALPINE_VERSION="$ALPINE" --build-arg JOBS="$JOBS" \
+      -f "$UP/builder/Dockerfile" "$UP"
+  done
+}
+
+release() {
+  docker image inspect llmos-otp-cross llmos-elixir >/dev/null 2>&1 || images
+  rm -rf "$BUILD/out" "$BUILD/rootfs"; mkdir -p "$BUILD"
+  docker buildx build --target out --output "type=local,dest=$BUILD/out" \
+    --build-arg NIF_FEATURES="$NIF_FEATURES" --build-arg NIF_TARGET_CPU="$NIF_TARGET_CPU" \
+    --build-arg JOBS="$JOBS" -f builder/Dockerfile .
+  "$UP/scripts/assemble-rootfs.sh" "$BUILD/out" "$BUILD/rootfs"
+}
+
+initramfs() {
+  [ -x "$BUILD/rootfs/init" ] || release
+  "$UP/scripts/mkinitramfs.sh" "$BUILD/rootfs" "$BUILD/initramfs.cpio.gz"
+  ls -l "$BUILD/initramfs.cpio.gz"
+}
+
+kernel_linux() { "$UP/scripts/fetch-m0-kernel.sh" "$BUILD"; }
+
+kernel_asterinas() {
+  [ -s "$BUILD/initramfs.cpio.gz" ] || initramfs
+  mkdir -p "$BUILD"
+  scripts/build-asterinas.sh "$ASTERINAS_REF" "$(pwd)/$BUILD/initramfs.cpio.gz" "$(pwd)/$BUILD"
+}
+
+case "${1:-all}" in
+  images) images ;;
+  release) release ;;
+  initramfs) release; initramfs ;;
+  kernel-linux) kernel_linux ;;
+  kernel-asterinas) kernel_asterinas ;;
+  all) release; initramfs; kernel_linux; kernel_asterinas ;;
+  *) sed -n '2,13p' "$0"; exit 2 ;;
+esac

@@ -1,0 +1,105 @@
+# 게이트 3: Rust NIF로 CPU 추론 엔진을 정적 링크하고 ext2 볼륨의 모델로 생성
+
+결과: **통과** (2026-12-13). 엔진 두 개가 같은 `beam.smp`에 들어 있다.
+
+| 엔진 | 위치 | 쓰임 |
+|---|---|---|
+| candle 0.11.1 (순수 Rust) | `native/llmos_nif/src/llm.rs` | 과제가 먼저 요구한 엔진. 0.5B는 통과, **7B는 Asterinas에서 실패** |
+| llama.cpp `e73bdeb` (C++) | `native/llama_shim` + `native/llmos_nif/src/llama.rs` | candle이 7B에서 실패해 추가. 기본값(`llmos.engine=llama`) |
+
+둘 다 Rust NIF를 거친다. 생성은 BEAM 스케줄러가 아니라 네이티브 스레드에서 돌고 토큰을 메시지(`{:llmos_token, job, text}` … `{:llmos_done, job, reason, stats}`)로 보낸다. 모델 로드만 dirty I/O 스케줄러를 쓴다. 생성 중 10 ms마다 도는 Elixir 타이머 프로세스가 멈추지 않는 것(`beam_ticks_10ms`)으로 스케줄러가 막히지 않음을 확인했다.
+
+## 환경
+
+linux-builder (Ryzen 5 7600, 6코어 12스레드, RAM 30 GB, GPU 없음, 다른 사용자와 공유), KVM, QEMU 10.0.13(`-cpu host,+x2apic`), 모델 볼륨은 ext2 raw 이미지(Asterinas는 NVMe, 리눅스 참조 커널은 virtio-blk). 측정값은 게스트 콘솔 로그에서 읽었다. `uptime`은 게스트 `/proc/uptime`, 즉 커널 진입 이후 시간이다. QEMU 실행부터의 벽시계 시간은 여기에 약 0.4초(컨테이너 기동 포함)를 더하면 된다.
+
+셀프 테스트(`llmos.selftest=1`)는 프롬프트 41토큰("유니커널이 무엇인지 한 문장으로")에 대해 29~49토큰을 생성한다. 호스트가 공유 장비라 같은 조건에서도 생성 속도가 ±10% 정도 흔들린다.
+
+## 소형 모델: Qwen2.5-0.5B-Instruct Q4_K_M (398 MB), 2 vCPU, 게스트 2 GB
+
+| | Asterinas · llama.cpp | 리눅스 · llama.cpp | Asterinas · candle | 리눅스 · candle |
+|---|---|---|---|---|
+| 모델 로드 | 6.08 s | 0.34 s | 6.60 s | 1.19 s |
+| 부팅 → 준비 완료 (uptime) | 7.39 s | 0.93 s | 7.91 s | 1.75 s |
+| 부팅 → 첫 토큰 (uptime) | 7.66 s | 1.16 s | 8.91 s | 2.76 s |
+| 프롬프트 처리 | 159 tok/s | 186 tok/s | 41 tok/s | 41 tok/s |
+| 생성 | 53.1 tok/s | 56.3 tok/s | 23.7 tok/s | 27.5 tok/s |
+| `beam.smp` RSS | 0.58 GB | 0.66 GB | 1.10 GB | 1.10 GB |
+
+API와 앱 리스닝은 모델 로드와 무관하게 uptime 1.3초(Asterinas) / 0.6초(리눅스)에 시작한다.
+
+## 목표 모델: Qwen2.5-7B-Instruct Q4_K_M (4.68 GB), llama.cpp
+
+| 커널 | 게스트 RAM | vCPU | 로드 방식 | 부팅 → 준비 | 부팅 → 첫 토큰 | 프롬프트 | 생성 | RSS |
+|---|---|---|---|---|---|---|---|---|
+| Asterinas | 10 GB | 2 | mmap | 68.0 s | 70.4 s | 17.3 tok/s | 7.1 tok/s | 7.7 GB |
+| Asterinas | 10 GB | 4 | mmap | 71.7 s | 73.2 s | 26.7 tok/s | 8.2 tok/s | 7.7 GB |
+| Asterinas | 10 GB | 6 | mmap | 68.5 s | 69.7 s | 33.8 tok/s | 7.4 tok/s | 7.7 GB |
+| Asterinas | 9 GB | 6 | mmap | 70.5 s | 71.6 s | 36.8 tok/s | 7.5 tok/s | 7.7 GB |
+| Asterinas | 8 GB | 6 | mmap | 로드 중 `beam.smp` SIGSEGV (56초) | | | | |
+| Asterinas | 12 GB | 6 | read | 86.3 s | 87.3 s | 41.5 tok/s | 9.6 tok/s | 4.9 GB |
+| 리눅스 6.1 | 8 GB | 6 | mmap | 18.2 s | 19.2 s | 43.1 tok/s | 9.2 tok/s | 7.9 GB (MemAvailable 4.4 GB) |
+| 리눅스 6.1 | 6 GB | 2 | mmap | 12.6 s | 14.8 s | 18.8 tok/s | 7.7 tok/s | 5.9 GB |
+
+RSS는 mmap된 모델 페이지를 포함한다. HTTP로 여러 턴을 돌린 수치(첫 토큰까지 0.6초, 생성 8.5~9.3 tok/s)는 [게이트 4](gate4-serving-chat.md)에 있다.
+
+읽는 법:
+
+- **7B는 Asterinas에서 돈다. 게스트 9 GB 이상, 생성 7~9.6 tok/s.** 스트리밍 채팅으로 쓸 수 있는 속도라고 판단했다(한 문장 답이 3~5초).
+- **vCPU 2개 초과는 동작한다**(4, 6개 확인). 프롬프트 처리는 코어 수를 따라 늘지만(17 → 27 → 34 tok/s) 생성은 2개에서 7.1, 4개에서 8.2로 거의 늘지 않는다. 듀얼 채널 DDR5의 메모리 대역폭이 한계로 보인다(추정, 따로 재지는 않았다). 물리 코어가 6개라 6 vCPU는 다른 사용자의 부하와 겹친다.
+- **Asterinas는 같은 일에 메모리가 더 든다.** 4.68 GB 모델이 리눅스 6 GB 게스트에서 도는데 Asterinas는 8 GB에서 죽고 9 GB부터 된다. read 방식은 10 GB에서도 죽고 12 GB에서 된다. 0.5B(candle)도 1.3 GB 게스트에서 리눅스는 되고 Asterinas는 죽었다. 파일 캐시가 메모리 압박에서 회수되지 않는 것으로 보이며, 메모리 부족이 OOM 메시지 없이 SIGSEGV로 나타난다. 커널 쪽 원인은 확인하지 않았다.
+- **Asterinas의 모델 로드는 느리다.** 4.68 GB에 약 66초(약 70 MB/s). 리눅스는 호스트 페이지 캐시 덕에 12~18초. 원인(NVMe 큐 1개, ext2 드라이버 등)은 확인하지 않았다. 부팅→서빙 시간의 대부분이 여기다.
+
+### candle로 7B를 돌린 결과 (엔진을 바꾼 이유)
+
+| 커널 | 게스트 | 결과 |
+|---|---|---|
+| 리눅스 6.1 | 16 GB, 6 vCPU | 로드 29.4 s, 첫 토큰 uptime 45.5 s, 프롬프트 2.6 tok/s, 생성 5.4 tok/s, RSS 11.8 GB |
+| 리눅스 6.1 | 10 GB | 첫 forward에서 OOM kill |
+| Asterinas | 10 GB, 14 GB | 로드 중 SIGSEGV |
+
+candle은 GGUF를 전부 익명 메모리로 읽어 RSS가 모델의 2.5배가 되고, 양자화 커널도 llama.cpp보다 느리다(0.5B에서 생성 2배, 프롬프트 4배 차이). 4 GB 이후 오프셋의 읽기 자체는 Asterinas에서 정상임을 따로 확인했다(호스트와 `pread` 결과 일치).
+
+## Asterinas에서 llama.cpp를 돌리며 고친 것
+
+두 가지 모두 증상은 같았다. 프롬프트 처리는 정상인데 토큰 하나에 3~5초(0.2~0.3 tok/s).
+
+1. **스레드 풀을 붙이지 않으면 ggml이 `llama_decode`마다, 즉 토큰마다 스레드를 n-1개 만들고 join한다.** 리눅스에서는 티가 안 나지만 Asterinas에서는 스레드당 약 0.7초가 들었다(2스레드 1.35 tok/s, 6스레드 0.29 tok/s). `ggml_threadpool_new` + `llama_attach_threadpool`로 모델 수명 동안 풀 하나를 쓴다.
+2. **Asterinas는 스레드의 CPU를 생성 시점에 한 번 정하고 옮기지 않는다.** `kernel/core/src/sched/sched_class/mod.rs`의 `select_cpu`는 `last_cpu`가 있으면 그대로 돌려주고, 처음일 때만 실행 대기열이 가장 짧은 CPU를 고른다(동률이면 라운드 로빈). 잠든 스레드는 대기열 길이에 잡히지 않는다. `sched_setaffinity`는 값만 저장한다(소스 주석: "the scheduler is not ready for migration yet"). ggml 스레드는 그래프 노드마다 서로를 스핀하며 기다리므로, 둘이 한 CPU에 놓이면 노드마다 타임 슬라이스 하나를 잃는다. 요청마다 새 스레드에서 생성을 돌리던 구조에서는 그 스레드가 잠든 풀 워커의 CPU에 놓여 두 번째 요청부터 느려졌다. 지금은 **모델당 네이티브 스레드 하나가 로드, 풀 생성, 모든 생성을 맡는다.** 로드 시점에 그 스레드와 워커들이 연달아 생성되므로 CPU에 고르게 퍼진다. 이후 0.5B로 9턴, 7B로 9턴을 돌려 속도가 유지되는 것을 확인했다.
+
+남은 위험: 풀 생성 순간 다른 스레드가 바쁘면 워커 둘이 한 CPU에 놓일 수 있고, 그러면 재부팅 전까지 느리다. 수정 후 Asterinas 부팅 10회에서는 발생하지 않았다. 근본 해결은 커널의 스레드 이동 지원이다.
+
+그 밖에:
+
+- 로드 끝에 토큰 하나를 미리 돌린다. mmap에서는 이것이 실제로 가중치를 볼륨에서 읽어 오는 단계라, 하지 않으면 첫 요청이 13초 늦는다. "준비 완료"가 실제 준비를 뜻하게 했다.
+- musl의 기본 스레드 스택은 128 kB다. ggml 워커용으로 `pthread_setattr_default_np`로 4 MB를 준다.
+- llama.cpp는 `-march=native` 없이 AVX2·FMA·F16C·BMI2 고정, OpenMP 없이 pthread로 빌드한다. C++ 런타임은 sysroot의 정적 `libstdc++`(Alpine 3.22, gcc 14.2)로, BEAM JIT(asmjit)가 이미 쓰고 있어 추가 설정이 없었다.
+- `llmos.load=direct`(O_DIRECT)는 Asterinas 8 GB에서 SIGSEGV였다. 더 조사하지 않았다.
+
+## 커널 명령줄 옵션
+
+| 옵션 | 기본값 | 뜻 |
+|---|---|---|
+| `llmos.engine=llama\|candle` | `llama` | 추론 엔진 |
+| `llmos.model=/data/models/x.gguf` | `/data/models`의 첫 `*.gguf` | 모델 파일 |
+| `llmos.ctx=N` | 4096 | 컨텍스트 토큰 수 (llama) |
+| `llmos.threads=N` | vCPU 수 | 추론 스레드 수 (llama) |
+| `llmos.load=mmap\|read\|direct` | `mmap` | GGUF 로드 방식 (llama). read는 프롬프트·생성이 조금 빠르지만 Asterinas에서 메모리가 3 GB 더 든다 |
+| `llmos.selftest=1` | 꺼짐 | 부팅 후 한 번 생성하고 수치를 콘솔에 출력 |
+| `llmos.port=N` | 8080 | HTTP 포트 |
+
+## 재현
+
+```sh
+scripts/build.sh all                       # 이미지 + 두 커널 (처음 약 20분, 이후 수 분)
+scripts/fetch-model.sh 0.5b && scripts/mkmodel-volume.sh
+scripts/fetch-model.sh 7b   && LABEL=llmos-models-7b scripts/mkmodel-volume.sh build/models-7b build/model-7b.raw
+
+# 소형 모델 (KERNEL=linux 로 참조 커널, llmos.engine=candle 로 candle)
+MEM=2G SMP=2 scripts/boot-test.sh g3 120 "LLMOS selftest done" llmos.selftest=1
+# 7B
+MODEL_IMG=build/model-7b.raw MEM=10G SMP=6 scripts/boot-test.sh g3-7b 400 "LLMOS selftest done" llmos.selftest=1
+grep LLMOS build/logs/g3-7b.log
+```
+
+모델은 저장소에 없다. `scripts/fetch-model.sh`가 Hugging Face의 고정 리비전에서 받아 `models/SHA256SUMS`와 대조한다.

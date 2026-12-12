@@ -1,0 +1,24 @@
+#!/usr/bin/env bash
+# mkmodel-volume.sh [models-dir] [out.raw]   (default build/models build/model.raw)
+# Packs the model directory into an ext2 volume, files under /models, with the
+# only ext2 layout the Asterinas driver mounts (4096-byte blocks, no dir_index,
+# resize_inode or ext_attr; same flags as upstream's scripts/mkdata.sh). mkfs
+# populates the image itself (-d), so no root and no loop device are needed.
+set -euo pipefail
+ROOT=$(cd "$(dirname "$0")/.." && pwd)
+SRC=$(cd "${1:-$ROOT/build/models}" && pwd); OUT=${2:-$ROOT/build/model.raw}
+LABEL=${LABEL:-llmos-models}
+mkdir -p "$(dirname "$OUT")"; OUTDIR=$(cd "$(dirname "$OUT")" && pwd); NAME=$(basename "$OUT")
+ls "$SRC"/*.gguf >/dev/null   # tokenizer.json is optional (candle backend only)
+# Payload plus 96 MB for metadata, indirect blocks and a little room to write.
+MB=$(( $(du -sm "$SRC" | cut -f1) + 96 ))
+docker run --rm --platform linux/amd64 -v "$SRC":/src:ro -v "$OUTDIR":/out alpine:3.22 sh -ec '
+  apk add --no-cache e2fsprogs >/dev/null 2>&1
+  mkdir -p /stage/models && cp /src/*.gguf /stage/models/
+  [ ! -f /src/tokenizer.json ] || cp /src/tokenizer.json /stage/models/
+  rm -f "/out/'"$NAME"'"; truncate -s '"$MB"'M "/out/'"$NAME"'"
+  mkfs.ext2 -q -F -b 4096 -L '"$LABEL"' -O ^dir_index,^resize_inode,^ext_attr -d /stage "/out/'"$NAME"'"
+  chown '"$(id -u):$(id -g)"' "/out/'"$NAME"'"
+  dumpe2fs -h "/out/'"$NAME"'" 2>/dev/null | grep -E "volume name|Block count|Free blocks|features"
+'
+echo "model volume: $OUT (${MB} MB, ext2, label $LABEL)"

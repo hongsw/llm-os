@@ -1,0 +1,3 @@
+[submodule "upstream/elixir_unikernel"]
+	path = upstream/elixir_unikernel
+	url = https://github.com/bmalum/elixir_unikernel
