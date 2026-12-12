@@ -1,0 +1,35 @@
+[package]
+name = "llmos_nif"
+version = "0.1.0"
+edition = "2021"
+license = "Apache-2.0"
+publish = false
+
+# A static archive, linked into beam.smp (the guest has no dlopen).
+# rustler exports `llmos_nif_nif_init`, which is the symbol ERTS's
+# make_driver_tab derives from the archive name `llmos_nif.a`.
+[lib]
+crate-type = ["staticlib"]
+
+[features]
+default = ["llm", "llama"]
+# Gate 2 builds without this (add/echo only); gate 3+ needs it.
+# candle backend (Qwen2 GGUF + tokenizer.json).
+llm = ["dep:candle-core", "dep:candle-nn", "dep:candle-transformers", "dep:tokenizers"]
+# llama.cpp backend: needs native/llama_shim and libllama.a at the beam.smp link.
+llama = []
+
+[dependencies]
+rustler = "0.39"
+candle-core = { version = "0.11.1", optional = true }
+candle-nn = { version = "0.11.1", optional = true }
+candle-transformers = { version = "0.11.1", optional = true }
+# Pure-Rust regex backend: no onig (C) and no esaxx (C++).
+tokenizers = { version = "0.23.1", default-features = false, features = ["fancy-regex"], optional = true }
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 4
+panic = "unwind"
+debug = false
