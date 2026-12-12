@@ -16,6 +16,7 @@ defmodule LlmOs.Router do
   @idle_timeout 600_000
 
   plug(:match)
+  plug(:api_key)
   plug(:dispatch)
 
   get "/" do
@@ -28,7 +29,12 @@ defmodule LlmOs.Router do
 
   get "/v1/models" do
     st = LlmOs.Engine.status()
-    data = if st.status == "ready", do: [%{id: model_id(st), object: "model", created: 0, owned_by: "llm-os"}], else: []
+
+    data =
+      if st.status == "ready",
+        do: [%{id: model_id(st), object: "model", created: 0, owned_by: "llm-os"}],
+        else: []
+
     json(conn, 200, %{object: "list", data: data})
   end
 
@@ -62,9 +68,14 @@ defmodule LlmOs.Router do
         _ -> error(conn, 503, "model unavailable: #{st.error}", "model_unavailable")
       end
     else
-      {:error, msg} when is_binary(msg) -> error(conn, 400, msg, "invalid_request_error")
-      {:ok, _not_a_map} -> error(conn, 400, "request body must be a JSON object", "invalid_request_error")
-      _ -> error(conn, 400, "invalid request", "invalid_request_error")
+      {:error, msg} when is_binary(msg) ->
+        error(conn, 400, msg, "invalid_request_error")
+
+      {:ok, _not_a_map} ->
+        error(conn, 400, "request body must be a JSON object", "invalid_request_error")
+
+      _ ->
+        error(conn, 400, "invalid request", "invalid_request_error")
     end
   end
 
@@ -76,16 +87,22 @@ defmodule LlmOs.Router do
 
   defp chat(conn, req, prompt, opts, model) do
     case LlmOs.Engine.generate(prompt, opts) do
-      {:ok, ref} ->
+      {:ok, ref, queue} ->
         id = "chatcmpl-" <> Base.encode16(:crypto.strong_rand_bytes(8), case: :lower)
         created = System.os_time(:second)
         base = %{id: id, created: created, model: model}
+        conn = queue_headers(conn, queue)
 
         if req["stream"] == true do
           stream(conn, ref, base, get_in(req, ["stream_options", "include_usage"]) == true)
         else
           complete(conn, ref, base)
         end
+
+      {:error, {:queue_full, limit}} ->
+        conn
+        |> put_resp_header("retry-after", "30")
+        |> error(429, "generation queue is full (limit #{limit})", "rate_limit_error")
 
       {:error, reason} ->
         error(conn, 503, "engine: #{inspect(reason)}", "model_unavailable")
@@ -100,7 +117,13 @@ defmodule LlmOs.Router do
           200,
           Map.merge(base, %{
             object: "chat.completion",
-            choices: [%{index: 0, message: %{role: "assistant", content: text}, finish_reason: finish(reason)}],
+            choices: [
+              %{
+                index: 0,
+                message: %{role: "assistant", content: text},
+                finish_reason: finish(reason)
+              }
+            ],
             usage: usage(stats),
             llmos: stats
           })
@@ -113,9 +136,14 @@ defmodule LlmOs.Router do
 
   defp collect(ref, acc) do
     receive do
-      {:llmos, ^ref, {:token, t}} -> collect(ref, [t | acc])
-      {:llmos, ^ref, {:done, reason, stats}} -> {:ok, acc |> Enum.reverse() |> IO.iodata_to_binary(), reason, stats}
-      {:llmos, ^ref, {:error, msg}} -> {:error, msg}
+      {:llmos, ^ref, {:token, t}} ->
+        collect(ref, [t | acc])
+
+      {:llmos, ^ref, {:done, reason, stats}} ->
+        {:ok, acc |> Enum.reverse() |> IO.iodata_to_binary(), reason, stats}
+
+      {:llmos, ^ref, {:error, msg}} ->
+        {:error, msg}
     after
       @idle_timeout ->
         LlmOs.Engine.cancel(ref)
@@ -133,7 +161,12 @@ defmodule LlmOs.Router do
 
     chunk0 = Map.merge(base, %{object: "chat.completion.chunk"})
 
-    case sse(conn, Map.put(chunk0, :choices, [%{index: 0, delta: %{role: "assistant", content: ""}, finish_reason: nil}])) do
+    case sse(
+           conn,
+           Map.put(chunk0, :choices, [
+             %{index: 0, delta: %{role: "assistant", content: ""}, finish_reason: nil}
+           ])
+         ) do
       {:ok, conn} -> stream_loop(conn, ref, chunk0, include_usage?)
       {:error, _} -> abandon(conn, ref)
     end
@@ -142,13 +175,20 @@ defmodule LlmOs.Router do
   defp stream_loop(conn, ref, chunk0, include_usage?) do
     receive do
       {:llmos, ^ref, {:token, t}} ->
-        case sse(conn, Map.put(chunk0, :choices, [%{index: 0, delta: %{content: t}, finish_reason: nil}])) do
+        case sse(
+               conn,
+               Map.put(chunk0, :choices, [%{index: 0, delta: %{content: t}, finish_reason: nil}])
+             ) do
           {:ok, conn} -> stream_loop(conn, ref, chunk0, include_usage?)
           {:error, _} -> abandon(conn, ref)
         end
 
       {:llmos, ^ref, {:done, reason, stats}} ->
-        last = Map.merge(chunk0, %{choices: [%{index: 0, delta: %{}, finish_reason: finish(reason)}], llmos: stats})
+        last =
+          Map.merge(chunk0, %{
+            choices: [%{index: 0, delta: %{}, finish_reason: finish(reason)}],
+            llmos: stats
+          })
 
         with {:ok, conn} <- sse(conn, last),
              {:ok, conn} <- maybe_usage(conn, chunk0, stats, include_usage?),
@@ -167,7 +207,9 @@ defmodule LlmOs.Router do
   end
 
   defp maybe_usage(conn, _chunk0, _stats, false), do: {:ok, conn}
-  defp maybe_usage(conn, chunk0, stats, true), do: sse(conn, Map.merge(chunk0, %{choices: [], usage: usage(stats)}))
+
+  defp maybe_usage(conn, chunk0, stats, true),
+    do: sse(conn, Map.merge(chunk0, %{choices: [], usage: usage(stats)}))
 
   # The client went away: stop burning CPU on its answer.
   defp abandon(conn, ref) do
@@ -178,6 +220,58 @@ defmodule LlmOs.Router do
   defp sse(conn, payload), do: Plug.Conn.chunk(conn, ["data: ", JSON.encode!(payload), "\n\n"])
 
   # ---------------------------------------------------------------- helpers
+
+  # `llmos.api_key=` wins over a file on the data volume.  The image ships
+  # without either, so local QEMU use remains open by default.  A one-line
+  # `/data/llmos/api_key` file is convenient when the cmdline is visible in
+  # QEMU logs or process listings.
+  defp api_key(conn, _opts) do
+    case {String.starts_with?(conn.request_path, "/v1/"), configured_api_key()} do
+      {true, key} when is_binary(key) ->
+        if bearer_key?(Plug.Conn.get_req_header(conn, "authorization"), key) do
+          conn
+        else
+          conn
+          |> put_resp_header("www-authenticate", "Bearer")
+          |> error(401, "missing or invalid bearer token", "authentication_error")
+          |> halt()
+        end
+
+      _ ->
+        conn
+    end
+  end
+
+  defp configured_api_key do
+    case LlmOs.Cmdline.get("llmos.api_key") do
+      key when is_binary(key) and byte_size(key) > 0 ->
+        key
+
+      _ ->
+        path = LlmOs.Cmdline.get("llmos.api_key_file", "/data/llmos/api_key")
+
+        case File.read(path) do
+          {:ok, key} ->
+            key = String.trim(key)
+            if key == "", do: nil, else: key
+
+          _ ->
+            nil
+        end
+    end
+  end
+
+  defp bearer_key?(["Bearer " <> supplied], expected)
+       when byte_size(supplied) == byte_size(expected),
+       do: Plug.Crypto.secure_compare(supplied, expected)
+
+  defp bearer_key?(_, _), do: false
+
+  defp queue_headers(conn, queue) do
+    conn
+    |> put_resp_header("x-llmos-queue-position", Integer.to_string(queue.position))
+    |> put_resp_header("x-llmos-estimated-wait-ms", Integer.to_string(queue.estimated_wait_ms))
+  end
 
   defp read_all(conn, acc \\ []) do
     case Plug.Conn.read_body(conn, length: @max_body) do
@@ -214,7 +308,9 @@ defmodule LlmOs.Router do
 
   defp put_num({:error, _} = e, _k, _v, _ok?), do: e
   defp put_num(opts, _k, nil, _ok?), do: opts
-  defp put_num(opts, k, v, ok?), do: if(ok?.(v), do: Map.put(opts, k, v), else: {:error, "invalid value for #{k}"})
+
+  defp put_num(opts, k, v, ok?),
+    do: if(ok?.(v), do: Map.put(opts, k, v), else: {:error, "invalid value for #{k}"})
 
   defp usage(s) do
     p = trunc(s["prompt_tokens"])
@@ -237,5 +333,6 @@ defmodule LlmOs.Router do
     conn |> put_resp_content_type("application/json") |> send_resp(status, JSON.encode!(payload))
   end
 
-  defp error(conn, status, message, type), do: json(conn, status, %{error: %{message: message, type: type}})
+  defp error(conn, status, message, type),
+    do: json(conn, status, %{error: %{message: message, type: type}})
 end

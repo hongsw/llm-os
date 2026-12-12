@@ -13,7 +13,9 @@ ls "$SRC"/*.gguf >/dev/null   # tokenizer.json is optional (candle backend only)
 # Payload plus 96 MB for metadata, indirect blocks and a little room to write.
 MB=$(( $(du -sm "$SRC" | cut -f1) + 96 ))
 docker run --rm --platform linux/amd64 -v "$SRC":/src:ro -v "$OUTDIR":/out alpine:3.22 sh -ec '
-  apk add --no-cache e2fsprogs >/dev/null 2>&1
+  # Alpine splits dumpe2fs/debugfs out of e2fsprogs.  The final header check
+  # below is part of the safety contract, so install the extra package too.
+  apk add --no-cache e2fsprogs e2fsprogs-extra >/dev/null 2>&1
   mkdir -p /stage/models && cp /src/*.gguf /stage/models/
   [ ! -f /src/tokenizer.json ] || cp /src/tokenizer.json /stage/models/
   rm -f "/out/'"$NAME"'"; truncate -s '"$MB"'M "/out/'"$NAME"'"

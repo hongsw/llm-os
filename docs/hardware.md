@@ -59,7 +59,7 @@ MoE: Magnitude 그림은 티어 1·2에 Qwen 3.8 Flash Next, 티어 3·4에 Deep
 | 10 GB, 6 vCPU | 68 s | 7.4~9.3 tok/s | 34~38 tok/s |
 | 12 GB, 6 vCPU, read 로드 | 86 s | 9.6 tok/s | 42 tok/s |
 
-판정: **동작한다.** 7B 채팅을 초당 7~9토큰으로 서빙한다.
+판정: **동작한다.** 7B 채팅을 초당 7~9토큰으로 서빙한다. 다만 Asterinas mmap은 8 GB에서 실패하고 9 GB가 실측 최저치다. mmap RSS 7.7 GB와 read RSS 4.9 GB의 차이는 모델 이중 복사가 아니라 파일-cache/VM reclaim 압박의 징후이며, read는 오히려 12 GB가 필요하다. 준비까지 66.7초(약 70 MB/s)가 68초 boot-to-ready의 98%를 차지한다; `llmos.probe=read`로 ext2/NVMe request-size별 진단은 가능하지만, 새 7B 재측정은 모델 volume이 있는 linux-builder에서 해야 한다.
 
 ## 티어 1: Mac mini M5 Pro, 통합 메모리 48 GB, 내장 SSD
 

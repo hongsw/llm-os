@@ -27,11 +27,24 @@ defmodule LlmOs.Engine do
   use GenServer
   require Logger
 
-  @default_opts %{max_tokens: 512, temperature: 0.7, top_p: 0.8, top_k: 20, seed: nil, repeat_penalty: 1.05}
+  @default_opts %{
+    max_tokens: 512,
+    temperature: 0.7,
+    top_p: 0.8,
+    top_k: 20,
+    seed: nil,
+    repeat_penalty: 1.05
+  }
 
   def start_link(opts), do: GenServer.start_link(__MODULE__, opts, name: __MODULE__)
 
-  @doc "Queues a generation for `prompt`. `{:ok, ref} | {:error, reason}`."
+  @doc """
+  Queues a generation for `prompt`.
+
+  The returned map records its FIFO position and an estimate based on recently
+  completed requests.  Keeping this decision in the single GenServer makes
+  queueing fair even when several Bandit request processes arrive together.
+  """
   def generate(prompt, opts \\ %{}) when is_binary(prompt) do
     GenServer.call(__MODULE__, {:generate, prompt, Map.merge(@default_opts, opts), self()})
   end
@@ -57,7 +70,8 @@ defmodule LlmOs.Engine do
       waiters: [],
       next_job: 1,
       last: nil,
-      totals: %{requests: 0, completion_tokens: 0}
+      totals: %{requests: 0, completion_tokens: 0},
+      average_request_ms: nil
     }
 
     {:ok, state, {:continue, :load}}
@@ -67,19 +81,27 @@ defmodule LlmOs.Engine do
   def handle_continue(:load, state) do
     cond do
       not LlmOs.Native.loaded?() ->
-        {:noreply, failed(state, "static NIF not linked into this beam.smp: #{inspect(LlmOs.Native.load_result())}")}
+        {:noreply,
+         failed(
+           state,
+           "static NIF not linked into this beam.smp: #{inspect(LlmOs.Native.load_result())}"
+         )}
 
       true ->
-        with {:ok, backend} <- backend(),
+        with nil <- probe(),
+             {:ok, backend} <- backend(),
              {:ok, gguf, tok} <- model_paths(backend),
              {:ok, load} <- loader(backend, gguf, tok) do
           me = self()
           Logger.info("engine: loading #{gguf} with #{backend}")
           t0 = System.monotonic_time(:millisecond)
-          spawn_link(fn -> send(me, {:loaded, load.(), System.monotonic_time(:millisecond) - t0}) end)
+
+          spawn_link(fn ->
+            send(me, {:loaded, load.(), System.monotonic_time(:millisecond) - t0})
+          end)
+
           {:noreply, %{state | paths: {gguf, tok}, backend: backend}}
         else
-
           {:error, reason} -> {:noreply, failed(state, reason)}
         end
     end
@@ -89,11 +111,37 @@ defmodule LlmOs.Engine do
   def handle_call({:generate, _prompt, _opts, _pid}, _from, %{status: {:error, reason}} = state),
     do: {:reply, {:error, {:model_unavailable, reason}}, state}
 
+  def handle_call({:generate, _prompt, _opts, _pid}, _from, %{status: :loading} = state),
+    do: {:reply, {:error, :model_loading}, state}
+
   def handle_call({:generate, prompt, opts, pid}, _from, state) do
-    ref = make_ref()
-    job = %{ref: ref, pid: pid, mon: Process.monitor(pid), prompt: prompt, opts: opts, id: state.next_job}
-    state = %{state | queue: :queue.in(job, state.queue), next_job: state.next_job + 1}
-    {:reply, {:ok, ref}, maybe_start(state)}
+    limit = queue_limit()
+    queued = :queue.len(state.queue)
+
+    if queued >= limit do
+      {:reply, {:error, {:queue_full, limit}}, state}
+    else
+      # Position 0 means the request can start immediately; positions after it
+      # include the job currently running.
+      position = queued + if(state.current, do: 1, else: 0)
+      estimate = estimate_wait_ms(state, position)
+      ref = make_ref()
+
+      job = %{
+        ref: ref,
+        pid: pid,
+        mon: Process.monitor(pid),
+        prompt: prompt,
+        opts: opts,
+        id: state.next_job,
+        queue_position: position,
+        queue_estimate_ms: estimate,
+        enqueued_at: System.monotonic_time(:millisecond)
+      }
+
+      state = %{state | queue: :queue.in(job, state.queue), next_job: state.next_job + 1}
+      {:reply, {:ok, ref, %{position: position, estimated_wait_ms: estimate}}, maybe_start(state)}
+    end
   end
 
   def handle_call(:status, _from, state) do
@@ -103,6 +151,7 @@ defmodule LlmOs.Engine do
       model: state.meta,
       busy: state.current != nil,
       queued: :queue.len(state.queue),
+      queue_limit: queue_limit(),
       last_generation: state.last,
       totals: state.totals
     }
@@ -121,7 +170,10 @@ defmodule LlmOs.Engine do
   @impl true
   def handle_info({:loaded, {:ok, {model, meta}}, ms}, state) do
     meta =
-      meta |> Map.new() |> Map.put("load_call_ms", Integer.to_string(ms)) |> Map.put_new("engine", "candle")
+      meta
+      |> Map.new()
+      |> Map.put("load_call_ms", Integer.to_string(ms))
+      |> Map.put_new("engine", "candle")
 
     Logger.info("engine: model ready in #{ms} ms (#{meta["name"]}, #{meta["engine"]})")
     IO.puts("LLMOS model_ready uptime=#{LlmOs.System.uptime()} load_ms=#{ms}")
@@ -138,7 +190,16 @@ defmodule LlmOs.Engine do
   end
 
   def handle_info({:llmos_done, id, reason, stats}, %{current: %{id: id} = job} = state) do
-    stats = stats |> Map.new(fn {k, v} -> {to_string(k), v} end) |> summarize()
+    stats =
+      stats
+      |> Map.new(fn {k, v} -> {to_string(k), v} end)
+      |> Map.merge(%{
+        "queue_position" => job.queue_position,
+        "queue_estimated_wait_ms" => job.queue_estimate_ms,
+        "queue_wait_ms" => System.monotonic_time(:millisecond) - job.enqueued_at
+      })
+      |> summarize()
+
     send(job.pid, {:llmos, job.ref, {:done, reason, stats}})
     Process.demonitor(job.mon, [:flush])
 
@@ -147,7 +208,17 @@ defmodule LlmOs.Engine do
       completion_tokens: state.totals.completion_tokens + trunc(stats["completion_tokens"])
     }
 
-    {:noreply, maybe_start(%{state | current: nil, last: Map.put(stats, "finish_reason", reason), totals: totals})}
+    request_ms = trunc(stats["prompt_ms"]) + trunc(stats["gen_ms"])
+    average_request_ms = average(state.average_request_ms, request_ms)
+
+    {:noreply,
+     maybe_start(%{
+       state
+       | current: nil,
+         last: Map.put(stats, "finish_reason", reason),
+         totals: totals,
+         average_request_ms: average_request_ms
+     })}
   end
 
   def handle_info({:llmos_error, id, msg}, %{current: %{id: id} = job} = state) do
@@ -178,7 +249,10 @@ defmodule LlmOs.Engine do
         o = job.opts
         seed = o.seed || :erlang.unique_integer([:positive]) + System.os_time(:millisecond)
 
-        start = if state.backend == :llama, do: &LlmOs.Native.llama_generate/10, else: &LlmOs.Native.generate/10
+        start =
+          if state.backend == :llama,
+            do: &LlmOs.Native.llama_generate/10,
+            else: &LlmOs.Native.generate/10
 
         case start.(
                state.model,
@@ -202,7 +276,11 @@ defmodule LlmOs.Engine do
             state
 
           {:error, other} ->
-            send(job.pid, {:llmos, job.ref, {:error, "could not start generation: #{inspect(other)}"}})
+            send(
+              job.pid,
+              {:llmos, job.ref, {:error, "could not start generation: #{inspect(other)}"}}
+            )
+
             maybe_start(%{state | queue: rest})
         end
 
@@ -215,7 +293,10 @@ defmodule LlmOs.Engine do
 
   # Cancels the running job if it is `ref`, or removes it from the queue.
   defp drop(%{current: %{ref: ref}} = state, ref) do
-    if state.backend == :llama, do: LlmOs.Native.llama_cancel(state.model), else: LlmOs.Native.cancel(state.model)
+    if state.backend == :llama,
+      do: LlmOs.Native.llama_cancel(state.model),
+      else: LlmOs.Native.cancel(state.model)
+
     state
   end
 
@@ -247,6 +328,30 @@ defmodule LlmOs.Engine do
 
   defp rate(n, ms) when n > 0 and ms > 0, do: Float.round(n * 1000 / ms, 2)
   defp rate(_, _), do: 0.0
+
+  # A queue limit is deliberately small by default: each client otherwise
+  # occupies a Bandit process for minutes on a CPU-only 7B model.
+  defp queue_limit do
+    LlmOs.Cmdline.int("llmos.queue", 8)
+    |> max(0)
+    |> min(1024)
+  end
+
+  defp estimate_wait_ms(_state, 0), do: 0
+  defp estimate_wait_ms(%{average_request_ms: nil}, position), do: position * 30_000
+  defp estimate_wait_ms(%{average_request_ms: ms}, position), do: position * ms
+
+  defp average(nil, ms), do: ms
+  defp average(old, ms), do: trunc(old * 0.75 + ms * 0.25)
+
+  # llmos.probe=NAME runs a storage probe on the model file instead of loading it.
+  defp probe do
+    with name when name != nil <- LlmOs.Cmdline.get("llmos.probe"),
+         {:ok, gguf, _} <- model_paths(:llama) do
+      spawn(fn -> LlmOs.Probe.run(name, gguf) end)
+      {:error, "probe mode (llmos.probe=#{name}): model not loaded"}
+    end
+  end
 
   defp backend do
     compiled = Map.new(LlmOs.Native.info())
@@ -294,7 +399,9 @@ defmodule LlmOs.Engine do
         {:ok, gguf, nil}
 
       true ->
-        tok = LlmOs.Cmdline.get("llmos.tokenizer") || Path.join(Path.dirname(gguf), "tokenizer.json")
+        tok =
+          LlmOs.Cmdline.get("llmos.tokenizer") || Path.join(Path.dirname(gguf), "tokenizer.json")
+
         if File.exists?(tok), do: {:ok, gguf, tok}, else: {:error, "tokenizer #{tok} not found"}
     end
   end

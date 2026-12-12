@@ -5,6 +5,7 @@
 
 #include <chrono>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <mutex>
 #include <pthread.h>
@@ -28,7 +29,8 @@ void set_err(char *err, int32_t len, const std::string &msg) {
 
 // Only warnings and errors reach the serial console.
 void log_cb(enum ggml_log_level level, const char *text, void *) {
-    if (level == GGML_LOG_LEVEL_ERROR || level == GGML_LOG_LEVEL_WARN) std::fputs(text, stderr);
+    static const bool verbose = [] { const char *c = std::getenv("KERNEL_CMDLINE"); return c && std::strstr(c, "llmos.verbose=1"); }();
+    if (verbose || level == GGML_LOG_LEVEL_ERROR || level == GGML_LOG_LEVEL_WARN) std::fputs(text, stderr);
 }
 
 std::once_flag g_init;
@@ -92,7 +94,7 @@ extern "C" llmos_llama *llmos_llama_load(const char *gguf_path, int32_t n_ctx, i
         auto *m = new llmos_llama();
         llama_model_params mp = llama_model_default_params();
         mp.n_gpu_layers = 0;
-        mp.load_mode = load_mode == 1 ? LLAMA_LOAD_MODE_MMAP : LLAMA_LOAD_MODE_NONE;
+        mp.load_mode = load_mode == 1 ? LLAMA_LOAD_MODE_MMAP : load_mode == 4 ? LLAMA_LOAD_MODE_DIRECT_IO : LLAMA_LOAD_MODE_NONE;
         m->model = llama_model_load_from_file(gguf_path, mp);
         if (!m->model) {
             delete m;

@@ -19,7 +19,7 @@ defmodule LlmOs.System do
     case File.read("/proc/meminfo") do
       {:ok, s} ->
         for line <- String.split(s, "\n", trim: true),
-            [k, v | _] <- [String.split(line, [":", " "], trim: true)],
+            [k, v | _] <- [String.split(line, [":", " ", "\t"], trim: true)],
             k in ~w(MemTotal MemFree MemAvailable),
             {n, _} <- [Integer.parse(v)],
             into: %{},
