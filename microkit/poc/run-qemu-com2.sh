@@ -80,8 +80,8 @@ case "$mode" in
     ;;
   no-device)
     grep -F "RUST-DRIVER|attempting COM2 setup" "$log"
-    if grep -F -e "RUST-DRIVER|COM2 ready; IRQ capability installed" \
-      -e "RUST-DRIVER|COM2 input Z received; forwarding collector" \
+    grep -F "invalid I/O Port ID given '0'" "$log"
+    if grep -F -e "RUST-DRIVER|COM2 input Z received; forwarding collector" \
       -e "COLLECTOR|forwarded device event received" "$log"; then
       echo "no-device run unexpectedly obtained COM2 access" >&2
       exit 1

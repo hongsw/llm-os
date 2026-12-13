@@ -23,7 +23,6 @@ pub extern "C" fn init() {
         uart_write(2, 0xc7); // FIFO on, clear queues
         uart_write(3, 0x03); // 8N1
         uart_write(4, 0x08); // OUT2 gates ISA UART interrupts
-        microkit_dbg_puts(b"RUST-DRIVER|COM2 ready; IRQ capability installed\n\0".as_ptr());
     }
 }
 
