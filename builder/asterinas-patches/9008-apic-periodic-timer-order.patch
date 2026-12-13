@@ -1,0 +1,22 @@
+diff --git a/ostd/src/arch/x86/timer/apic.rs b/ostd/src/arch/x86/timer/apic.rs
+index c54c65c8..1a5e591a 100644
+--- a/ostd/src/arch/x86/timer/apic.rs
++++ b/ostd/src/arch/x86/timer/apic.rs
+@@ -80,10 +80,14 @@ fn init_deadline_mode(apic: &dyn Apic, timer_irq: &IrqLine) {
+ }
+ 
+ fn init_periodic_mode(apic: &dyn Apic, timer_irq: &IrqLine, init_count: u64) {
+-    // Enable periodic mode
+-    apic.set_timer_init_count(init_count);
+-    apic.set_lvt_timer(timer_irq.num() as u64 | (1 << 17));
++    // Writing the initial count starts the timer, so the divider and the mode
++    // must already be set. In the reverse order an AP runs a one-shot countdown
++    // with the reset divider (2), some 30 us here; if it expires before the
++    // LVT write (slow APIC exits, e.g. VirtualBox on Hyper-V) that CPU never
++    // gets a timer interrupt and never preempts.
+     apic.set_timer_div_config(DivideConfig::Divide64);
++    apic.set_lvt_timer(timer_irq.num() as u64 | (1 << 17));
++    apic.set_timer_init_count(init_count);
+ }
+ 
+ static CONFIG: spin::Once<Config> = spin::Once::new();

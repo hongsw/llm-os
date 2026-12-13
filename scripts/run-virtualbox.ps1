@@ -8,8 +8,12 @@ param(
     [string]$VmName = 'llmos-nucboxg3-qwen05b-vbox',
     [string]$StateSubDir = 'virtualbox-nucboxg3-qwen05b',
     # llama.cpp threads in the guest (llmos.threads). Used when boot.iso is built.
-    [ValidateRange(1, 2)]
-    [int]$Threads = 1
+    [ValidateRange(1, 4)]
+    [int]$Threads = 2,
+    # vCPUs the guest runs on. The VM gets one more, kept idle by spare_cpu=last
+    # (see builder/asterinas-patches/9009). Applied when a powered-off VM is started.
+    [ValidateRange(1, 4)]
+    [int]$Cpus = 2
 )
 
 $ErrorActionPreference = 'Stop'
@@ -254,7 +258,7 @@ insmod all_video
 menuentry 'llm-os Qwen2.5-0.5B' {
     set gfxpayload=800x600x32
     echo 'Loading Asterinas kernel (multiboot2)...'
-    multiboot2 /kernel console=ttyS0 earlycon loglevel=error ip=dhcp uniapp.mode=app uniapp.data=auto llmos.threads=__THREADS__
+    multiboot2 /kernel console=ttyS0 earlycon loglevel=error ip=dhcp uniapp.mode=app uniapp.data=auto spare_cpu=last llmos.threads=__THREADS__
     echo 'Loading initramfs.cpio.gz...'
     module2 --nounzip /initramfs.cpio.gz
     echo 'Booting llm-os...'
@@ -308,7 +312,11 @@ function Start-ValidationVm {
     if ($exists) {
         Assert-OwnedVm
         # Rebuild the boot ISO if it was removed to pick up a new kernel.
-        if ((Get-VmState) -notin @('running', 'paused')) { Ensure-BootDisk }
+        if ((Get-VmState) -notin @('running', 'paused', 'saved')) {
+            # A VM created before the spare vCPU existed needs the extra one.
+            Invoke-VBox @('modifyvm', $VmName, '--cpus', "$($Cpus + 1)") | Write-Host
+            Ensure-BootDisk
+        }
     } else {
         Ensure-OwnedStateDir
         if (Get-NetTCPConnection -State Listen -LocalPort $HttpPort -ErrorAction SilentlyContinue) {
@@ -325,7 +333,7 @@ function Start-ValidationVm {
         $modifyArgs = @(
             'modifyvm', $VmName,
             '--description', $description,
-            '--memory', '3072', '--cpus', '2', '--vram', '16',
+            '--memory', '3072', '--cpus', "$($Cpus + 1)", '--vram', '16',
             '--chipset', 'ich9', '--firmware', 'bios', '--cpu-profile', 'host',
             '--boot1', 'dvd', '--boot2', 'none', '--boot3', 'none', '--boot4', 'none',
             '--acpi', 'on', '--ioapic', 'on', '--x86-long-mode', 'on', '--x86-pae', 'on',
@@ -394,7 +402,7 @@ function Start-ValidationVm {
     Capture-Screenshot -OutputPath $BootAfterPng | Out-Null
     Copy-Item -LiteralPath $BootAfterPng -Destination (Join-Path $ScreenDir 'guest-ready.png') -Force
     $elapsed = if ($startedAt) { [math]::Round(([DateTime]::UtcNow - $startedAt).TotalSeconds, 1) } else { 'already running' }
-    Write-Host "VM: $VmName (VirtualBox BIOS, 2 vCPU, 3072 MiB, NAT 127.0.0.1:$HttpPort -> guest:8080)"
+    Write-Host "VM: $VmName (VirtualBox BIOS, 3072 MiB, NAT 127.0.0.1:$HttpPort -> guest:8080)"
     Write-Host "Health: $uri = $($response.StatusCode); ready after $elapsed seconds."
     Write-Host "Built-in chat: http://127.0.0.1:$HttpPort/"
     Write-Host "Bearer API key file: $ApiKeyFile"

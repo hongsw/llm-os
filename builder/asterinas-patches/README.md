@@ -12,3 +12,5 @@ Applied to Asterinas after upstream's `upstream/elixir_unikernel/builder/asterin
 | `9005-virtio-net-optional-config-fields.patch` | VirtualBox omits the optional `virtio-net` config fields; read them as zero. |
 | `9006-framebuffer-console-mirror.patch` | Request an 800x600 framebuffer and copy kernel log and `ttyS0` output to it, so the VM display shows the boot. |
 | `9007-virtio-16bit-queue-notify.patch` | Notify modern virtqueues with a 16-bit write; a 32-bit write fails at VirtualBox's notify offsets. |
+| `9008-apic-periodic-timer-order.patch` | Program the APIC timer's divider and mode before the initial count. In the old order the AP's first countdown ran as a 30 µs one-shot and, under VirtualBox on Hyper-V, expired before periodic mode was set: the second CPU never got a timer interrupt and never preempted. |
+| `9009-sched-spare-last-cpu.patch` | `spare_cpu=last` keeps threads off the CPU with the highest APIC ID. VirtualBox serves guest timers from that vCPU's host thread; while it spins without VM exits (ggml's barrier) every guest timer stops. |
