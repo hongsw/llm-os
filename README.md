@@ -8,6 +8,12 @@ Windows / VirtualBox 7.2 small-model validation: see [docs/virtualbox.md](docs/v
 
 현재 상태(2026-12-13): 1단계 타당성 게이트 4개 통과. Qwen2.5-7B-Instruct(Q4_K_M)를 KVM 게스트에서 CPU로 서빙한다. 생성 7~9 tok/s, 부팅 후 68초에 준비, 게스트 메모리 9 GB 이상.
 
+## Microkit AtomVM 프로세스 복구 실증
+
+x86-64 seL4/Microkit QEMU에서 하나의 AtomVM `GlobalContext`를 부팅해, 커스텀 Erlang supervisor(PID 1)가 자식 PID 2의 `req-1` 응답 뒤 의도적 종료의 `DOWN`을 받고 자식 PID 3으로 교체해 `req-2` 응답을 받는 것을 확인했다. Gleam `respond(String) -> String`은 각 요청에 `reply:` 접두 응답을 만들며, 실제 시리얼에는 [`DOWN`과 새 PID](microkit/atomvm/evidence/serial-actual-2026-12-14.log#L88-L91) 및 [서비스·supervisor 소스](microkit/atomvm/gleam/src/service.gleam)와 [재현 명령](microkit/atomvm/README.md)이 있다.
+
+이 실증은 요청 사이 자식 종료 뒤 교체만 다룬다. 진행 중 요청의 재시도, 상태 보존, LLM 장애 복구, 복구 지연, 또는 추론 성능 향상을 검증한 결과는 아니다.
+
 - 기획서와 1단계 결과: [docs/PLAN.md](docs/PLAN.md)
 - 게이트별 기록(실측값, 재현 명령): [1 부팅](docs/gates/gate1-upstream-boot.md) · [2 정적 NIF](docs/gates/gate2-static-nif.md) · [3 추론](docs/gates/gate3-inference.md) · [4 서빙 + 채팅](docs/gates/gate4-serving-chat.md)
 - 하드웨어 티어: [docs/hardware.md](docs/hardware.md)

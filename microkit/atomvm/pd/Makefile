@@ -67,7 +67,7 @@ $(BUILD_DIR)/%.o: %.c | $(BUILD_DIR)
 $(BUILD_DIR)/%.o: $(ATOMVM_SOURCE_DIR)/src/libAtomVM/%.c $(BUILD_DIR)/bifs_hash.h $(BUILD_DIR)/nifs_hash.h $(BUILD_DIR)/avm_version.h | $(BUILD_DIR)
 	$(CLANG) -c $(CFLAGS) $< -o $@
 
-$(BUILD_DIR)/atomvm.elf: check-config $(OBJS)
+$(BUILD_DIR)/atomvm.elf: $(OBJS) | check-config
 	$(CROSS_LD) --gc-sections $(LDFLAGS) $^ -lmicrokit -L/usr/lib/x86_64-linux-gnu -lm -Tmicrokit.ld -o $@
 
 $(BUILD_DIR)/loader.img $(BUILD_DIR)/report.txt: $(BUILD_DIR)/atomvm.elf system.xml
