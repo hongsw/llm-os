@@ -1,0 +1,11 @@
+2e8040ceae7815abe0dcb3540b9995eaa1fa0d2ca9e797d0a635ae4433c68c2d  SmolLM2-135M-Instruct-Q4_K_M.gguf
+2026-12-13T18:05:21+09:00
+MINI_BUILD rc=0 elapsed=17s
+-rwxrwxr-x 1 cmini01 cmini01 19922536 Dec 13 18:05 llama-mini
+llama-mini: ELF 32-bit LSB executable, ARM, EABI5 version 1 (GNU/Linux), dynamically linked, interpreter /lib/ld-linux-armhf.so.3, BuildID[sha1]=6b36a4eff98747fccee8b8a42a683084f52f7930, for GNU/Linux
+  Tag_CPU_arch: v6KZ
+  Tag_FP_arch: VFPv2
+Mem:             426         119         123           1         234         307
+Swap:            425           9         416
+temp=43.3'C
+throttled=0x0

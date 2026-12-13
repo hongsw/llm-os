@@ -1,0 +1,21 @@
+$ cat /proc/device-tree/model
+Raspberry Pi Zero W Rev 1.1
+$ uname -srm; nproc
+Linux 6.18.50+rpt-rpi-v6 armv6l
+1
+$ grep -E "model name|Features|CPU part" /proc/cpuinfo
+model name	: ARMv6-compatible processor rev 7 (v6l)
+Features	: half thumb fastmult vfp edsp java tls 
+CPU part	: 0xb76
+$ lscpu | grep MHz
+CPU(s) scaling MHz:  100%
+CPU max MHz:         1000.0000
+CPU min MHz:         700.0000
+$ free -m
+               total        used        free      shared  buff/cache   available
+Mem:             426         128         111           1         237         298
+Swap:            425           9         416
+$ vcgencmd measure_temp; get_throttled; measure_clock arm
+temp=43.3'C
+throttled=0x0
+frequency(48)=1000000000

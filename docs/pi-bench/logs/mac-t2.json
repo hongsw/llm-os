@@ -1,0 +1,82 @@
+{
+  "host": "oah.local",
+  "machine": "arm64",
+  "threads": 2,
+  "tokens": 64,
+  "runs": [
+    {
+      "question": "What is the capital of France?",
+      "prompt_tokens": 27,
+      "prompt_tok_s": 582.65,
+      "gen_tokens": 63,
+      "gen_tok_s": 314.42,
+      "load_ms": 181.1,
+      "first_token_warm_ms": 49.5,
+      "first_token_cold_ms": 236.5,
+      "wall_s": 0.44,
+      "max_rss_mib": 139.5,
+      "output": "The capital of France is Paris. It is a city that is known for its historical landmarks, cultural significance, and cultural diversity. Paris is also famous for"
+    },
+    {
+      "question": "Explain what an operating system does in one sentence.",
+      "prompt_tokens": 30,
+      "prompt_tok_s": 590.32,
+      "gen_tokens": 63,
+      "gen_tok_s": 298.0,
+      "load_ms": 56.1,
+      "first_token_warm_ms": 54.2,
+      "first_token_cold_ms": 114.6,
+      "wall_s": 0.33,
+      "max_rss_mib": 139.5,
+      "output": "An operating system is a layer of software that manages and coordinates the flow of data between a computer's hardware and software components, providing a fram"
+    },
+    {
+      "question": "List three primary colors.",
+      "prompt_tokens": 25,
+      "prompt_tok_s": 599.95,
+      "gen_tokens": 63,
+      "gen_tok_s": 319.76,
+      "load_ms": 59.0,
+      "first_token_warm_ms": 44.8,
+      "first_token_cold_ms": 104.5,
+      "wall_s": 0.31,
+      "max_rss_mib": 139.5,
+      "output": "Three primary colors are:\n\n1. Red\n2. Blue\n3. Yellow\n\nThese colors are often used together to create a harmonious and balanced color palette. They can be found i"
+    },
+    {
+      "question": "What is 12 times 8?",
+      "prompt_tokens": 29,
+      "prompt_tok_s": 589.79,
+      "gen_tokens": 63,
+      "gen_tok_s": 313.67,
+      "load_ms": 59.0,
+      "first_token_warm_ms": 52.4,
+      "first_token_cold_ms": 112.2,
+      "wall_s": 0.32,
+      "max_rss_mib": 139.5,
+      "output": "To find 12 times 8, we need to multiply 8 by itself 8 times. \n\n8 * 8 = 64\n\nSo, 12 times 8 is equal to 64. \n\nAlternatively, we can also solve this problem by rec"
+    },
+    {
+      "question": "Why is the sky blue?",
+      "prompt_tokens": 26,
+      "prompt_tok_s": 596.33,
+      "gen_tokens": 63,
+      "gen_tok_s": 312.22,
+      "load_ms": 57.7,
+      "first_token_warm_ms": 46.8,
+      "first_token_cold_ms": 105.4,
+      "wall_s": 0.31,
+      "max_rss_mib": 139.5,
+      "output": "The sky appears blue because of a process called Rayleigh scattering. This occurs when sunlight, which is made up of a wide range of colors, is scattered by the"
+    }
+  ],
+  "median": {
+    "prompt_tok_s": 590.32,
+    "gen_tok_s": 313.67,
+    "first_token_warm_ms": 49.5,
+    "first_token_cold_ms": 112.2,
+    "gen_tok_s_min": 298.0,
+    "gen_tok_s_max": 319.76,
+    "max_rss_mib": 139.5
+  }
+}
