@@ -1,7 +1,8 @@
 <system>
   <protection_domain name="rust_driver" priority="100">
     <program_image path="driver.elf" />
-    <irq id="0" pin="0" vector="32" trigger="edge" polarity="high" />
+    <ioport id="0" addr="0x2f8" size="8" setvar_id="uart_ioport_id" setvar_addr="uart_ioport_addr" />
+    <irq id="0" pin="3" vector="33" trigger="edge" polarity="high" />
   </protection_domain>
   <protection_domain name="collector" priority="100">
     <program_image path="collector.elf" />
