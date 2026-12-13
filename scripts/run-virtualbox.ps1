@@ -10,8 +10,9 @@ param(
     # llama.cpp threads in the guest (llmos.threads). Used when boot.iso is built.
     [ValidateRange(1, 4)]
     [int]$Threads = 2,
-    # vCPUs the guest runs on. The VM gets one more, kept idle by spare_cpu=last
-    # (see builder/asterinas-patches/9009). Applied when a powered-off VM is started.
+    # Inference vCPUs. Defaults to -Threads; pass -Cpus to override. The VM gets
+    # one more, kept idle by spare_cpu=last (see builder/asterinas-patches/9009).
+    # Applied when a powered-off VM is started.
     [ValidateRange(1, 4)]
     [int]$Cpus = 2,
     # Extra kernel command line words (e.g. llmos.load=read). Written into boot.iso.
@@ -19,6 +20,7 @@ param(
 )
 
 $ErrorActionPreference = 'Stop'
+$EffectiveCpus = if ($PSBoundParameters.ContainsKey('Cpus')) { $Cpus } else { $Threads }
 $RepoRoot = [System.IO.Path]::GetFullPath((Join-Path $PSScriptRoot '..'))
 if ([System.IO.Path]::IsPathRooted($BuildDir)) {
     $BuildRoot = [System.IO.Path]::GetFullPath($BuildDir)
@@ -316,7 +318,7 @@ function Start-ValidationVm {
         # Rebuild the boot ISO if it was removed to pick up a new kernel.
         if ((Get-VmState) -notin @('running', 'paused', 'saved')) {
             # A VM created before the spare vCPU existed needs the extra one.
-            Invoke-VBox @('modifyvm', $VmName, '--cpus', "$($Cpus + 1)") | Write-Host
+            Invoke-VBox @('modifyvm', $VmName, '--cpus', "$($EffectiveCpus + 1)") | Write-Host
             Ensure-BootDisk
         }
     } else {
@@ -335,7 +337,7 @@ function Start-ValidationVm {
         $modifyArgs = @(
             'modifyvm', $VmName,
             '--description', $description,
-            '--memory', '3072', '--cpus', "$($Cpus + 1)", '--vram', '16',
+            '--memory', '3072', '--cpus', "$($EffectiveCpus + 1)", '--vram', '16',
             '--chipset', 'ich9', '--firmware', 'bios', '--cpu-profile', 'host',
             '--boot1', 'dvd', '--boot2', 'none', '--boot3', 'none', '--boot4', 'none',
             '--acpi', 'on', '--ioapic', 'on', '--x86-long-mode', 'on', '--x86-pae', 'on',
