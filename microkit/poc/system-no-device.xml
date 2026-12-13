@@ -1,0 +1,9 @@
+<system>
+  <protection_domain name="rust_driver" priority="100">
+    <program_image path="driver.elf" />
+  </protection_domain>
+  <protection_domain name="collector" priority="100">
+    <program_image path="collector.elf" />
+  </protection_domain>
+  <channel><end pd="rust_driver" id="1"/><end pd="collector" id="0"/></channel>
+</system>
