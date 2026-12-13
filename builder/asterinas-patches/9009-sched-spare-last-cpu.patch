@@ -1,0 +1,101 @@
+diff --git a/kernel/core/src/sched/sched_class/mod.rs b/kernel/core/src/sched/sched_class/mod.rs
+index b73d21cf..895220ea 100644
+--- a/kernel/core/src/sched/sched_class/mod.rs
++++ b/kernel/core/src/sched/sched_class/mod.rs
+@@ -4,7 +4,7 @@
+ 
+ #![warn(unused)]
+ 
+-use alloc::{boxed::Box, sync::Arc};
++use alloc::{boxed::Box, string::String, sync::Arc};
+ use core::{fmt, ops::Bound, sync::atomic::Ordering};
+ 
+ use ostd::{
+@@ -22,6 +22,8 @@ use ostd::{
+     util::id_set::Id,
+ };
+ 
++use spin::Once;
++
+ use super::{
+     nice::Nice,
+     stats::{SchedulerStats, set_stats_from_scheduler},
+@@ -42,6 +44,17 @@ pub(crate) use self::{
+     real_time::{RealTimePolicy, RealTimePriority},
+ };
+ 
++/// `spare_cpu=last` keeps newly spawned threads off the CPU with the highest
++/// APIC ID (the last virtual CPU), which then
++/// only ever runs its idle thread (and whatever is pinned to it).
++///
++/// VirtualBox on Hyper-V runs the guest's timers on the last vCPU's host
++/// thread. While that vCPU executes guest code without VM exits, such as a
++/// spin wait, the guest's timers stop on every CPU. A vCPU that stays halted
++/// serves them on time, so give the VM one vCPU more than it should use.
++static SPARE_CPU: Once<String> = Once::new();
++aster_cmdline::define_kv_param!("spare_cpu", SPARE_CPU);
++
+ type SchedEntity = (Arc<Task>, Arc<Thread>);
+ 
+ pub(crate) fn init() {
+@@ -304,7 +317,19 @@ impl ClassScheduler {
+             }
+         };
+ 
+-        let affinity = thread.atomic_cpu_affinity().load(Ordering::Relaxed);
++        let mut affinity = thread.atomic_cpu_affinity().load(Ordering::Relaxed);
++        if SPARE_CPU.get().is_some_and(|v| v == "last") {
++            let mut usable = affinity.clone();
++            // Not the last `CpuId`: those are handed out in the order the APs
++            // arrive, which need not follow the APIC IDs (the vCPU numbers).
++            if let Some(last_cpu) = ostd::smp::cpu_with_highest_hw_id() {
++                usable.remove(last_cpu);
++            }
++            // A thread pinned to the spare CPU (its idle thread) stays there.
++            if !usable.is_empty() {
++                affinity = usable;
++            }
++        }
+         match self.last_chosen_cpu.get() {
+             Some(cpu) => {
+                 // Perform a round-robin selection starting after the last chosen CPU.
+diff --git a/ostd/src/arch/x86/irq/ipi.rs b/ostd/src/arch/x86/irq/ipi.rs
+index 17790d9e..65c363b2 100644
+--- a/ostd/src/arch/x86/irq/ipi.rs
++++ b/ostd/src/arch/x86/irq/ipi.rs
+@@ -9,7 +9,7 @@ use crate::{cpu::PinCurrentCpu, irq::IrqLine, prelude::Result, smp};
+ /// Hardware-specific, architecture-dependent CPU ID.
+ ///
+ /// This is the Local APIC ID in the x86_64 architecture.
+-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
++#[derive(Clone, Copy, Debug, Eq, PartialEq, PartialOrd, Ord)]
+ pub(crate) struct HwCpuId(u32);
+ 
+ impl HwCpuId {
+diff --git a/ostd/src/smp.rs b/ostd/src/smp.rs
+index 4e9a18e3..70a52ce4 100644
+--- a/ostd/src/smp.rs
++++ b/ostd/src/smp.rs
+@@ -45,6 +45,22 @@ pub fn inter_processor_call(targets: &CpuSet, call_fn: fn()) -> PendingIpis {
+     ipi_sender.inter_processor_call(targets, call_fn)
+ }
+ 
++/// Returns the CPU with the highest hardware (Local APIC) ID, once the CPUs
++/// have all booted.
++///
++/// [`CpuId`]s are assigned in the order the application processors arrive, so
++/// the largest `CpuId` is not necessarily this CPU.
++#[cfg(target_arch = "x86_64")]
++pub fn cpu_with_highest_hw_id() -> Option<crate::cpu::CpuId> {
++    let hw_cpu_ids = &IPI_SENDER.get()?.hw_cpu_ids;
++    crate::cpu::all_cpus().max_by_key(|cpu_id| hw_cpu_ids[cpu_id.as_usize()])
++}
++
++#[cfg(not(target_arch = "x86_64"))]
++pub fn cpu_with_highest_hw_id() -> Option<crate::cpu::CpuId> {
++    None
++}
++
+ /// Pending remote inter-processor calls.
+ pub struct PendingIpis {
+     cpus: CpuSet,

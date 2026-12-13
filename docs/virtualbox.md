@@ -1,6 +1,6 @@
 # Windows VirtualBox validation
 
-This path boots the x86-64 Asterinas guest in Oracle VirtualBox 7.2. It does not use QEMU. VirtualBox's boot device model is disk/optical/network; the repository's QEMU `-kernel` path is therefore wrapped in a small BIOS GRUB ISO that loads the Asterinas Multiboot2 ELF and initramfs. VirtualBox needs the `9002`–`9007` kernel patches in `builder/asterinas-patches/`.
+This path boots the x86-64 Asterinas guest in Oracle VirtualBox 7.2. It does not use QEMU. VirtualBox's boot device model is disk/optical/network; the repository's QEMU `-kernel` path is therefore wrapped in a small BIOS GRUB ISO that loads the Asterinas Multiboot2 ELF and initramfs. VirtualBox needs the `9002`–`9009` kernel patches in `builder/asterinas-patches/`.
 
 ## Requirements and outputs
 
@@ -8,7 +8,7 @@ This path boots the x86-64 Asterinas guest in Oracle VirtualBox 7.2. It does not
 - `build/asterinas/aster-nix-osdk-bin` and `build/initramfs.cpio.gz`, produced by `scripts/build.sh all` from Git Bash or an x86-64 Linux shell.
 - Only Qwen2.5-0.5B-Instruct GGUF Q4_K_M is used. The launcher downloads the pinned Hugging Face revision if needed and verifies it against `models/SHA256SUMS`; it never selects the 7B model.
 
-The launcher is `scripts/run-virtualbox.ps1`. It creates only the VM `llmos-nucboxg3-qwen05b-vbox` under `build/virtualbox-nucboxg3-qwen05b/`. Its defaults are 3 GiB RAM, 2 vCPUs, BIOS firmware, an ICH9 chipset, a GRUB boot ISO, and a separate NVMe model disk. NAT forwards only host loopback `127.0.0.1:18180` to guest port `8080`. Choose a different `-HttpPort` if 18180 is occupied. The script refuses to modify an existing VM unless its name, description, and local ownership marker identify this validation VM.
+The launcher is `scripts/run-virtualbox.ps1`. It creates only the VM `llmos-nucboxg3-qwen05b-vbox` under `build/virtualbox-nucboxg3-qwen05b/`. Its defaults are 3 GiB RAM, 2 inference threads (`-Threads`), 2 vCPUs for the guest to run on (`-Cpus`) plus one that stays idle (3 in total, see [Threads and vCPUs](#threads-and-vcpus)), BIOS firmware, an ICH9 chipset, a GRUB boot ISO, and a separate NVMe model disk. NAT forwards only host loopback `127.0.0.1:18180` to guest port `8080`. Choose a different `-HttpPort` if 18180 is occupied. The script refuses to modify an existing VM unless its name, description, and local ownership marker identify this validation VM.
 
 The VM's serial console is recorded to `build/virtualbox-nucboxg3-qwen05b/serial.log`. VirtualBox display captures are saved as `boot-first.png`, `boot-after.png` and `screenshots/`. On a health timeout, the script also writes the VBox log to `vbox.log`. All build, model, disk, and screenshot artifacts stay under the ignored `build/` directory.
 
@@ -54,11 +54,20 @@ The response should contain multiple `data: {"choices":...}` chunks followed by 
 
 VirtualBox boots a configured device and has no QEMU-style `-kernel`/`-initrd` options. The launcher copies the kernel, restores the ELF `e_machine` field GRUB expects, and builds a `grub-mkrescue` ISO. UEFI firmware is not used: on VirtualBox 7.2 running under Hyper-V (NEM) it crashed before showing anything. Delete `boot.iso` in the state directory to rebuild it after changing the kernel or initramfs.
 
-Verified on 2026-12-13 (Intel N100, 2 vCPUs): `/healthz` 200 after 27 s, model ready after about 60 s of loading.
+Verified on 2026-12-13 (Intel N100) with the defaults (2 threads on 2+1 vCPUs): `/healthz` 200 after about 24 s, model loaded in about 65 s, chat answered; 14 of 14 boots with 2 or 4 threads reached model ready.
+
+## Threads and vCPUs
+
+The VM gets `-Cpus + 1` vCPUs and the kernel is booted with `spare_cpu=last`, which keeps every thread off the vCPU with the highest APIC ID. Up to v0.1.0, `llmos.threads=2` never finished loading the model and HTTP stopped answering. There were two causes:
+
+1. **No timer on the second vCPU.** Asterinas wrote the APIC timer's initial count before selecting periodic mode. On the second CPU the count ran out as a one-shot first, so that CPU never got a timer interrupt and never preempted (patch `9008`). `VBoxManage debugvm <vm> info activetimers` showed only `APIC Timer 0`.
+2. **All guest timers stop while the last vCPU spins.** On Hyper-V (NEM), VirtualBox runs the guest's virtual-time timers on the host thread of the last vCPU, between VM exits. ggml waits for its other threads by spinning on `PAUSE`, which does not exit, so a spinner on that vCPU froze every timer in the guest and the thread it was waiting for could stay unscheduled. Pausing and resuming the VM unfroze it briefly. `9009` leaves that vCPU idle.
+
+A freeze longer than 100 s also made `beam.smp` abort and the guest reboot (the kernel clocksource clamps such a gap, the vDSO does not). It does not happen once the timers keep running.
 
 ## Boot stages
 
-One boot on an Intel N100, timed on the host from the first serial output:
+One boot of v0.1.0 (1 thread, 2 vCPUs) on an Intel N100, timed on the host from the first serial output:
 
 | Stage | Seconds |
 |---|---:|
@@ -86,4 +95,5 @@ The chat screenshot was taken with a headless browser that added the `Authorizat
 ## Known limits
 
 - The built-in chat page cannot send the API key.
-- `-Threads 2` stalls while loading the model; the default is 1.
+- One vCPU is spent on the VirtualBox timer workaround. Without `spare_cpu=last`, more than one thread can hang.
+- `-Cpus` applies when a powered-off VM is started. `-Threads` is written into `boot.iso`; delete `boot.iso` to change it or to pick up a new kernel.
