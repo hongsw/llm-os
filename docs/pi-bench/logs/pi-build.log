@@ -1,0 +1,183 @@
+ifneq ($(filter armv6%,$(UNAME_M)),)
+	# Raspberry Pi 1, Zero
+	MK_CFLAGS   += -mcpu=arm1176jzf-s -mfpu=vfp -mfloat-abi=hard -mfp16-format=ieee -mno-unaligned-access
+	MK_CXXFLAGS += -mcpu=arm1176jzf-s -mfpu=vfp -mfloat-abi=hard -mfp16-format=ieee -mno-unaligned-access
+endif
+BUILD_START 2026-12-13T17:01:31+09:00
+[1s] I llama.cpp build info: 
+[1s] I UNAME_S:   Linux
+[1s] I UNAME_P:   unknown
+[1s] I UNAME_M:   armv6l
+[1s] I CFLAGS:    -Iggml/include -Iggml/src -Iinclude -Isrc -Icommon -D_XOPEN_SOURCE=600 -D_GNU_SOURCE -DNDEBUG -DGGML_USE_AMX  -std=c11   -fPIC -O3 -g -Wall -Wextra -Wpedantic -Wcast-qual -Wno-unused-function -Wshadow -Wstrict-prototypes -Wpointer-arith -Wmissing-prototypes -Werror=implicit-int -Werror=
+[1s] I CXXFLAGS:  -std=c++11 -fPIC -O3 -g -Wall -Wextra -Wpedantic -Wcast-qual -Wno-unused-function -Wmissing-declarations -Wmissing-noreturn -pthread -mcpu=arm1176jzf-s -mfpu=vfp -mfloat-abi=hard -mfp16-format=ieee -mno-unaligned-access   -Wno-array-bounds -Wno-format-truncation -Wextra-semi -Iggml/incl
+[1s] I NVCCFLAGS: -std=c++11 -O3 -g 
+[1s] I LDFLAGS:    
+[1s] I CC:        cc (Raspbian 14.2.0-19+rpi1) 14.2.0
+[1s] I CXX:       c++ (Raspbian 14.2.0-19+rpi1) 14.2.0
+[1s] 
+[1s] !!! DEPRECATION WARNING !!!
+[1s] The following LLAMA_ options are deprecated and will be removed in the future. Use the GGML_ prefix instead
+[1s] - LLAMA_CUDA
+[1s] - LLAMA_METAL
+[1s] - LLAMA_METAL_EMBED_LIBRARY
+[1s] - LLAMA_OPENMP
+[1s] - LLAMA_RPC
+[1s] - LLAMA_SYCL
+[1s] - LLAMA_SYCL_F16
+[2s] - LLAMA_OPENBLAS
+[2s] - LLAMA_OPENBLAS64
+[2s] - LLAMA_BLIS
+[2s] - LLAMA_NO_LLAMAFILE
+[2s] - LLAMA_NO_ACCELERATE
+[2s] - LLAMA_NO_OPENMP
+[2s] - LLAMA_NO_METAL
+[2s] - LLAMA_NO_CCACHE
+[2s] 
+[2s] c++ -std=c++11 -fPIC -O3 -g -Wall -Wextra -Wpedantic -Wcast-qual -Wno-unused-function -Wmissing-declarations -Wmissing-noreturn -pthread -mcpu=arm1176jzf-s -mfpu=vfp -mfloat-abi=hard -mfp16-format=ieee -mno-unaligned-access   -Wno-array-bounds -Wno-format-truncation -Wextra-semi -Iggml/include -Iggm
+[12s] c++ -std=c++11 -fPIC -O3 -g -Wall -Wextra -Wpedantic -Wcast-qual -Wno-unused-function -Wmissing-declarations -Wmissing-noreturn -pthread -mcpu=arm1176jzf-s -mfpu=vfp -mfloat-abi=hard -mfp16-format=ieee -mno-unaligned-access   -Wno-array-bounds -Wno-format-truncation -Wextra-semi -Iggml/include -Iggm
+[20s] cc  -Iggml/include -Iggml/src -Iinclude -Isrc -Icommon -D_XOPEN_SOURCE=600 -D_GNU_SOURCE -DNDEBUG -DGGML_USE_AMX  -std=c11   -fPIC -O3 -g -Wall -Wextra -Wpedantic -Wcast-qual -Wno-unused-function -Wshadow -Wstrict-prototypes -Wpointer-arith -Wmissing-prototypes -Werror=implicit-int -Werror=implicit-
+[26s] ggml/src/ggml.c: In function ‘ggml_thread_apply_affinity’:
+[26s] ggml/src/ggml.c:19565:81: warning: cast from pointer to integer of different size [-Wpointer-to-int-cast]
+[27s] 19565 |         fprintf(stderr, "warn: failed to set affinity mask 0x%llx : %s (%d)\n", (unsigned long long)mask, strerror(err), err);
+[27s]       |                                                                                 ^
+MEM t=30s avail=292Mi swapused=0Mi temp=temp=40.1'C thr=throttled=0x0
+MEM t=61s avail=277Mi swapused=0Mi temp=temp=40.1'C thr=throttled=0x0
+MEM t=91s avail=262Mi swapused=0Mi temp=temp=41.2'C thr=throttled=0x0
+MEM t=121s avail=249Mi swapused=0Mi temp=temp=41.2'C thr=throttled=0x0
+MEM t=151s avail=238Mi swapused=0Mi temp=temp=41.2'C thr=throttled=0x0
+MEM t=181s avail=229Mi swapused=0Mi temp=temp=42.2'C thr=throttled=0x0
+MEM t=211s avail=229Mi swapused=0Mi temp=temp=41.7'C thr=throttled=0x0
+MEM t=241s avail=227Mi swapused=0Mi temp=temp=41.7'C thr=throttled=0x0
+MEM t=272s avail=217Mi swapused=0Mi temp=temp=42.2'C thr=throttled=0x0
+MEM t=302s avail=217Mi swapused=0Mi temp=temp=42.2'C thr=throttled=0x0
+MEM t=332s avail=267Mi swapused=0Mi temp=temp=42.2'C thr=throttled=0x0
+[334s] cc  -Iggml/include -Iggml/src -Iinclude -Isrc -Icommon -D_XOPEN_SOURCE=600 -D_GNU_SOURCE -DNDEBUG -DGGML_USE_AMX  -std=c11   -fPIC -O3 -g -Wall -Wextra -Wpedantic -Wcast-qual -Wno-unused-function -Wshadow -Wstrict-prototypes -Wpointer-arith -Wmissing-prototypes -Werror=implicit-int -Werror=implicit-
+[347s] c++ -std=c++11 -fPIC -O3 -g -Wall -Wextra -Wpedantic -Wcast-qual -Wno-unused-function -Wmissing-declarations -Wmissing-noreturn -pthread -mcpu=arm1176jzf-s -mfpu=vfp -mfloat-abi=hard -mfp16-format=ieee -mno-unaligned-access   -Wno-array-bounds -Wno-format-truncation -Wextra-semi -Iggml/include -Iggm
+MEM t=362s avail=296Mi swapused=0Mi temp=temp=41.7'C thr=throttled=0x0
+[391s] cc -Iggml/include -Iggml/src -Iinclude -Isrc -Icommon -D_XOPEN_SOURCE=600 -D_GNU_SOURCE -DNDEBUG -DGGML_USE_AMX  -std=c11   -fPIC -O3 -g -Wall -Wextra -Wpedantic -Wcast-qual -Wno-unused-function -Wshadow -Wstrict-prototypes -Wpointer-arith -Wmissing-prototypes -Werror=implicit-int -Werror=implicit-f
+MEM t=392s avail=282Mi swapused=0Mi temp=temp=42.2'C thr=throttled=0x0
+MEM t=422s avail=282Mi swapused=0Mi temp=temp=42.2'C thr=throttled=0x0
+MEM t=452s avail=282Mi swapused=0Mi temp=temp=42.8'C thr=throttled=0x0
+MEM t=483s avail=268Mi swapused=0Mi temp=temp=42.2'C thr=throttled=0x0
+MEM t=513s avail=257Mi swapused=0Mi temp=temp=42.2'C thr=throttled=0x0
+MEM t=543s avail=244Mi swapused=0Mi temp=temp=42.2'C thr=throttled=0x0
+MEM t=573s avail=231Mi swapused=0Mi temp=temp=42.2'C thr=throttled=0x0
+MEM t=603s avail=228Mi swapused=0Mi temp=temp=42.2'C thr=throttled=0x0
+MEM t=633s avail=228Mi swapused=0Mi temp=temp=42.8'C thr=throttled=0x0
+MEM t=663s avail=225Mi swapused=0Mi temp=temp=42.2'C thr=throttled=0x0
+MEM t=694s avail=274Mi swapused=0Mi temp=temp=42.8'C thr=throttled=0x0
+[694s] cc -Iggml/include -Iggml/src -Iinclude -Isrc -Icommon -D_XOPEN_SOURCE=600 -D_GNU_SOURCE -DNDEBUG -DGGML_USE_AMX  -std=c11   -fPIC -O3 -g -Wall -Wextra -Wpedantic -Wcast-qual -Wno-unused-function -Wshadow -Wstrict-prototypes -Wpointer-arith -Wmissing-prototypes -Werror=implicit-int -Werror=implicit-f
+[719s] c++ -std=c++11 -fPIC -O3 -g -Wall -Wextra -Wpedantic -Wcast-qual -Wno-unused-function -Wmissing-declarations -Wmissing-noreturn -pthread -mcpu=arm1176jzf-s -mfpu=vfp -mfloat-abi=hard -mfp16-format=ieee -mno-unaligned-access   -Wno-array-bounds -Wno-format-truncation -Wextra-semi -Iggml/include -Iggm
+MEM t=724s avail=291Mi swapused=0Mi temp=temp=42.8'C thr=throttled=0x0
+MEM t=754s avail=226Mi swapused=0Mi temp=temp=42.8'C thr=throttled=0x0
+[771s] src/llama.cpp: In function ‘float* llama_get_embeddings_ith(llama_context*, int32_t)’:
+[771s] src/llama.cpp:21413:65: warning: format ‘%lu’ expects argument of type ‘long unsigned int’, but argument 2 has type ‘std::vector<int>::size_type’ {aka ‘unsigned int’} [-Wformat=]
+[771s] 21413 |             throw std::runtime_error(format("out of range [0, %lu)", ctx->output_ids.size()));
+[771s]       |                                                               ~~^    ~~~~~~~~~~~~~~~~~~~~~~
+[771s]       |                                                                 |                        |
+[771s]       |                                                                 long unsigned int        std::vector<int>::size_type {aka unsigned int}
+[771s]       |                                                               %u
+MEM t=784s avail=181Mi swapused=0Mi temp=temp=42.2'C thr=throttled=0x0
+MEM t=814s avail=118Mi swapused=0Mi temp=temp=42.2'C thr=throttled=0x0
+MEM t=844s avail=92Mi swapused=0Mi temp=temp=42.2'C thr=throttled=0x0
+MEM t=875s avail=100Mi swapused=24Mi temp=temp=42.2'C thr=throttled=0x0
+MEM t=905s avail=69Mi swapused=20Mi temp=temp=42.8'C thr=throttled=0x0
+MEM t=935s avail=87Mi swapused=46Mi temp=temp=43.3'C thr=throttled=0x0
+MEM t=965s avail=68Mi swapused=38Mi temp=temp=42.2'C thr=throttled=0x0
+MEM t=995s avail=52Mi swapused=35Mi temp=temp=42.2'C thr=throttled=0x0
+MEM t=1026s avail=37Mi swapused=33Mi temp=temp=42.2'C thr=throttled=0x0
+MEM t=1056s avail=57Mi swapused=54Mi temp=temp=43.3'C thr=throttled=0x0
+MEM t=1086s avail=85Mi swapused=107Mi temp=temp=43.3'C thr=throttled=0x0
+MEM t=1116s avail=88Mi swapused=98Mi temp=temp=42.2'C thr=throttled=0x0
+MEM t=1146s avail=80Mi swapused=90Mi temp=temp=43.3'C thr=throttled=0x0
+MEM t=1177s avail=70Mi swapused=82Mi temp=temp=43.3'C thr=throttled=0x0
+MEM t=1207s avail=58Mi swapused=69Mi temp=temp=43.3'C thr=throttled=0x0
+MEM t=1237s avail=40Mi swapused=60Mi temp=temp=42.8'C thr=throttled=0x0
+MEM t=1267s avail=30Mi swapused=49Mi temp=temp=43.3'C thr=throttled=0x0
+MEM t=1297s avail=27Mi swapused=48Mi temp=temp=43.3'C thr=throttled=0x0
+MEM t=1327s avail=25Mi swapused=64Mi temp=temp=42.8'C thr=throttled=0x0
+MEM t=1359s avail=21Mi swapused=51Mi temp=temp=43.3'C thr=throttled=0x0
+MEM t=1389s avail=26Mi swapused=76Mi temp=temp=43.3'C thr=throttled=0x0
+MEM t=1420s avail=28Mi swapused=72Mi temp=temp=42.8'C thr=throttled=0x0
+MEM t=1450s avail=24Mi swapused=70Mi temp=temp=42.2'C thr=throttled=0x0
+MEM t=1480s avail=19Mi swapused=74Mi temp=temp=43.3'C thr=throttled=0x0
+MEM t=1510s avail=67Mi swapused=141Mi temp=temp=43.3'C thr=throttled=0x0
+MEM t=1540s avail=65Mi swapused=149Mi temp=temp=43.3'C thr=throttled=0x0
+MEM t=1570s avail=56Mi swapused=129Mi temp=temp=43.3'C thr=throttled=0x0
+MEM t=1601s avail=44Mi swapused=118Mi temp=temp=43.3'C thr=throttled=0x0
+MEM t=1631s avail=29Mi swapused=105Mi temp=temp=43.3'C thr=throttled=0x0
+MEM t=1661s avail=33Mi swapused=94Mi temp=temp=43.3'C thr=throttled=0x0
+MEM t=1691s avail=37Mi swapused=113Mi temp=temp=43.3'C thr=throttled=0x0
+MEM t=1721s avail=25Mi swapused=109Mi temp=temp=43.3'C thr=throttled=0x0
+MEM t=1751s avail=25Mi swapused=111Mi temp=temp=43.9'C thr=throttled=0x0
+MEM t=1783s avail=29Mi swapused=119Mi temp=temp=43.3'C thr=throttled=0x0
+MEM t=1813s avail=23Mi swapused=123Mi temp=temp=42.8'C thr=throttled=0x0
+MEM t=1843s avail=37Mi swapused=119Mi temp=temp=43.3'C thr=throttled=0x0
+MEM t=1874s avail=227Mi swapused=20Mi temp=temp=44.4'C thr=throttled=0x0
+MEM t=1904s avail=117Mi swapused=14Mi temp=temp=42.8'C thr=throttled=0x0
+[1924s] c++ -std=c++11 -fPIC -O3 -g -Wall -Wextra -Wpedantic -Wcast-qual -Wno-unused-function -Wmissing-declarations -Wmissing-noreturn -pthread -mcpu=arm1176jzf-s -mfpu=vfp -mfloat-abi=hard -mfp16-format=ieee -mno-unaligned-access   -Wno-array-bounds -Wno-format-truncation -Wextra-semi -Iggml/include -Iggm
+MEM t=1934s avail=299Mi swapused=14Mi temp=temp=43.3'C thr=throttled=0x0
+MEM t=1964s avail=249Mi swapused=13Mi temp=temp=43.3'C thr=throttled=0x0
+MEM t=1995s avail=238Mi swapused=13Mi temp=temp=43.3'C thr=throttled=0x0
+MEM t=2025s avail=232Mi swapused=13Mi temp=temp=43.3'C thr=throttled=0x0
+MEM t=2055s avail=225Mi swapused=13Mi temp=temp=43.3'C thr=throttled=0x0
+[2075s] c++ -std=c++11 -fPIC -O3 -g -Wall -Wextra -Wpedantic -Wcast-qual -Wno-unused-function -Wmissing-declarations -Wmissing-noreturn -pthread -mcpu=arm1176jzf-s -mfpu=vfp -mfloat-abi=hard -mfp16-format=ieee -mno-unaligned-access   -Wno-array-bounds -Wno-format-truncation -Wextra-semi -Iggml/include -Iggm
+MEM t=2085s avail=287Mi swapused=13Mi temp=temp=43.9'C thr=throttled=0x0
+MEM t=2115s avail=254Mi swapused=13Mi temp=temp=43.3'C thr=throttled=0x0
+MEM t=2145s avail=235Mi swapused=13Mi temp=temp=43.3'C thr=throttled=0x0
+MEM t=2175s avail=280Mi swapused=13Mi temp=temp=43.3'C thr=throttled=0x0
+[2176s] c++ -std=c++11 -fPIC -O3 -g -Wall -Wextra -Wpedantic -Wcast-qual -Wno-unused-function -Wmissing-declarations -Wmissing-noreturn -pthread -mcpu=arm1176jzf-s -mfpu=vfp -mfloat-abi=hard -mfp16-format=ieee -mno-unaligned-access   -Wno-array-bounds -Wno-format-truncation -Wextra-semi -Iggml/include -Iggm
+MEM t=2206s avail=251Mi swapused=13Mi temp=temp=42.8'C thr=throttled=0x0
+MEM t=2236s avail=238Mi swapused=13Mi temp=temp=43.3'C thr=throttled=0x0
+MEM t=2266s avail=235Mi swapused=13Mi temp=temp=43.3'C thr=throttled=0x0
+[2276s] c++ -std=c++11 -fPIC -O3 -g -Wall -Wextra -Wpedantic -Wcast-qual -Wno-unused-function -Wmissing-declarations -Wmissing-noreturn -pthread -mcpu=arm1176jzf-s -mfpu=vfp -mfloat-abi=hard -mfp16-format=ieee -mno-unaligned-access   -Wno-array-bounds -Wno-format-truncation -Wextra-semi -Iggml/include -Iggm
+MEM t=2296s avail=272Mi swapused=13Mi temp=temp=43.3'C thr=throttled=0x0
+MEM t=2326s avail=213Mi swapused=13Mi temp=temp=43.3'C thr=throttled=0x0
+MEM t=2356s avail=185Mi swapused=13Mi temp=temp=43.3'C thr=throttled=0x0
+MEM t=2386s avail=168Mi swapused=13Mi temp=temp=43.3'C thr=throttled=0x0
+MEM t=2417s avail=168Mi swapused=13Mi temp=temp=43.3'C thr=throttled=0x0
+MEM t=2447s avail=166Mi swapused=13Mi temp=temp=43.3'C thr=throttled=0x0
+MEM t=2477s avail=153Mi swapused=13Mi temp=temp=43.3'C thr=throttled=0x0
+MEM t=2507s avail=142Mi swapused=13Mi temp=temp=42.2'C thr=throttled=0x0
+MEM t=2537s avail=142Mi swapused=13Mi temp=temp=43.3'C thr=throttled=0x0
+MEM t=2568s avail=134Mi swapused=13Mi temp=temp=43.3'C thr=throttled=0x0
+MEM t=2598s avail=128Mi swapused=13Mi temp=temp=43.3'C thr=throttled=0x0
+MEM t=2628s avail=250Mi swapused=13Mi temp=temp=43.3'C thr=throttled=0x0
+[2648s] c++ -std=c++11 -fPIC -O3 -g -Wall -Wextra -Wpedantic -Wcast-qual -Wno-unused-function -Wmissing-declarations -Wmissing-noreturn -pthread -mcpu=arm1176jzf-s -mfpu=vfp -mfloat-abi=hard -mfp16-format=ieee -mno-unaligned-access   -Wno-array-bounds -Wno-format-truncation -Wextra-semi -Iggml/include -Iggm
+MEM t=2658s avail=286Mi swapused=13Mi temp=temp=43.3'C thr=throttled=0x0
+MEM t=2688s avail=225Mi swapused=13Mi temp=temp=42.8'C thr=throttled=0x0
+[2690s] c++ -std=c++11 -fPIC -O3 -g -Wall -Wextra -Wpedantic -Wcast-qual -Wno-unused-function -Wmissing-declarations -Wmissing-noreturn -pthread -mcpu=arm1176jzf-s -mfpu=vfp -mfloat-abi=hard -mfp16-format=ieee -mno-unaligned-access   -Wno-array-bounds -Wno-format-truncation -Wextra-semi -Iggml/include -Iggm
+MEM t=2718s avail=239Mi swapused=13Mi temp=temp=43.3'C thr=throttled=0x0
+MEM t=2748s avail=197Mi swapused=13Mi temp=temp=43.3'C thr=throttled=0x0
+MEM t=2779s avail=159Mi swapused=13Mi temp=temp=43.3'C thr=throttled=0x0
+MEM t=2809s avail=144Mi swapused=13Mi temp=temp=43.3'C thr=throttled=0x0
+MEM t=2839s avail=129Mi swapused=13Mi temp=temp=43.3'C thr=throttled=0x0
+MEM t=2869s avail=130Mi swapused=24Mi temp=temp=43.3'C thr=throttled=0x0
+MEM t=2899s avail=129Mi swapused=40Mi temp=temp=43.3'C thr=throttled=0x0
+MEM t=2929s avail=117Mi swapused=28Mi temp=temp=42.8'C thr=throttled=0x0
+MEM t=2959s avail=111Mi swapused=24Mi temp=temp=43.3'C thr=throttled=0x0
+MEM t=2990s avail=280Mi swapused=14Mi temp=temp=43.3'C thr=throttled=0x0
+[3003s] c++ -std=c++11 -fPIC -O3 -g -Wall -Wextra -Wpedantic -Wcast-qual -Wno-unused-function -Wmissing-declarations -Wmissing-noreturn -pthread -mcpu=arm1176jzf-s -mfpu=vfp -mfloat-abi=hard -mfp16-format=ieee -mno-unaligned-access   -Wno-array-bounds -Wno-format-truncation -Wextra-semi -Iggml/include -Iggm
+MEM t=3020s avail=275Mi swapused=14Mi temp=temp=42.8'C thr=throttled=0x0
+MEM t=3050s avail=207Mi swapused=14Mi temp=temp=43.3'C thr=throttled=0x0
+MEM t=3080s avail=167Mi swapused=14Mi temp=temp=43.3'C thr=throttled=0x0
+MEM t=3110s avail=109Mi swapused=14Mi temp=temp=43.9'C thr=throttled=0x0
+MEM t=3140s avail=104Mi swapused=14Mi temp=temp=43.3'C thr=throttled=0x0
+MEM t=3170s avail=102Mi swapused=14Mi temp=temp=43.9'C thr=throttled=0x0
+MEM t=3201s avail=97Mi swapused=14Mi temp=temp=43.3'C thr=throttled=0x0
+MEM t=3231s avail=92Mi swapused=27Mi temp=temp=43.3'C thr=throttled=0x0
+MEM t=3261s avail=90Mi swapused=46Mi temp=temp=43.9'C thr=throttled=0x0
+MEM t=3291s avail=99Mi swapused=52Mi temp=temp=44.4'C thr=throttled=0x0
+MEM t=3321s avail=90Mi swapused=68Mi temp=temp=43.9'C thr=throttled=0x0
+MEM t=3351s avail=101Mi swapused=93Mi temp=temp=43.9'C thr=throttled=0x0
+MEM t=3382s avail=93Mi swapused=100Mi temp=temp=43.3'C thr=throttled=0x0
+MEM t=3412s avail=79Mi swapused=76Mi temp=temp=44.4'C thr=throttled=0x0
+MEM t=3442s avail=81Mi swapused=88Mi temp=temp=43.9'C thr=throttled=0x0
+MEM t=3473s avail=81Mi swapused=88Mi temp=temp=43.3'C thr=throttled=0x0
+MEM t=3503s avail=77Mi swapused=81Mi temp=temp=44.4'C thr=throttled=0x0
+MEM t=3533s avail=79Mi swapused=89Mi temp=temp=43.3'C thr=throttled=0x0
+MEM t=3563s avail=74Mi swapused=93Mi temp=temp=43.9'C thr=throttled=0x0
+MEM t=3594s avail=217Mi swapused=15Mi temp=temp=44.4'C thr=throttled=0x0
+[3601s] make: *** [Makefile:1192: common/arg.o] Terminated
+BUILD_END rc=124 elapsed=3601s 2026-12-13T18:01:32+09:00
+ls: cannot access 'llama-cli': No such file or directory

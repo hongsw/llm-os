@@ -1,0 +1,8 @@
+HOST oah.local arm64 threads=2 tokens=64
+Q1 prompt=27tok 582.65 tok/s | gen=63tok 314.42 tok/s | first warm=50ms cold=236ms | load=181ms | rss=139.5MiB | wall=0.4s
+Q2 prompt=30tok 590.32 tok/s | gen=63tok 298.00 tok/s | first warm=54ms cold=115ms | load=56ms | rss=139.5MiB | wall=0.3s
+Q3 prompt=25tok 599.95 tok/s | gen=63tok 319.76 tok/s | first warm=45ms cold=104ms | load=59ms | rss=139.5MiB | wall=0.3s
+Q4 prompt=29tok 589.79 tok/s | gen=63tok 313.67 tok/s | first warm=52ms cold=112ms | load=59ms | rss=139.5MiB | wall=0.3s
+Q5 prompt=26tok 596.33 tok/s | gen=63tok 312.22 tok/s | first warm=47ms cold=105ms | load=58ms | rss=139.5MiB | wall=0.3s
+MEDIAN prompt=590.32 tok/s gen=313.67 tok/s (min 298.00, max 319.76) first warm=50ms cold=112ms maxrss=139.5MiB
+PASS

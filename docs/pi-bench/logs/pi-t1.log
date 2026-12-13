@@ -1,0 +1,19 @@
+2026-12-13T18:05:55+09:00
+temp=42.2'C
+throttled=0x0
+HOST cmini01 armv6l threads=1 tokens=64
+Q1 prompt=27tok 0.61 tok/s | gen=63tok 0.42 tok/s | first warm=46982ms cold=46908ms | load=46740ms | rss=131.2MiB | wall=197.9s
+Q2 prompt=30tok 0.60 tok/s | gen=63tok 0.42 tok/s | first warm=51989ms cold=51812ms | load=51699ms | rss=131.3MiB | wall=203.7s
+Q3 prompt=25tok 0.61 tok/s | gen=63tok 0.42 tok/s | first warm=43653ms cold=43560ms | load=43446ms | rss=131.3MiB | wall=194.3s
+Q4 prompt=29tok 0.60 tok/s | gen=63tok 0.41 tok/s | first warm=50694ms cold=50524ms | load=50412ms | rss=131.3MiB | wall=203.2s
+Q5 prompt=26tok 0.60 tok/s | gen=63tok 0.42 tok/s | first warm=45444ms cold=45282ms | load=45169ms | rss=131.3MiB | wall=196.9s
+MEDIAN prompt=0.60 tok/s gen=0.42 tok/s (min 0.41, max 0.42) first warm=46982ms cold=46908ms maxrss=131.3MiB
+PASS
+rc=0
+2026-12-13T18:22:32+09:00
+temp=44.4'C
+throttled=0x0
+frequency(48)=1000002000
+Mem:             426         129         111           1         236         297
+Swap:            425           9         416
+0

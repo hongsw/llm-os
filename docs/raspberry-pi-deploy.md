@@ -32,4 +32,4 @@ python3 /tmp/llmos-probe.XXXXXX/pi-openai-probe.py --mock --chat hello
 | root storage | 29 GB, 26 GB available |
 | 기본 runtime | Python 3.13.5, curl 8.14.1; `git`, `node`, `elixir`, `erl` 없음 |
 
-이 사양에서는 로컬 LLM 추론, 모델 다운로드, x86-64 Asterinas guest와 QEMU emulation은 범위 밖이다. 원격 endpoint의 주소·네트워크 연결·인증은 별도 의존성으로 남는다.
+이 사양에서는 로컬 LLM 추론, 모델 다운로드, x86-64 Asterinas guest와 QEMU emulation은 범위 밖이다. 로컬 추론을 실제로 재 보면 135M 모델로 생성 0.42 tok/s, 첫 토큰 44~52초다([실측](pi-zero-benchmark.md)). 원격 endpoint의 주소·네트워크 연결·인증은 별도 의존성으로 남는다.

@@ -1,0 +1,30 @@
+llama.cpp-b4000/common/common.o
+llama.cpp-b4000/ggml/src/ggml-aarch64.o
+llama.cpp-b4000/ggml/src/ggml-alloc.o
+llama.cpp-b4000/ggml/src/ggml-amx.o
+llama.cpp-b4000/ggml/src/ggml-backend.o
+llama.cpp-b4000/ggml/src/ggml.o
+llama.cpp-b4000/ggml/src/ggml-quants.o
+llama.cpp-b4000/src/llama-grammar.o
+llama.cpp-b4000/src/llama.o
+llama.cpp-b4000/src/llama-sampling.o
+llama.cpp-b4000/src/llama-vocab.o
+llama.cpp-b4000/src/unicode-data.o
+llama.cpp-b4000/src/unicode.o
+MODE mock-loopback endpoint=http://127.0.0.1:35449
+PASS models status=200 ids=mock-llm
+PASS chat status=200 chars=7
+real	0m3.148s
+MODE mock-loopback endpoint=http://127.0.0.1:41593
+PASS models status=200 ids=mock-llm
+PASS chat status=200 chars=7
+real	0m2.523s
+MODE mock-loopback endpoint=http://127.0.0.1:43663
+PASS models status=200 ids=mock-llm
+PASS chat status=200 chars=7
+real	0m2.532s
+MODE remote endpoint=http://nucboxg3.local:18080
+FAIL endpoint probe: <urlopen error [Errno -2] Name or service not known>
+rc=1
+temp=42.2'C
+throttled=0x0
