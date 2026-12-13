@@ -67,6 +67,23 @@ A freeze longer than 100 s also made `beam.smp` abort and the guest reboot (the 
 
 ## Boot stages
 
+v0.2.0 with the defaults, median of 6 boots on the same Intel N100, timed on the host from the first serial output (which appears about 10 s after `VBoxManage startvm`). Serial output reaches the log in chunks, so neighbouring stages can show the same time.
+
+| Stage | Seconds |
+|---|---:|
+| Kernel (`OSTD initialized`) | 8.9 |
+| `/init` | 10.3 |
+| `/data` mounted | 10.3 |
+| `beam.smp` started | 10.3 |
+| NIF loaded | 13.9 |
+| Bandit on `:8080` | 14.1 |
+| Model ready | 27.4 |
+
+The first chat response comes 38.4 s after `startvm`. These include GRUB's 5-second menu timeout.
+
+![v0.2.0 model ready](images/virtualbox-v020-ready.png)
+![v0.2.0 chat](images/virtualbox-v020-chat.png)
+
 One boot of v0.1.0 (1 thread, 2 vCPUs) on an Intel N100, timed on the host from the first serial output:
 
 | Stage | Seconds |

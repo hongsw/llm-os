@@ -1,5 +1,7 @@
 # llm-os
 
+**최신 버전: [v0.2.0](https://github.com/hongsw/llm-os/releases/tag/v0.2.0)** — 부팅 ISO·커널·initramfs를 릴리즈에서 받을 수 있다(모델 파일은 별도). VirtualBox의 2스레드 멈춤을 고쳐 **2스레드가 기본값**이고, 모델 로드가 66.1초에서 11.1초로 줄었다.
+
 Windows / VirtualBox 7.2 small-model validation: see [docs/virtualbox.md](docs/virtualbox.md).
 
 전원을 넣으면 곧바로 LLM을 서빙하는 머신 이미지. [elixir_unikernel](https://github.com/bmalum/elixir_unikernel) 기반: Asterinas 커널(Rust) + 정적 링크된 `beam.smp` 하나. 셸도 패키지 관리자도 없고, 추론 엔진(llama.cpp, candle)은 Rust NIF로 `beam.smp` 안에 들어 있다.
@@ -9,6 +11,46 @@ Windows / VirtualBox 7.2 small-model validation: see [docs/virtualbox.md](docs/v
 - 기획서와 1단계 결과: [docs/PLAN.md](docs/PLAN.md)
 - 게이트별 기록(실측값, 재현 명령): [1 부팅](docs/gates/gate1-upstream-boot.md) · [2 정적 NIF](docs/gates/gate2-static-nif.md) · [3 추론](docs/gates/gate3-inference.md) · [4 서빙 + 채팅](docs/gates/gate4-serving-chat.md)
 - 하드웨어 티어: [docs/hardware.md](docs/hardware.md)
+
+## 성능
+
+Intel N100 (NucBox G3), Qwen2.5-0.5B-Instruct Q4_K_M. 조건, 전체 표, 편차는 [docs/perf-nucboxg3.md](docs/perf-nucboxg3.md).
+
+| VirtualBox VM, 2스레드 (5회 중앙값) | 이전 | v0.2.0 |
+|---|---:|---:|
+| 모델 로드 | 66.1초 | 11.1초 |
+| `model_ready` (게스트 uptime) | 70.6초 | 15.3초 |
+
+같은 호스트, 같은 질문 세트의 상대 속도 (기준 1.00x = llm-os VM 1스레드 v0.1.0, 클수록 빠름):
+
+| 구성 | 생성 tok/s | 프롬프트 tok/s | 첫 토큰 (짧은 질문) | 기동 → 첫 응답 |
+|---|---:|---:|---:|---:|
+| llm-os VM 1스레드 (v0.1.0) | 11.4 (1.00x) | 24.7 (1.00x) | 1581 ms (1.00x) | 99.7초 (1.00x) |
+| **llm-os VM 2스레드 (v0.2.0)** | 13.9 (1.22x) | 35.2 (1.43x) | 1036 ms (1.53x) | 38.4초 (2.60x) |
+| llama.cpp CPU 2스레드 (Windows) | 19.3 (1.69x) | 50.6 (2.05x) | 604 ms (2.62x) | 1.7초 (60x) |
+| llama.cpp CPU 4스레드 | 21.8 (1.91x) | 77.1 (3.12x) | 403 ms (3.92x) | 1.5초 (69x) |
+| Ollama CPU 2스레드 | 19.1 (1.67x) | 48.8 (1.98x) | 639 ms (2.47x) | 3.5초 (29x) |
+| Ollama 기본값 (CPU 4스레드) | 22.5 (1.97x) | 84.5 (3.42x) | 442 ms (3.58x) | 3.2초 (31x) |
+
+llm-os의 기동 시간은 VM 전원부터(펌웨어, GRUB 5초 포함), llama.cpp·Ollama는 켜져 있는 Windows에서 프로세스 실행부터다. 2스레드 배수는 측정 회차에 따라 1.22x~1.36x였다.
+
+## 비슷한 프로젝트
+
+| | llm-os | [cllm](https://github.com/local-llm-net/cllm) | [llamafile](https://github.com/mozilla-ai/llamafile) |
+|---|---|---|---|
+| 핵심 구조 | Asterinas 커널 + 정적 `beam.smp` 하나(llama.cpp NIF) | x86 베어메탈 C Multiboot 유니커널([README](https://github.com/local-llm-net/cllm#readme)) | llama.cpp + Cosmopolitan Libc 단일 실행 파일([README](https://github.com/mozilla-ai/llamafile#readme)) |
+| 덜어낸 것 | 리눅스 커널, 셸, 패키지 관리자 | OS, 컨테이너, 사용자 공간([README](https://github.com/local-llm-net/cllm#readme)) | 설치 과정. 기존 OS 위에서 실행([README](https://github.com/mozilla-ai/llamafile#readme)) |
+| 부팅부터 첫 응답까지 | 38.4초 (VM 전원부터) | - (`/health`까지 22.0초, 채팅 응답 없음) | 1.9초 (부팅 제외, 켜진 Windows에서 실행부터) |
+| 생성 tok/s | 13.9 (VM, 2스레드) | - (추론 미구현) | 16.5 (Windows, 2스레드) |
+| 이미지 크기 (모델 제외) | 부팅 ISO 27.0 MB | 커널 56,820 B | 실행 파일 367 MB |
+| 라이선스 | - (저장소에 LICENSE 파일 없음) | [MIT](https://github.com/local-llm-net/cllm/blob/main/LICENSE) | [Apache-2.0](https://github.com/mozilla-ai/llamafile/blob/main/LICENSE) (llama.cpp 변경분은 MIT) |
+
+수치는 모두 위의 NucBox G3에서 직접 잰 값이다. cllm은 `main`이 그대로는 빌드되지 않아 README에 적힌 include 한 줄을 넣어 빌드했다([자세히](docs/perf-nucboxg3.md#cllm-where-it-stops)).
+
+관련 프로젝트(측정하지 않음):
+
+- [Unikernel.ai](https://www.unikernel.ai/): AI 에이전트용 마이크로VM·유니커널 런타임.
+- [llm.asm](https://github.com/alesha-pro/llm.asm): UEFI에서 바로 부팅하는 어셈블리 베어메탈 LLM 추론 실험(개념증명).
 
 ## 빨리 돌려 보기
 
