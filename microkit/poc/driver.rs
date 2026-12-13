@@ -17,6 +17,8 @@ const COLLECTOR: u64 = 1;
 #[unsafe(no_mangle)]
 pub extern "C" fn init() {
     unsafe {
+        // The no-device system must stop after this marker, before ready.
+        microkit_dbg_puts(b"RUST-DRIVER|attempting COM2 setup\n\0".as_ptr());
         uart_write(1, 0x01); // receive-data-available interrupt
         uart_write(2, 0xc7); // FIFO on, clear queues
         uart_write(3, 0x03); // 8N1
