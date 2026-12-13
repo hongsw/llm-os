@@ -7,7 +7,9 @@
 #include <time.h>
 #include <microkit.h>
 
-static unsigned char arena[16 * 1024 * 1024];
+/* The AVM image, two contexts, their mailbox fragments and the copied DOWN
+ * tuple coexist briefly.  Keep that bounded but leave headroom for it. */
+static unsigned char arena[64 * 1024 * 1024];
 static size_t arena_used;
 void *malloc(size_t n);
 
@@ -30,11 +32,16 @@ void abort(void) { microkit_dbg_puts("AVM|FATAL libc abort\n"); for(;;) __asm__ 
 void __assert_fail(const char *a,const char*b,int c,const char*d) { (void)a;(void)b;(void)c;(void)d; abort(); }
 void *stderr;
 void *stdout;
-int fprintf(void *f,const char *s,...) { (void)f;(void)s; return 0; }
-int printf(const char *s,...) { (void)s; return 0; }
-int snprintf(char *d,size_t n,const char*s,...) { (void)s; if(n)d[0]=0; return 0; }
-int vfprintf(void *f,const char*s,va_list a) { (void)f;(void)s;(void)a; return 0; }
-int vsnprintf(char*d,size_t n,const char*s,va_list a) { (void)s;(void)a;if(n)d[0]=0;return 0; }
+/* AtomVM's exception and term printers use printf even in the freestanding
+ * build.  Formatting has to work: a stub hid the actual child exit reason. */
+static void putc_b(char **d, size_t *left, int c, int *count) { if (*left > 1) { **d = (char)c; (*d)++; (*left)--; } (*count)++; }
+static void puts_b(char **d, size_t *left, const char *s, size_t lim, int *count) { while (*s && lim--) putc_b(d, left, *s++, count); }
+static void uint_b(char **d, size_t *left, unsigned long v, unsigned base, int *count) { char b[32]; int n = 0; do { b[n++] = "0123456789abcdef"[v % base]; v /= base; } while (v); while (n) putc_b(d, left, b[--n], count); }
+int vsnprintf(char *d, size_t n, const char *s, va_list a) { char *p = d; size_t left = n; int count = 0; if (!n) { p = (char *)""; left = 0; } while (*s) { if (*s != '%') { putc_b(&p,&left,*s++,&count); continue; } s++; if (*s == '%') { putc_b(&p,&left,*s++,&count); continue; } int prec = -1; if (*s == '.') { s++; if (*s == '*') { prec = va_arg(a,int); s++; } else { prec = 0; while (*s >= '0' && *s <= '9') prec = prec * 10 + (*s++ - '0'); } } int lng = 0; if (*s == 'l') { lng = 1; s++; if (*s == 'l') { lng = 2; s++; } } else if (*s == 'z') { lng = 1; s++; } char c = *s++; switch (c) { case 's': { const char *v = va_arg(a,const char *); puts_b(&p,&left,v ? v : "(null)",prec < 0 ? (size_t)-1 : (size_t)prec,&count); break; } case 'c': putc_b(&p,&left,va_arg(a,int),&count); break; case 'd': case 'i': { long v = lng ? va_arg(a,long) : va_arg(a,int); if (v < 0) { putc_b(&p,&left,'-',&count); v = -v; } uint_b(&p,&left,(unsigned long)v,10,&count); break; } case 'u': uint_b(&p,&left,lng ? va_arg(a,unsigned long) : va_arg(a,unsigned int),10,&count); break; case 'x': case 'X': uint_b(&p,&left,lng ? va_arg(a,unsigned long) : va_arg(a,unsigned int),16,&count); break; case 'p': puts_b(&p,&left,"0x",2,&count); uint_b(&p,&left,(unsigned long)va_arg(a,void *),16,&count); break; default: putc_b(&p,&left,'%',&count); putc_b(&p,&left,c,&count); break; } } if (n) *p = 0; return count; }
+int snprintf(char *d,size_t n,const char*s,...) { va_list a; va_start(a,s); int r=vsnprintf(d,n,s,a); va_end(a); return r; }
+int vfprintf(void *f,const char*s,va_list a) { char b[768]; (void)f; vsnprintf(b,sizeof(b),s,a); microkit_dbg_puts(b); return 0; }
+int fprintf(void *f,const char *s,...) { va_list a; va_start(a,s); int r=vfprintf(f,s,a); va_end(a); return r; }
+int printf(const char *s,...) { va_list a; va_start(a,s); int r=vfprintf(stdout,s,a); va_end(a); return r; }
 int fflush(void *f) { (void) f; return 0; }
 size_t strnlen(const char *s, size_t n) { size_t i=0; while(i<n && s[i]) i++; return i; }
 void *memmem(const void *h, size_t hn, const void *n, size_t nn) { const unsigned char *a=h; if(!nn)return (void *)h; while(hn>=nn){if(!memcmp(a,n,nn))return (void*)a;a++;hn--;}return 0; }
@@ -46,4 +53,4 @@ char *getenv(const char *s) { (void)s; return 0; }
 int setenv(const char *a,const char*b,int c) { (void)a;(void)b;(void)c;return 0; }
 int unsetenv(const char *a) { (void)a;return 0; }
 void tzset(void) {}
-const unsigned short int **__ctype_b_loc(void) { static const unsigned short int *p; return &p; }
+const unsigned short int **__ctype_b_loc(void) { static const unsigned short int table[384]; static const unsigned short int *p = table + 128; return &p; }

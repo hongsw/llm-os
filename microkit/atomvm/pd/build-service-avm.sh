@@ -16,5 +16,5 @@ trap 'docker rm -f "$compiler" >/dev/null 2>&1 || true; rm -rf "$work"' EXIT
 docker cp "$compiler":/usr/bin/gleam "$work/gleam"
 docker rm "$compiler" >/dev/null
 docker run --rm -u "$(id -u):$(id -g)" -v "$work/gleam:/usr/local/bin/gleam:ro" -v "$work/src:/src" -v "$work:/out" -w /src erlang:27 \
-  sh -c 'gleam build --target erlang && cp build/dev/erlang/llmos_microkit/ebin/service.beam /out/service.beam'
-"${PACKBEAM:-/tmp/atomvm-unix/tools/packbeam/PackBEAM}" "$out" "$work/service.beam"
+  sh -c 'gleam build --target erlang && erlc -o /out src/supervisor.erl && cp build/dev/erlang/llmos_microkit/ebin/service.beam /out/service.beam'
+"${PACKBEAM:-/tmp/atomvm-unix/tools/packbeam/PackBEAM}" "$out" "$work/supervisor.beam" "$work/service.beam"

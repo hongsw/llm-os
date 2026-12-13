@@ -14,7 +14,7 @@ CC := clang
 # cross linker for the final, fully freestanding ELF.
 LD := x86_64-linux-gnu-ld
 MICROKIT_TOOL := $(MICROKIT_SDK)/bin/microkit
-CFLAGS := -nostdlib -ffreestanding -fno-builtin -fno-stack-protector -ffunction-sections -fdata-sections -DAVM_NO_SMP -DAVM_DISABLE_TASK_DRIVER -g -O2 -Wall -Werror -Ifreestanding_include -I$(BUILD_DIR) -I$(BOARD_DIR)/include -I$(ATOMVM_SOURCE_DIR)/src/libAtomVM
+CFLAGS := -nostdlib -ffreestanding -fno-builtin -fno-stack-protector -ffunction-sections -fdata-sections -DAVM_NO_SMP -DAVM_DISABLE_TASK_DRIVER -DENABLE_ADVANCED_TRACE -g -O2 -Wall -Werror -Ifreestanding_include -I$(BUILD_DIR) -I$(BOARD_DIR)/include -I$(ATOMVM_SOURCE_DIR)/src/libAtomVM
 LDFLAGS := -L$(BOARD_DIR)/lib
 CORE := atom atomshashtable atom_table avmpack bif bitstring context debug defaultatoms dictionary externalterm globalcontext iff interop mailbox memory module nifs port refc_binary resources scheduler stacktrace term timer_list unicode valueshashtable
 CORE_OBJS := $(addprefix $(BUILD_DIR)/,$(addsuffix .o,$(CORE)))
@@ -25,7 +25,7 @@ all: $(BUILD_DIR)/loader.img
 $(BUILD_DIR):
 	mkdir -p $@
 
-$(BUILD_DIR)/service.avm: ../gleam/src/service.gleam | $(BUILD_DIR)
+$(BUILD_DIR)/service.avm: ../gleam/src/service.gleam ../gleam/src/supervisor.erl build-service-avm.sh | $(BUILD_DIR)
 	./build-service-avm.sh $(BUILD_DIR)/service.avm
 
 $(BUILD_DIR)/service_avm.c: $(BUILD_DIR)/service.avm
