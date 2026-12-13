@@ -86,8 +86,22 @@ Host memory use: llama-server 578 MB (CPU) and 752 MB (Vulkan); Ollama 617 MB pl
 
 - **Against the host tools at 2 threads**, the VM reaches 72% of llama.cpp's and 73% of Ollama's generation speed, and about 70% of their prompt speed. llama.cpp builds differ between guest and host, so this is not pure hypervisor cost.
 - **llm-os start-up is 2.6x faster than v0.1.0** (99.7 → 38.4 s), from the readahead patch. It is still far behind starting a process on an already running OS.
-- **v0.2.0 at one thread is slower than v0.1.0** (0.80x here, 0.89x in the earlier session). Use the default 2 threads.
+- The one-thread row above is not a matched VM comparison: v0.1.0 used 2 vCPUs, while v0.2.0 used 3 (2 worker vCPUs plus the timer spare). The 3-vCPU slowdown and its timer cause were confirmed in the follow-up below.
 - **The 2-thread gain over v0.1.0 was 1.22x in this session** (1.36x in the earlier one).
+
+### Follow-up: one-thread VM timer overhead
+
+Measured 2026-12-14 on the same N100, model file, five prompts, 128 output tokens, and warm-up as the table above. Each rate is the median of the five prompt speeds measured from the first to last streamed token with the host's monotonic clock. The sequence was crossed as v0.1.0, v0.2.0, v0.2.0, v0.1.0; v0.2.0 used the released kernel and `spare_cpu=last`.
+
+| 3-vCPU one-thread configuration | Host tok/s, per boot | Median |
+|---|---:|---:|
+| v0.1.0 | 10.90, 10.81 | 10.86 |
+| v0.2.0 | 8.20, 8.83 | 8.52 |
+| v0.2.0 with patch `9008` omitted | 10.94, 10.90 | 10.92 |
+
+The difference repeats at 3 vCPUs: v0.2.0 is 21.6% below v0.1.0 by host timing. The `no9008` control removes only the APIC timer-order fix from the current kernel and returns to the v0.1.0 rate. VirtualBox's per-vCPU statistics show why: with `9008`, all three vCPUs incur about 2,000 NEM exits/s even while idle and spend 3.4–3.9% of idle time executing; without it, the idle secondary CPU spends essentially 0% executing and sees 14–16 exits/s while idle (about 69/s under load). The active inference vCPU remains at about 81–86% execution with `9008` and 97% without it. This is the cost of enabling periodic APIC ticks on idle application processors under VirtualBox/NEM; removing `9008` is unsafe for two-thread inference because the second worker then loses its timer.
+
+The original 11.4 versus 9.1 tok/s comparison also changed the VM size from 2 vCPUs (v0.1.0) to 3 (v0.2.0). In a matched 2-vCPU comparison, the three-boot host medians were 8.98 tok/s for v0.1.0 and 8.60 for v0.2.0, a 4.2% difference. The launcher now defaults the guest to `-Threads` worker vCPUs plus the spare, so a one-thread VM uses 2 vCPUs total while the two-thread default remains 3. An explicit `-Cpus` still overrides that choice.
 
 ## Hardware
 
