@@ -1,0 +1,115 @@
+diff --git a/kernel/core/src/vm/page_cache/cache_page.rs b/kernel/core/src/vm/page_cache/cache_page.rs
+--- a/kernel/core/src/vm/page_cache/cache_page.rs
++++ b/kernel/core/src/vm/page_cache/cache_page.rs
+@@ -115,7 +115,6 @@ pub(crate) trait CachePageExt: Sized {
+     fn wait_queue(&self) -> &'static WaitQueue;
+ 
+     /// Tries to lock the cache page.
+-    #[expect(dead_code)]
+     fn try_lock(self) -> Option<LockedCachePage>;
+ 
+     /// Tries to lock the cache page by reference.
+diff --git a/kernel/core/src/vm/page_cache/mod.rs b/kernel/core/src/vm/page_cache/mod.rs
+--- a/kernel/core/src/vm/page_cache/mod.rs
++++ b/kernel/core/src/vm/page_cache/mod.rs
+@@ -388,7 +388,6 @@ pub(crate) trait PageCacheBackend: Sync + Send {
+     ///
+     /// Backends that can process several pages in one request should override
+     /// this method. The default implementation submits each page separately.
+-    #[expect(dead_code)]
+     fn read_pages_async(&self, pages: PageRun<'_>, io_batch: &mut IoBatch) -> Result<()> {
+         for (idx, locked_page) in pages.into_indexed() {
+             self.read_page_async(idx, locked_page, io_batch)?;
+diff --git a/kernel/core/src/vm/page_cache/vmo/mod.rs b/kernel/core/src/vm/page_cache/vmo/mod.rs
+--- a/kernel/core/src/vm/page_cache/vmo/mod.rs
++++ b/kernel/core/src/vm/page_cache/vmo/mod.rs
+@@ -32,7 +32,10 @@ use xarray::{Cursor, LockedXArray, XArray};
+ use crate::{
+     prelude::*,
+     vm::{
+-        page_cache::{CachePage, CachePageExt, PageCacheBackend, PageRun, cache_page::PageState},
++        page_cache::{
++            CachePage, CachePageExt, LockedCachePage, PageCacheBackend, PageRun,
++            cache_page::PageState,
++        },
+         vmar::Rmap,
+     },
+ };
+@@ -865,6 +868,9 @@ impl PageSelection {
+ }
+ 
+ impl<'a> BackedVmo<'a> {
++    /// The number of pages read from the backend at once when a read misses.
++    const READAHEAD_PAGES: usize = 32;
++
+     /// Writes back dirty pages in the specified byte range to the backend storage.
+     pub(super) fn flush_dirty_pages(&self, range: &Range<usize>) -> Result<()> {
+         if range.start >= self.size() {
+@@ -1060,16 +1066,60 @@ impl<'a> BackedVmo<'a> {
+ 
+         // The page is within the file bounds - need to allocate a cache page.
+         let uninit_page = CachePage::alloc_uninit()?;
+-        cursor.store(uninit_page.clone());
+-        drop(locked_pages);
+ 
+         if commit_mode.skips_backend_read() {
+             // The page will be completely overwritten, no need to read.
+-            Ok(uninit_page)
+-        } else {
+-            // Read the page from the backend storage.
+-            uninit_page.ensure_init(|locked_page| self.backend.read_page(page_idx, locked_page))?;
+-            Ok(uninit_page)
++            cursor.store(uninit_page.clone());
++            return Ok(uninit_page);
++        }
++
++        // Read ahead: also take the absent pages that follow, so that one request
++        // to the backend brings them all in. Nobody can reach a page before it is
++        // stored, so locking it here does not block.
++        let end_idx = min(
++            page_idx + Self::READAHEAD_PAGES,
++            self.size().div_ceil(PAGE_SIZE),
++        );
++        let mut run = Vec::with_capacity(end_idx - page_idx);
++        run.extend(uninit_page.clone().try_lock());
++        cursor.store(uninit_page.clone());
++        for _ in page_idx + 1..end_idx {
++            cursor.next();
++            if cursor.load().is_some() {
++                break;
++            }
++            let Ok(page) = CachePage::alloc_uninit() else {
++                break;
++            };
++            run.extend(page.clone().try_lock());
++            cursor.store(page);
++        }
++        drop(locked_pages);
++
++        self.read_run(page_idx, run);
++        // A no-op if the read above succeeded; otherwise read this page alone and
++        // report its error.
++        uninit_page.ensure_init(|locked_page| self.backend.read_page(page_idx, locked_page))?;
++        Ok(uninit_page)
++    }
++
++    /// Reads a run of consecutive, locked, uninitialized pages from the backend.
++    ///
++    /// Errors are not reported: a page that could not be read stays uninitialized
++    /// and unlocked, and whoever needs it reads it again.
++    fn read_run(&self, start_idx: usize, run: Vec<LockedCachePage>) {
++        if run.is_empty() {
++            return;
++        }
++        let mut io_batch = IoBatch::with_capacity(1);
++        let mut pages = run.into_iter();
++        let submitted = self
++            .backend
++            .read_pages_async(PageRun::new(start_idx, &mut pages), &mut io_batch);
++        // Unlock the pages that were not submitted before anyone waits for them.
++        drop(pages);
++        if submitted.is_ok() {
++            let _ = io_batch.wait_all();
+         }
+     }
+ 

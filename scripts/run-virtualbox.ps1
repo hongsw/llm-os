@@ -13,7 +13,9 @@ param(
     # vCPUs the guest runs on. The VM gets one more, kept idle by spare_cpu=last
     # (see builder/asterinas-patches/9009). Applied when a powered-off VM is started.
     [ValidateRange(1, 4)]
-    [int]$Cpus = 2
+    [int]$Cpus = 2,
+    # Extra kernel command line words (e.g. llmos.load=read). Written into boot.iso.
+    [string]$ExtraCmdline = ''
 )
 
 $ErrorActionPreference = 'Stop'
@@ -258,14 +260,14 @@ insmod all_video
 menuentry 'llm-os Qwen2.5-0.5B' {
     set gfxpayload=800x600x32
     echo 'Loading Asterinas kernel (multiboot2)...'
-    multiboot2 /kernel console=ttyS0 earlycon loglevel=error ip=dhcp uniapp.mode=app uniapp.data=auto spare_cpu=last llmos.threads=__THREADS__
+    multiboot2 /kernel console=ttyS0 earlycon loglevel=error ip=dhcp uniapp.mode=app uniapp.data=auto spare_cpu=last llmos.threads=__THREADS__ __EXTRA__
     echo 'Loading initramfs.cpio.gz...'
     module2 --nounzip /initramfs.cpio.gz
     echo 'Booting llm-os...'
     boot
 }
 '@
-    [System.IO.File]::WriteAllText((Join-Path $isoRoot 'boot/grub/grub.cfg'), ($grubCfg.Replace('__THREADS__', "$Threads") -replace "`r`n", "`n"), [System.Text.UTF8Encoding]::new($false))
+    [System.IO.File]::WriteAllText((Join-Path $isoRoot 'boot/grub/grub.cfg'), ($grubCfg.Replace('__THREADS__', "$Threads").Replace('__EXTRA__', $ExtraCmdline) -replace "`r`n", "`n"), [System.Text.UTF8Encoding]::new($false))
 
     $image = @'
 set -eu
