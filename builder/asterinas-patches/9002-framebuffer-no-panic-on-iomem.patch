@@ -1,0 +1,27 @@
+diff --git a/kernel/core/comps/framebuffer/src/framebuffer.rs b/kernel/core/comps/framebuffer/src/framebuffer.rs
+index c79a7d07..151e9717 100644
+--- a/kernel/core/comps/framebuffer/src/framebuffer.rs
++++ b/kernel/core/comps/framebuffer/src/framebuffer.rs
+@@ -111,11 +111,19 @@ pub(crate) fn init() {
+         // Use write-combining for framebuffer to enable faster write operations.
+         // Write-combining allows the CPU to combine multiple writes into fewer bus transactions,
+         // which is ideal for framebuffer access patterns (sequential writes).
+-        let io_mem = IoMem::acquire_with_cache_policy(
++        let Ok(io_mem) = IoMem::acquire_with_cache_policy(
+             fb_base..fb_base.checked_add(fb_size).unwrap(),
+             CachePolicy::WriteCombining,
+-        )
+-        .unwrap();
++        ) else {
++            ostd::warn!(
++                "Failed to acquire framebuffer I/O memory at {:#x} ({}x{}, {} bpp); skipping framebuffer",
++                fb_base,
++                framebuffer_arg.width,
++                framebuffer_arg.height,
++                framebuffer_arg.bpp
++            );
++            return;
++        };
+ 
+         let default_cmap = FbCmap {
+             entries: Vec::new(),

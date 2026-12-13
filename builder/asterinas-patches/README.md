@@ -6,3 +6,9 @@ Applied to Asterinas after upstream's `upstream/elixir_unikernel/builder/asterin
 | Patch | Why |
 |---|---|
 | `9001-pin-unwinding-0.2.10.patch` | `cargo osdk` resolves dependencies afresh for its generated base crate and ignores the workspace `Cargo.lock`. `unwinding` 0.2.11 (published 2026-11-06) does not compile with the nightly Asterinas `ec5bb9e` pins (`nightly-2026-07-21`), so an unmodified upstream build fails since that date. Pinning `=0.2.10`, the version in Asterinas's own lock file, restores it. |
+| `9002-framebuffer-no-panic-on-iomem.patch` | BIOS GRUB can pass the VGA text buffer as the framebuffer; skip it with a warning instead of panicking. |
+| `9003-nvme-cap-msix-vectors.patch` | VirtualBox's NVMe MSI-X table is large enough to exhaust the IRQ lines; allocate at most 16 vectors. |
+| `9004-virtio-pci-intx-fallback.patch` | VirtualBox's `virtio-net` has no MSI-X capability; fall back to PCI INTx and recognise the transitional device ID. |
+| `9005-virtio-net-optional-config-fields.patch` | VirtualBox omits the optional `virtio-net` config fields; read them as zero. |
+| `9006-framebuffer-console-mirror.patch` | Request an 800x600 framebuffer and copy kernel log and `ttyS0` output to it, so the VM display shows the boot. |
+| `9007-virtio-16bit-queue-notify.patch` | Notify modern virtqueues with a 16-bit write; a 32-bit write fails at VirtualBox's notify offsets. |

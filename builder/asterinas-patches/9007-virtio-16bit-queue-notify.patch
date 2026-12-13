@@ -1,0 +1,24 @@
+diff --git a/kernel/core/comps/virtio/src/queue.rs b/kernel/core/comps/virtio/src/queue.rs
+--- a/kernel/core/comps/virtio/src/queue.rs
++++ b/kernel/core/comps/virtio/src/queue.rs
+@@ -496,15 +496,11 @@
+ 
+     /// Notifies the device that there are available elements.
+     pub(crate) fn notify(&mut self) {
+-        if self.notify_config.is_modern() {
+-            self.notify_config
+-                .write_once::<u32>(0, self.queue_idx)
+-                .unwrap();
+-        } else {
+-            self.notify_config
+-                .write_once::<u16>(0, self.queue_idx as u16)
+-                .unwrap();
+-        }
++        // The notification is a 16-bit write of the queue index. A 32-bit write
++        // fails when the notify offset is not 4-byte aligned (VirtualBox).
++        self.notify_config
++            .write_once::<u16>(0, self.queue_idx as u16)
++            .unwrap();
+     }
+ 
+     /// Disables registered callbacks.
