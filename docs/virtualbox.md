@@ -1,6 +1,6 @@
 # Windows VirtualBox validation
 
-This path boots the x86-64 Asterinas guest in Oracle VirtualBox 7.2. It does not use QEMU. VirtualBox's boot device model is disk/optical/network; the repository's QEMU `-kernel` path is therefore wrapped in a small BIOS GRUB ISO that loads the Asterinas Multiboot2 ELF and initramfs. VirtualBox needs the `9002`–`9009` kernel patches in `builder/asterinas-patches/`.
+This path boots the x86-64 Asterinas guest in Oracle VirtualBox 7.2. It does not use QEMU. VirtualBox's boot device model is disk/optical/network; the repository's QEMU `-kernel` path is therefore wrapped in a small BIOS GRUB ISO that loads the Asterinas Multiboot2 ELF and initramfs. VirtualBox needs the `9002`–`9010` kernel patches in `builder/asterinas-patches/`.
 
 ## Requirements and outputs
 
@@ -54,7 +54,7 @@ The response should contain multiple `data: {"choices":...}` chunks followed by 
 
 VirtualBox boots a configured device and has no QEMU-style `-kernel`/`-initrd` options. The launcher copies the kernel, restores the ELF `e_machine` field GRUB expects, and builds a `grub-mkrescue` ISO. UEFI firmware is not used: on VirtualBox 7.2 running under Hyper-V (NEM) it crashed before showing anything. Delete `boot.iso` in the state directory to rebuild it after changing the kernel or initramfs.
 
-Verified on 2026-12-13 (Intel N100) with the defaults (2 threads on 2+1 vCPUs): `/healthz` 200 after about 24 s, model loaded in about 65 s, chat answered; 14 of 14 boots with 2 or 4 threads reached model ready.
+Verified on 2026-12-13 (Intel N100) with the defaults (2 threads on 2+1 vCPUs): `/healthz` 200 after about 24 s, model loaded in about 11 s ([load time](perf-nucboxg3.md#model-load-time)), chat answered; 14 of 14 boots with 2 or 4 threads reached model ready.
 
 ## Threads and vCPUs
 

@@ -69,6 +69,30 @@ The comparison was narrowed while it was running: no further third-party tools w
 - **llamafile** was stopped after three of the five questions at 2 threads. The long prompt and 4 threads were not run.
 - **Ollama** was not run, so there is no figure for it here and none is estimated. The files that had been fetched (`ollama.exe` and the CPU and Vulkan libraries from the official [`ollama-windows-amd64.zip`](https://github.com/ollama/ollama/releases/download/v0.40.22/ollama-windows-amd64.zip), 1,770,695,005 bytes, published SHA256 `8c07d3b7cdc20d8d5a5e129b44f2001e1bd55a06623c448ddcfa91673103f0a8` in the release's [`sha256sum.txt`](https://github.com/ollama/ollama/releases/download/v0.40.22/sha256sum.txt)) were 44 entries, 44,211,078 bytes of the zip, taken by HTTP range requests. Each entry's CRC32 matched and `ollama.exe` had a valid Authenticode signature (Ollama Inc.); the whole-zip SHA256 could not be checked from a partial download. The files were deleted.
 
+## Model load time
+
+The 469 MiB GGUF on the guest's ext2/NVMe volume, same machine, 2 threads, cold VM for every run. "Load" is the engine's `load_ms`; "model ready" is guest uptime when it finished (it excludes GRUB and firmware). The throughput tables above were measured before this change.
+
+| Kernel | `llmos.load` | Runs | Load, median (range) | Model ready, median |
+|---|---|---:|---:|---:|
+| patches up to `9009` | `mmap` (default) | 5 | 66.1 s (58.5–67.7) | 70.6 s |
+| patches up to `9009` | `read` | 1 | 93.9 s | 98.1 s |
+| patches up to `9009` | `direct` | 1 | 70.5 s | 74.4 s |
+| with `9010` readahead | `mmap` (default) | 5 | **11.1 s** (10.3–11.8) | **15.3 s** |
+| with `9010` readahead | `read` | 1 | 17.2 s | 21.3 s |
+
+**Cause.** An Asterinas page-cache miss read one 4 KiB page and waited for it; there was no readahead, so loading the file through `mmap` took about 120,000 NVMe requests, each a round trip through the VirtualBox device model. Upstream already has a batched page read (`read_pages_async`) but did not use it for reads. Patch `9010` makes a miss read up to 32 pages (128 KiB) in one request.
+
+**Also tried.**
+
+- Larger readahead windows gave no further gain: 128 pages loaded in 12.2 and 13.1 s, 512 pages in 11.8 and 13.4 s.
+- Preallocating guest RAM (`VBoxInternal/PGM/RamPreAlloc`): 61.6 s with the old kernel, inside its normal range.
+- `llmos.load=read` or `direct` without the kernel change: slower than `mmap`.
+
+The launcher's `-ExtraCmdline` option passes settings such as `llmos.load=read` or `llmos.probe=read` to the guest.
+
+**Check.** With the same request at temperature 0, the kernels with and without `9010` returned identical text.
+
 ## Memory
 
 | Configuration | Memory |
