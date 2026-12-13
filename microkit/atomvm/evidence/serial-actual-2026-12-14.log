@@ -1,0 +1,92 @@
+Boot config: debug_port = 0x3f8
+Boot config: disable_iommu = false
+Detected 1 boot module(s):
+  module #0: start=0xa23000 end=0x4d09484 size=0x42e6484 name='/work/loader.img'
+Parsing GRUB physical memory map
+	Physical Memory Region from 0 size 9fc00 type 1
+	Physical Memory Region from 9fc00 size 400 type 2
+	Physical Memory Region from f0000 size 10000 type 2
+	Physical Memory Region from 100000 size 3fee0000 type 1
+Adding physical memory region 0x100000-0x3ffe0000
+	Physical Memory Region from 3ffe0000 size 20000 type 2
+	Physical Memory Region from fffc0000 size 40000 type 2
+	Physical Memory Region from fd00000000 size 300000000 type 2
+Multiboot gave us no video information
+ACPI: RSDP paddr=0xf52b0
+ACPI: RSDP vaddr=0xf52b0
+ACPI: RSDT paddr=0x3ffe2335
+ACPI: RSDT vaddr=0x3ffe2335
+SKIM window for mitigating Meltdown (https://www.meltdownattack.com) not necessary for AMD and performance is being needlessly affected, consider disabling
+Kernel loaded to: start=0x100000 end=0xa22000 size=0x922000 entry=0x100361
+ACPI: RSDT paddr=0x3ffe2335
+ACPI: RSDT vaddr=0x3ffe2335
+ACPI: FADT paddr=0x3ffe21e9
+ACPI: FADT vaddr=0x3ffe21e9
+ACPI: FADT flags=0x80a5
+ACPI: 0 IOMMUs detected
+ACPI: MADT paddr=0x3ffe225d
+ACPI: MADT vaddr=0x3ffe225d
+ACPI: MADT apic_addr=0xfee00000
+ACPI: MADT flags=0x1
+ACPI: MADT_APIC apic_id=0x0
+ACPI: MADT_IOAPIC ioapic_id=0 ioapic_addr=0xfec00000 gsib=0
+ACPI: MADT_ISO bus=0 source=0 gsi=0x002 flags=0x0
+ACPI: MADT_ISO bus=0 source=5 gsi=0x005 flags=0xd
+ACPI: MADT_ISO bus=0 source=9 gsi=0x009 flags=0xd
+ACPI: MADT_ISO bus=0 source=10 gsi=0x00a flags=0xd
+ACPI: MADT_ISO bus=0 source=11 gsi=0x00b flags=0xd
+ACPI: 1 CPU(s) detected
+ELF-loading userland images from boot modules:
+size=0x42eb000 v_entry=0x2123e8 v_start=0x200000 v_end=0x44eb000 p_start=0x4d0a000 p_end=0x8ff5000
+Moving loaded userland images to final location: from=0x4d0a000 to=0xa22000 size=0x42eb000
+Starting node #0 with APIC ID 0
+Mapping kernel window is done
+Apic Khz 1000611, TSC Mhz 3791, ratio 3
+Available phys memory regions: 1
+  [100000..3ffe0000)
+Reserved virt address space regions: 1
+  [ffffff8000100000..ffffff8004d0d000)
+Booting all finished, dropped to user space
+INFO  [sel4_capdl_initializer::initialize] Starting CapDL initializer
+INFO  [sel4_capdl_initializer::initialize] Starting threads
+MON|INFO: Microkit Monitor started!
+AVM|BOOT single GlobalContext supervisor
+AVM|LOADER lazy module request
+AVM|LOADER module loaded
+CRASH 
+======
+pid: <0.2.0>
+
+Stacktrace:
+undefined
+
+cp: #CP<module: 0, label: 28, offset: 0>
+
+x[0]: exit
+x[1]: intentional
+x[2]: exit
+
+Stack 
+-----
+
+[]
+[]
+<0.1.0>
+#CP<module: 0, label: 28, offset: 0>
+
+
+Mailbox
+-------
+
+
+Monitors
+--------
+monitored by <0.1.0> ref=1
+
+
+**End Of Crash Report**
+AVM|SUPERVISOR runtime_pid=1
+AVM|DOWN old_child_pid=2 reason=intentional new_child_pid=3
+AVM|MAILBOX request=req-1 reply=reply:req-1 pid=2
+AVM|MAILBOX request=req-2 reply=reply:req-2 pid=3
+qemu-system-x86_64: terminating on signal 15
