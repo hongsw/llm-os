@@ -2,6 +2,93 @@
 
 Measured 2026-12-13 on one machine, after the two-thread fix (kernel patches `9008`, `9009`). Every figure in the result tables was measured on the same day with the same GGUF file (SHA256 in `models/SHA256SUMS`).
 
+## v0.2.0: llm-os, llama.cpp, Ollama, llamafile, cllm
+
+Measured 2026-12-13/14 on the same machine with the released v0.2.0 kernel and initramfs. These figures are a separate session from the tables further down; compare multipliers within one session only.
+
+### Method
+
+- Same question set as below (five short questions with 128 output tokens, one 435-token prompt with 16), temperature 0, repeat penalty 1.0, context 4096; medians. 24 template tokens are reused from the warm-up request, and prompt speed counts only the tokens actually processed.
+- Every configuration was started from cold for each run: the VM powered off, the server process killed. **Start → first response** is the host clock from `VBoxManage startvm` (VM) or process launch (host tools) until the first chat completion succeeds. The VM figure includes about 10 s of VirtualBox firmware and ISO loading before the first serial output and GRUB's 5 s menu timeout. The host tools start on a running Windows with the model file already in the file cache, so this column compares what a user waits for, not equal work.
+- llm-os VM configurations have 6 runs, the host tools 3. Runs were interleaved. Round 1 of the host tools overlapped with downloads and source reading on the same machine, and `logioptionsplus_agent` used up to about one core at times. Single boots of the same VM configuration differed by up to 1.5x (v0.1.0 one thread: 9.6 to 14.8 tok/s per-boot median), so treat differences under about 20% as noise.
+- The same GGUF file for every tool (SHA256 in `models/SHA256SUMS`). Ollama imported it with `FROM <file>` and used the GGUF's chat template; prompt token counts matched llm-os.
+
+| Tool | Version and source | Check | Notes |
+|---|---|---|---|
+| llm-os | [v0.2.0](https://github.com/hongsw/llm-os/releases/tag/v0.2.0), llama.cpp `e73bdeb3`; v0.1.0 kernel for the baseline | built from this repository | VirtualBox 7.2.22 under Hyper-V, 3 GiB, `spare_cpu=last` in v0.2.0 |
+| llama.cpp | official [`b13171`](https://github.com/ggml-org/llama.cpp/releases/tag/b13171) Windows CPU and Vulkan zips | SHA256 matches the release digests | `llama-server -c 4096 -b 512 -ub 512 -np 1 -t N -tb N` (Vulkan: `-t 4 -ngl 99`) |
+| Ollama | [v0.40.22](https://github.com/ollama/ollama/releases/tag/v0.40.22), no installer, no admin rights | every `.exe`/`.dll` used has a valid Authenticode signature (Ollama Inc. or Microsoft) | CPU and Vulkan files (58 MB fetched) taken from the 1.77 GB official zip by HTTP range requests, so the whole-zip SHA256 was not checked. Default settings run on the CPU with 4 threads (the integrated GPU is skipped); Vulkan needs `OLLAMA_IGPU_ENABLE=1` |
+| llamafile | [0.10.7](https://github.com/mozilla-ai/llamafile/releases/tag/0.10.7) | SHA256 `fc6c53ebb362257d3a87df0c20e424381b16bf0d790e4e25aa64e32adfe3e9a5` matches the release digest | `--server --gpu disable`; needs a console window (with `CREATE_NO_WINDOW` it stalled while loading) |
+| cllm | [local-llm-net/cllm](https://github.com/local-llm-net/cllm) `6d3f72f` | source build (gcc 12.2, `-m32`) | VirtualBox VM, 1 vCPU, 512 MB, `82540EM` NIC, GRUB multiboot ISO |
+
+### Throughput
+
+Baseline (1.00x) is the llm-os VM with one thread (v0.1.0). Higher multipliers are faster.
+
+| Configuration | Generation tok/s | vs VM 1 thread | vs VM 2 threads | Prompt tok/s (435 tok) | vs VM 1 thread | vs VM 2 threads |
+|---|---:|---:|---:|---:|---:|---:|
+| **llm-os VM 1 thread (v0.1.0)** | 11.4 | 1.00x | 0.82x | 24.7 | 1.00x | 0.70x |
+| llm-os VM 1 thread (v0.2.0) | 9.1 | 0.80x | 0.65x | 19.3 | 0.78x | 0.55x |
+| **llm-os VM 2 threads (v0.2.0, default)** | 13.9 | 1.22x | 1.00x | 35.2 | 1.43x | 1.00x |
+| llama.cpp CPU, 1 thread | 11.9 | 1.05x | 0.86x | 28.0 | 1.13x | 0.80x |
+| llama.cpp CPU, 2 threads | 19.3 | 1.69x | 1.39x | 50.6 | 2.05x | 1.44x |
+| llama.cpp CPU, 4 threads | 21.8 | 1.91x | 1.56x | 77.1 | 3.12x | 2.19x |
+| llama.cpp Vulkan (iGPU) | 16.1 | 1.41x | 1.15x | 231.5 | 9.37x | 6.57x |
+| Ollama CPU, 1 thread | 11.9 | 1.05x | 0.86x | 27.1 | 1.10x | 0.77x |
+| Ollama CPU, 2 threads | 19.1 | 1.67x | 1.37x | 48.8 | 1.98x | 1.39x |
+| Ollama default (CPU, 4 threads) | 22.5 | 1.97x | 1.61x | 84.5 | 3.42x | 2.40x |
+| Ollama Vulkan (iGPU) | 16.7 | 1.46x | 1.20x | 203.0 | 8.21x | 5.76x |
+| llamafile CPU, 2 threads | 16.5 | 1.45x | 1.19x | 43.2 | 1.75x | 1.22x |
+| llamafile CPU, 4 threads | 16.2 | 1.42x | 1.16x | 63.7 | 2.58x | 1.81x |
+| cllm | - | - | - | - | - | - |
+
+### First-token time and start-up
+
+Lower time is better; a higher multiplier is faster.
+
+| Configuration | First token, short (ms) | vs VM 1 thread | First token, 435 tok (ms) | vs VM 1 thread | Start → first response (s) | vs VM 1 thread |
+|---|---:|---:|---:|---:|---:|---:|
+| **llm-os VM 1 thread (v0.1.0)** | 1581 | 1.00x | 20709 | 1.00x | 99.7 | 1.00x |
+| llm-os VM 1 thread (v0.2.0) | 1694 | 0.93x | 25479 | 0.81x | 40.6 | 2.46x |
+| **llm-os VM 2 threads (v0.2.0)** | 1036 | 1.53x | 14616 | 1.42x | 38.4 | 2.60x |
+| llama.cpp CPU, 1 thread | 1138 | 1.39x | 15524 | 1.33x | 2.4 | 41x |
+| llama.cpp CPU, 2 threads | 604 | 2.62x | 8607 | 2.41x | 1.7 | 60x |
+| llama.cpp CPU, 4 threads | 403 | 3.92x | 5651 | 3.66x | 1.5 | 69x |
+| llama.cpp Vulkan | 272 | 5.81x | 1887 | 10.97x | 2.0 | 50x |
+| Ollama CPU, 1 thread | 1129 | 1.40x | 16074 | 1.29x | 4.1 | 25x |
+| Ollama CPU, 2 threads | 639 | 2.47x | 8932 | 2.32x | 3.5 | 29x |
+| Ollama default | 442 | 3.58x | 5201 | 3.98x | 3.2 | 31x |
+| Ollama Vulkan | 283 | 5.59x | 2167 | 9.56x | 4.7 | 21x |
+| llamafile CPU, 2 threads | 666 | 2.37x | 10085 | 2.05x | 1.9 | 53x |
+| llamafile CPU, 4 threads | 513 | 3.08x | 6839 | 3.03x | 1.5 | 65x |
+| cllm | - | - | - | - | no chat response (`/health` after 22.0) | - |
+
+### Size
+
+| Tool | What has to be on disk (model file, 469 MiB, not included) |
+|---|---|
+| llm-os v0.2.0 | boot ISO 27.0 MB (kernel 6.1 MB, initramfs 15.9 MB) |
+| llama.cpp `b13171` CPU | 25.7 MB zip, 67.5 MB unpacked (all tools), on an existing OS |
+| Ollama v0.40.22 | 133 MB for the CPU and Vulkan files used; the official zip is 1.77 GB, on an existing OS |
+| llamafile 0.10.7 | one 367 MB executable, on an existing OS |
+| cllm | 56,820-byte kernel (5.1 MB GRUB ISO) |
+
+Host memory use: llama-server 578 MB (CPU) and 752 MB (Vulkan); Ollama 617 MB plus 42 MB for `ollama serve`, 1,036 MB with Vulkan.
+
+### cllm: where it stops
+
+- `make` on unmodified `main` fails: `src/network/e1000.c:113: error: 'ETH_ADDR_LEN' undeclared`. It builds after adding the one line its README gives (`#include "net.h"` after `#include "e1000.h"`). All results here are from that build.
+- In VirtualBox the kernel boots and `GET /health` returns `{"status": "ok"}` after 22.0 s (median; includes firmware and GRUB's 5 s), in 9 of 10 counted boots; one boot did not answer within 60 s. One further manual boot did not answer for over 3 minutes.
+- No chat completion succeeded: `POST /v1/chat/completions` returned HTTP 400 twice and timed out (3 s) the other times.
+- There is no model to measure. The [README](https://github.com/local-llm-net/cllm#current-status) says llama.cpp is not linked into the kernel yet and the inference endpoints are skeletons; `src/llm.c` has placeholder tokenizer and sampler. So no substitute model was tried and no speed is given.
+
+### Reading
+
+- **Against the host tools at 2 threads**, the VM reaches 72% of llama.cpp's and 73% of Ollama's generation speed, and about 70% of their prompt speed. llama.cpp builds differ between guest and host, so this is not pure hypervisor cost.
+- **llm-os start-up is 2.6x faster than v0.1.0** (99.7 → 38.4 s), from the readahead patch. It is still far behind starting a process on an already running OS.
+- **v0.2.0 at one thread is slower than v0.1.0** (0.80x here, 0.89x in the earlier session). Use the default 2 threads.
+- **The 2-thread gain over v0.1.0 was 1.22x in this session** (1.36x in the earlier one).
+
 ## Hardware
 
 | | |
@@ -26,7 +113,7 @@ Measured 2026-12-13 on one machine, after the two-thread fix (kernel patches `90
 | llm-os VM, v0.1.0 kernel | patches up to `9007` | same | 1 thread, 2 vCPUs |
 | llama.cpp ([releases](https://github.com/ggml-org/llama.cpp/releases)) | official `b13171` Windows zips, 52 commits older than the guest's, built with different flags | CPU; Vulkan | `-t N -tb N` (Vulkan: `-t 4 -ngl 99`), `-c 4096 -b 512 -ub 512 -np 1` |
 | llamafile ([0.10.7](https://github.com/Mozilla-Ocho/llamafile/releases/tag/0.10.7)) | 0.10.7, SHA256 `fc6c53ebb362257d3a87df0c20e424381b16bf0d790e4e25aa64e32adfe3e9a5` (matches the release digest) | CPU (`--gpu disable`) | `-t 2 -tb 2`, other flags as llama.cpp |
-| Ollama ([v0.40.22](https://github.com/ollama/ollama/releases/tag/v0.40.22)) | **not measured** | - | - |
+| Ollama ([v0.40.22](https://github.com/ollama/ollama/releases/tag/v0.40.22)) | not measured in this session; see [v0.2.0](#v020-llm-os-llamacpp-ollama-llamafile-cllm) | - | - |
 
 ## Results
 
@@ -62,12 +149,9 @@ Baseline (1.00x) is the llm-os VM with one thread: the v0.1.0 kernel, re-measure
 | llama.cpp Vulkan | 210 | 7.33x | 4.14x | 1491 | 13.40x | 7.92x |
 | llamafile CPU, 2 threads (partial) | 626 | 2.46x | 1.39x | - | - | - |
 
-## Other tools: what is and is not measured
+## Other tools in the earlier session
 
-The comparison was narrowed while it was running: no further third-party tools were to be installed or measured. That leaves:
-
-- **llamafile** was stopped after three of the five questions at 2 threads. The long prompt and 4 threads were not run.
-- **Ollama** was not run, so there is no figure for it here and none is estimated. The files that had been fetched (`ollama.exe` and the CPU and Vulkan libraries from the official [`ollama-windows-amd64.zip`](https://github.com/ollama/ollama/releases/download/v0.40.22/ollama-windows-amd64.zip), 1,770,695,005 bytes, published SHA256 `8c07d3b7cdc20d8d5a5e129b44f2001e1bd55a06623c448ddcfa91673103f0a8` in the release's [`sha256sum.txt`](https://github.com/ollama/ollama/releases/download/v0.40.22/sha256sum.txt)) were 44 entries, 44,211,078 bytes of the zip, taken by HTTP range requests. Each entry's CRC32 matched and `ollama.exe` had a valid Authenticode signature (Ollama Inc.); the whole-zip SHA256 could not be checked from a partial download. The files were deleted.
+In the session behind the tables above, llamafile was stopped after three of five questions and Ollama was not run. Both are measured in [the v0.2.0 section](#v020-llm-os-llamacpp-ollama-llamafile-cllm).
 
 ## Model load time
 
