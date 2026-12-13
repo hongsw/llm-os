@@ -1,0 +1,5 @@
+<system>
+  <protection_domain name="atomvm" priority="100">
+    <program_image path="atomvm.elf" />
+  </protection_domain>
+</system>
