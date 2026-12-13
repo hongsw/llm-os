@@ -1,10 +1,10 @@
 # M2 아키텍처 설계: capability 마이크로커널 위의 BEAM 제어 평면
 
-> 상태: 제안(오너 후보 선택 전) · 기준일: 2026-12-14 · 범위: 설계와 검증 계획만, 구현 변경 없음
+> 상태: 결정됨 — seL4 Microkit 경로 · 기준일: 2026-12-14 · 범위: 설계와 검증 계획만, 구현 변경 없음
 
 ## 1. 결정이 필요한 한 줄
 
-**권장 후보는 `seL4 Microkit + Rust userspace + AtomVM 부트스트랩 + ERTS-on-musl 정식 런타임`이다.** 이는 목표의 capability 격리와 유저 공간 드라이버에 가장 잘 맞고 Rust 지원도 공식 제공한다. 단, seL4의 Ring 0 커널 본체는 Rust가 아니라 검증된 C이므로, “Layer 1 *본체*도 Rust `no_std`여야 한다”가 절대 조건이면 이 권장안은 조건부 탈락이며, 그때는 새 Rust 마이크로커널을 만드는 별도 연구/구현 프로젝트로 범위를 재승인해야 한다.
+**M2 L1은 `seL4 Microkit`, L2는 Rust userspace, 초기 런타임은 AtomVM, 정식 L3 런타임은 ERTS-on-musl로 결정한다.** 이는 목표의 capability 격리와 유저 공간 드라이버에 가장 잘 맞고 Rust 지원도 공식 제공한다. seL4의 Ring 0 커널 본체는 Rust가 아니라 검증된 C이므로, 이 결정은 “Layer 1 본체도 Rust `no_std`여야 한다”는 조건을 적용하지 않는다는 명시적 트레이드오프를 포함한다.
 
 M2는 현재 제품을 교체하는 약속이 아니다. 먼저 QEMU에서 아래 아키텍처의 위험을 순서대로 없애고, LLM 서빙 이식은 마지막 게이트 뒤에만 시작한다.
 
@@ -79,10 +79,10 @@ NucBox G3/VirtualBox, Qwen2.5-0.5B Q4_K_M의 v0.2.0 기준은 2 thread 생성 **
 
 근거: [AtomVM 지원 플랫폼](https://github.com/atomvm/AtomVM), [Gleam Erlang target](https://gleam.run/documentation/gleam-toml-reference/), [Gleam 호환성](https://gleam.run/documentation/compatibility-reference/), [OTP supervision](https://www.erlang.org/docs/25/pdf/otp-system-documentation.pdf), [Firefly archive](https://github.com/GetFirefly/firefly).
 
-### 4.3 권장 조합과 선택 게이트
+### 4.3 선택된 조합과 후속 게이트
 
-1. **기본 선택:** seL4 Microkit + Rust L2 domains, AtomVM PID1 PoC, 이후 ERTS-musl + Gleam/OTP. 기존 Asterinas 이미지는 성능·API 기준선으로 유지한다.
-2. **L1 Rust 절대 조건 게이트:** M2.1 착수 전에 오너가 (a) “검증된 C seL4 L1 + Rust L2”를 허용하거나 (b) “Rust `no_std` L1을 새로 구현” 중 하나를 명시한다. (b)는 현재 후보 중 즉시 채택할 것은 없고 일정/위험이 크게 달라진다.
+1. **선택됨:** seL4 Microkit + Rust L2 domains, AtomVM PID1 PoC, 이후 ERTS-musl + Gleam/OTP. 기존 Asterinas 이미지는 성능·API 기준선으로 유지한다.
+2. **트레이드오프 기록:** L1은 검증된 C seL4 kernel이고, Rust 범위는 L2 protection domain부터다. Rust `no_std` kernel을 새로 구현하는 경로는 M2 범위 밖이다.
 3. **런타임 게이트:** AtomVM에서 목표 Gleam artifact와 supervisor에 필요한 BIF/stdlib가 통과하면 bootstrap에 사용한다. 하나라도 막히면 AtomVM에 호환층을 누적하지 않고, ERTS-musl 최소 POSIX로 바로 전환한다.
 
 ## 5. llama.cpp의 위치와 성능 보존 조건
@@ -113,7 +113,7 @@ Gleam LLM service --bounded request IPC--> L2 llm-worker (Rust + llama.cpp)
 | 단계 | 산출물/범위 | 완료 기준(자동 또는 재현 가능) | 차단 시 결정 |
 |---|---|---|---|
 | M2.0 기준선 고정 | 현 v0.2.0 이미지·모델·QEMU 명령·perf harness manifest | 0.5B, 2 thread의 load/tok/s 5회 중앙값과 host/guest version을 `docs/gates` 형식으로 저장 | 수치가 재현되지 않으면 이식 시작 금지; 환경 차이를 먼저 설명 |
-| M2.1 L1 선택/부팅 | seL4 Microkit(기본) 또는 오너 승인 Rust-L1, UEFI/QEMU image | QEMU serial에 L1 version, MMU on, root domain start를 출력하고 종료 코드 0. 이미지 hash/실행 명령 보존 | Rust L1 절대 조건이면 seL4 진행 중지 및 새 프로젝트 승인 요청 |
+| M2.1 seL4 L1 부팅 | seL4 Microkit, UEFI/QEMU image | QEMU serial에 L1 version, MMU on, root domain start를 출력하고 종료 코드 0. 이미지 hash/실행 명령 보존 | Microkit platform/SDK 호환이 막히면 SDK 버전과 QEMU machine을 고정해 재현 |
 | M2.2 capability/IPC | init, log, timer domains와 capability manifest | 권한 없는 domain의 MMIO map/IRQ bind 요청이 거부되고, 허가 domain의 ping-pong IPC 10,000회가 순서·payload hash 오류 0 | capability 모델이 driver 권한을 표현 못 하면 L1 후보 재검토 |
 | M2.3 AtomVM PID1 | L2 Rust host에서 AtomVM, `os_init` PID1 및 하나의 mailbox worker | `kernel → L2 → AtomVM PID1 → os_init` 부팅 순서가 로그로 확인되고, ping 요청/응답 1,000회 손실 0 | 요구 Gleam artifact/BIF 실패 시 AtomVM 확장 금지, ERTS-musl spike로 전환 |
 | M2.4 Gleam RootSupervisor | `RootSupervisor`와 log/shell/mock net 서비스 | 의도적으로 mock-net actor를 crash시켜 supervisor가 정해진 restart policy로 복구; 다른 actor ping이 계속 성공. crash/restart counter와 max-restart 동작을 검사 | OTP semantics 부족이면 ERTS-musl을 정식 런타임으로 승격 |
@@ -156,7 +156,7 @@ LLM 이식 전에 네트워크와 복구를 끝내는 이유는, 현재 정적 N
 
 ## 9. PR 체크리스트
 
-- [ ] 오너가 L1 선택 게이트(seL4의 C kernel 허용 여부)를 결정
+- [x] 오너가 seL4 Microkit 경로를 선택 (L1은 검증된 C kernel, L2부터 Rust)
 - [ ] M2.0 기준 벤치 manifest와 새 architecture gate 문서 위치를 합의
 - [ ] AtomVM compatibility smoke artifact(정확한 Gleam/OTP 의존 목록)를 합의
 - [ ] capability manifest와 L2↔L3 message versioning 소유자를 지정
