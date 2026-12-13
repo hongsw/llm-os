@@ -1,0 +1,24 @@
+diff --git a/kernel/core/comps/nvme/src/msix.rs b/kernel/core/comps/nvme/src/msix.rs
+index d1462dbf..3e890995 100644
+--- a/kernel/core/comps/nvme/src/msix.rs
++++ b/kernel/core/comps/nvme/src/msix.rs
+@@ -43,7 +43,9 @@ impl NvmeMsixManager {
+         if table_size == 0 {
+             return None;
+         }
+-        let n = usize::from(table_size);
++        // Only allocate up to 16 MSI-X vectors; controllers such as VirtualBox NVMe can
++        // advertise a large MSI-X table (e.g. 256+) that exceeds available x86 IDT vectors.
++        let n = usize::from(table_size).min(16);
+ 
+         let mut irqs = Vec::with_capacity(n);
+         for _ in 0..n {
+@@ -55,7 +57,7 @@ impl NvmeMsixManager {
+         }
+ 
+         // Reserve the first vector for admin queue
+-        let mut vector_list: Vec<u16> = (0..table_size).collect();
++        let mut vector_list: Vec<u16> = (0..n as u16).collect();
+         let admin_vector = vector_list.remove(0);
+ 
+         Some(Self {

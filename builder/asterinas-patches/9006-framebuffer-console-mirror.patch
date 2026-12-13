@@ -1,0 +1,100 @@
+diff --git a/kernel/core/comps/framebuffer/src/lib.rs b/kernel/core/comps/framebuffer/src/lib.rs
+--- a/kernel/core/comps/framebuffer/src/lib.rs
++++ b/kernel/core/comps/framebuffer/src/lib.rs
+@@ -21,9 +21,35 @@
+ pub mod pixel;
+ 
+ use component::{ComponentInitError, init_component};
++use ostd::sync::{LocalIrqDisabled, SpinLock};
+ 
+ #[init_component]
+ fn init() -> Result<(), ComponentInitError> {
+     framebuffer::init();
+     Ok(())
+ }
++
++/// Copies boot and serial console output onto the framebuffer.
++///
++/// Does nothing until the framebuffer exists. This lets a VM display show the
++/// same text as the serial log when `console=ttyS0` is used.
++pub fn mirror(buf: &[u8]) {
++    static MIRROR: spin::Once<SpinLock<console::FramebufferConsole, LocalIrqDisabled>> =
++        spin::Once::new();
++
++    let Some(framebuffer) = framebuffer::FRAMEBUFFER.get() else {
++        return;
++    };
++    let mirror = MIRROR.call_once(|| {
++        let mut console = console::FramebufferConsole::new(framebuffer.clone());
++        console.activate();
++        SpinLock::new(console)
++    });
++    let mut console = mirror.lock();
++    for line in buf.split_inclusive(|byte| *byte == b'\n') {
++        console.send(line);
++        if line.ends_with(b"\n") {
++            console.send(b"\r");
++        }
++    }
++}
+diff --git a/kernel/core/comps/logger/src/console.rs b/kernel/core/comps/logger/src/console.rs
+--- a/kernel/core/comps/logger/src/console.rs
++++ b/kernel/core/comps/logger/src/console.rs
+@@ -25,6 +25,7 @@
+     );
+     impl Write for Printer<'_> {
+         fn write_str(&mut self, s: &str) -> fmt::Result {
++            aster_framebuffer::mirror(s.as_bytes());
+             if self.0.is_empty() {
+                 ostd::early_print!("{}", s);
+             } else {
+diff --git a/kernel/core/comps/logger/Cargo.toml b/kernel/core/comps/logger/Cargo.toml
+--- a/kernel/core/comps/logger/Cargo.toml
++++ b/kernel/core/comps/logger/Cargo.toml
+@@ -7,6 +7,7 @@
+ 
+ [dependencies]
+ aster-console.workspace = true
++aster-framebuffer.workspace = true
+ component.workspace = true
+ ostd.workspace = true
+ owo-colors = { workspace = true, optional = true }
+diff --git a/kernel/core/src/device/tty/serial.rs b/kernel/core/src/device/tty/serial.rs
+--- a/kernel/core/src/device/tty/serial.rs
++++ b/kernel/core/src/device/tty/serial.rs
+@@ -40,11 +40,15 @@
+ 
+     fn push_output(&self, chs: &[u8]) -> Result<usize> {
+         self.console.send(chs);
++        aster_framebuffer::mirror(chs);
+         Ok(chs.len())
+     }
+ 
+     fn echo_callback(&self) -> impl FnMut(&[u8]) + '_ {
+-        |chs| self.console.send(chs)
++        |chs| {
++            self.console.send(chs);
++            aster_framebuffer::mirror(chs);
++        }
+     }
+ 
+     fn can_push(&self) -> bool {
+diff --git a/ostd/src/arch/x86/boot/multiboot2/header.S b/ostd/src/arch/x86/boot/multiboot2/header.S
+--- a/ostd/src/arch/x86/boot/multiboot2/header.S
++++ b/ostd/src/arch/x86/boot/multiboot2/header.S
+@@ -38,6 +38,15 @@
+     .long  15           // ACPI (new) request
+ info_request_end:
+ 
++    // Tag: framebuffer request, so that a VM display can show the boot log
++    .align 8
++    .short 5
++    .short 1            // Optional
++    .long  20
++    .long  800          // width
++    .long  600          // height
++    .long  32           // depth
++
+     // Tag: header end
+     .align 8
+     .short 0            // type: tags end

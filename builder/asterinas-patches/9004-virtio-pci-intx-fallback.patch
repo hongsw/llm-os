@@ -1,0 +1,272 @@
+diff --git a/kernel/core/comps/virtio/src/transport/pci/device.rs b/kernel/core/comps/virtio/src/transport/pci/device.rs
+index 3ffe0e1e..b01058a9 100644
+--- a/kernel/core/comps/virtio/src/transport/pci/device.rs
++++ b/kernel/core/comps/virtio/src/transport/pci/device.rs
+@@ -1,18 +1,26 @@
+ // SPDX-License-Identifier: MPL-2.0
+ 
+-use alloc::{boxed::Box, sync::Arc};
++use alloc::{boxed::Box, sync::Arc, vec::Vec};
+ use core::fmt::Debug;
+ 
+ use aster_pci::{
+-    PciDeviceId, bus::PciDevice, cfg_space::BarAccess, common_device::PciCommonDevice,
++    PciDeviceId,
++    bus::PciDevice,
++    cfg_space::{BarAccess, Command},
++    common_device::PciCommonDevice,
+ };
+ use aster_util::{field_ptr, safe_ptr::SafePtr};
+ use ostd::{
++    arch::{
++        irq::{IRQ_CHIP, MappedIrqLine},
++        trap::TrapFrame,
++    },
+     bus::BusProbeError,
+     info,
+     io::IoMem,
+-    irq::IrqCallbackFunction,
++    irq::{IrqCallbackFunction, IrqLine},
+     mm::{HasDaddr, dma::DmaCoherent},
++    sync::RwLock,
+     warn,
+ };
+ 
+@@ -52,13 +60,57 @@ impl PciDevice for VirtioPciDevice {
+     }
+ }
+ 
++struct VirtioIntxIrq {
++    irq: MappedIrqLine,
++    isr_status: SafePtr<u8, IoMem>,
++    queue_callbacks: Vec<Box<IrqCallbackFunction>>,
++    cfg_callbacks: Vec<Box<IrqCallbackFunction>>,
++}
++
++impl VirtioIntxIrq {
++    fn new(irq: MappedIrqLine, isr_status: SafePtr<u8, IoMem>) -> Arc<RwLock<Self>> {
++        let state = Arc::new(RwLock::new(Self {
++            irq,
++            isr_status,
++            queue_callbacks: Vec::new(),
++            cfg_callbacks: Vec::new(),
++        }));
++        let weak = Arc::downgrade(&state);
++        let callback = move |trap_frame: &TrapFrame| {
++            let Some(intx) = weak.upgrade() else {
++                return;
++            };
++            let guard = intx.read();
++            // Reading the VirtIO PCI ISR status byte acknowledges and deasserts INTx.
++            let isr = guard.isr_status.read_once().unwrap_or(0);
++            if isr & 0x01 != 0 {
++                for cb in guard.queue_callbacks.iter() {
++                    (cb)(trap_frame);
++                }
++            }
++            if isr & 0x02 != 0 {
++                for cb in guard.cfg_callbacks.iter() {
++                    (cb)(trap_frame);
++                }
++            }
++        };
++        state.write().irq.on_active(callback);
++        state
++    }
++}
++
++enum VirtioInterrupts {
++    Msix(VirtioMsixManager),
++    Intx(Arc<RwLock<VirtioIntxIrq>>),
++}
++
+ pub(super) struct VirtioPciModernTransport {
+     device_type: VirtioDeviceType,
+     common_device: PciCommonDevice,
+     common_cfg: SafePtr<VirtioPciCommonCfg, IoMem>,
+     device_cfg: VirtioPciCapabilityData,
+     notify: VirtioPciNotify,
+-    msix_manager: VirtioMsixManager,
++    interrupts: VirtioInterrupts,
+ }
+ 
+ impl Debug for VirtioPciModernTransport {
+@@ -223,32 +275,40 @@ impl VirtioTransport for VirtioPciModernTransport {
+         if index >= self.num_queues() {
+             return Err(VirtioTransportError::InvalidArgs);
+         }
+-        let (vector, irq) = if single_interrupt {
+-            if let Some(unused_irq) = self.msix_manager.pop_unused_irq() {
+-                unused_irq
+-            } else {
+-                warn!(
+-                    "{:?}: `single_interrupt` ignored: no more IRQ lines available",
+-                    self.device_type()
++        let device_type = self.device_type;
++        match &mut self.interrupts {
++            VirtioInterrupts::Msix(msix_manager) => {
++                let (vector, irq) = if single_interrupt {
++                    if let Some(unused_irq) = msix_manager.pop_unused_irq() {
++                        unused_irq
++                    } else {
++                        warn!(
++                            "{:?}: `single_interrupt` ignored: no more IRQ lines available",
++                            device_type
++                        );
++                        msix_manager.shared_irq_line()
++                    }
++                } else {
++                    msix_manager.shared_irq_line()
++                };
++                irq.on_active(func);
++                field_ptr!(&self.common_cfg, VirtioPciCommonCfg, queue_select)
++                    .write_once(&index)
++                    .unwrap();
++                debug_assert_eq!(
++                    field_ptr!(&self.common_cfg, VirtioPciCommonCfg, queue_select)
++                        .read_once()
++                        .unwrap(),
++                    index
+                 );
+-                self.msix_manager.shared_irq_line()
++                field_ptr!(&self.common_cfg, VirtioPciCommonCfg, queue_msix_vector)
++                    .write_once(&vector)
++                    .unwrap();
+             }
+-        } else {
+-            self.msix_manager.shared_irq_line()
+-        };
+-        irq.on_active(func);
+-        field_ptr!(&self.common_cfg, VirtioPciCommonCfg, queue_select)
+-            .write_once(&index)
+-            .unwrap();
+-        debug_assert_eq!(
+-            field_ptr!(&self.common_cfg, VirtioPciCommonCfg, queue_select)
+-                .read_once()
+-                .unwrap(),
+-            index
+-        );
+-        field_ptr!(&self.common_cfg, VirtioPciCommonCfg, queue_msix_vector)
+-            .write_once(&vector)
+-            .unwrap();
++            VirtioInterrupts::Intx(intx) => {
++                intx.write().queue_callbacks.push(func);
++            }
++        }
+         Ok(())
+     }
+ 
+@@ -256,8 +316,15 @@ impl VirtioTransport for VirtioPciModernTransport {
+         &mut self,
+         func: Box<IrqCallbackFunction>,
+     ) -> Result<(), VirtioTransportError> {
+-        let (_, irq) = self.msix_manager.config_msix_irq();
+-        irq.on_active(func);
++        match &mut self.interrupts {
++            VirtioInterrupts::Msix(msix_manager) => {
++                let (_, irq) = msix_manager.config_msix_irq();
++                irq.on_active(func);
++            }
++            VirtioInterrupts::Intx(intx) => {
++                intx.write().cfg_callbacks.push(func);
++            }
++        }
+         Ok(())
+     }
+ 
+@@ -273,15 +340,22 @@ impl VirtioPciModernTransport {
+         mut common_device: PciCommonDevice,
+     ) -> Result<Self, (BusProbeError, PciCommonDevice)> {
+         let device_id = common_device.device_id().device_id;
+-        let device_type_value = if device_id <= 0x1040 {
+-            device_id - 0x1000
+-        } else {
+-            device_id - 0x1040
+-        };
+-
+-        let device_type = match VirtioDeviceType::try_from(device_type_value as u8) {
+-            Ok(device) => device,
+-            Err(_) => {
++        let device_type = match device_id {
++            0x1000 => VirtioDeviceType::Network,
++            0x1001 => VirtioDeviceType::Block,
++            0x1002 => VirtioDeviceType::TraditionalMemoryBalloon,
++            0x1003 => VirtioDeviceType::Console,
++            0x1004 => VirtioDeviceType::ScsiHost,
++            0x1005 => VirtioDeviceType::Entropy,
++            0x1009 => VirtioDeviceType::Transport9P,
++            0x1040..=0x107f => match VirtioDeviceType::try_from((device_id - 0x1040) as u8) {
++                Ok(device) => device,
++                Err(_) => {
++                    warn!("Unrecognized virtio-pci device ID: {:x?}", device_id);
++                    return Err((BusProbeError::DeviceNotMatch, common_device));
++                }
++            },
++            _ => {
+                 warn!("Unrecognized virtio-pci device ID: {:x?}", device_id);
+                 return Err((BusProbeError::DeviceNotMatch, common_device));
+             }
+@@ -292,6 +366,7 @@ impl VirtioPciModernTransport {
+         let mut notify = None;
+         let mut common_cfg = None;
+         let mut device_cfg = None;
++        let mut isr_cfg = None;
+         let (vndr_caps, bar_manager) = common_device.iter_vndr_capability_with_bar_manager();
+         for vndr_cap in vndr_caps {
+             let data = VirtioPciCapabilityData::new(bar_manager, vndr_cap);
+@@ -306,7 +381,11 @@ impl VirtioPciModernTransport {
+                         io_memory: data.memory_bar().unwrap().clone(),
+                     });
+                 }
+-                VirtioPciCpabilityType::IsrCfg => {}
++                VirtioPciCpabilityType::IsrCfg => {
++                    if let Some(mem) = data.memory_bar() {
++                        isr_cfg = Some(SafePtr::new(mem.clone(), data.offset() as usize));
++                    }
++                }
+                 VirtioPciCpabilityType::DeviceCfg => {
+                     device_cfg = Some(data);
+                 }
+@@ -317,9 +396,30 @@ impl VirtioPciModernTransport {
+         let common_cfg = common_cfg.unwrap();
+         let device_cfg = device_cfg.unwrap();
+ 
+-        // TODO: Support interrupt without MSI-X.
+-        let msix = common_device.acquire_msix_capability().unwrap().unwrap();
+-        let msix_manager = VirtioMsixManager::new(msix);
++        let interrupts = match common_device.acquire_msix_capability().unwrap() {
++            Some(msix) => VirtioInterrupts::Msix(VirtioMsixManager::new(msix)),
++            None => {
++                let isr_status = isr_cfg.expect("virtio-pci INTx fallback requires ISR capability");
++                let cmd = (common_device.read_command() | Command::BUS_MASTER)
++                    - Command::INTERRUPT_DISABLE;
++                common_device.write_command(cmd);
++                let pin = common_device.location().read8(0x3D);
++                let dev = common_device.location().device;
++                // ICH9/VirtualBox routes PCI INTx pins across IOAPIC GSIs 16..23.
++                let gsi = 16 + (((dev as u32) + (pin.saturating_sub(1) as u32)) & 7);
++                info!(
++                    "VirtIO {:?}: no MSI-X capability, falling back to PCI INTx (dev={}, pin={}, GSI={})",
++                    device_type, dev, pin, gsi
++                );
++                let irq_line = IrqLine::alloc().unwrap();
++                let mapped_irq = IRQ_CHIP
++                    .get()
++                    .unwrap()
++                    .map_gsi_pin_to(irq_line, gsi)
++                    .unwrap();
++                VirtioInterrupts::Intx(VirtioIntxIrq::new(mapped_irq, isr_status))
++            }
++        };
+ 
+         Ok(Self {
+             device_type,
+@@ -327,7 +427,7 @@ impl VirtioPciModernTransport {
+             common_cfg,
+             device_cfg,
+             notify,
+-            msix_manager,
++            interrupts,
+         })
+     }
+ }
