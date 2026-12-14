@@ -49,7 +49,7 @@ llm-os의 기동 시간은 VM 전원부터(펌웨어, GRUB 5초 포함), llama.c
 | 부팅부터 첫 응답까지 | 38.4초 (VM 전원부터) | - (`/health`까지 22.0초, 채팅 응답 없음) | 1.9초 (부팅 제외, 켜진 Windows에서 실행부터) |
 | 생성 tok/s | 13.9 (VM, 2스레드) | - (추론 미구현) | 16.5 (Windows, 2스레드) |
 | 이미지 크기 (모델 제외) | 부팅 ISO 27.0 MB | 커널 56,820 B | 실행 파일 367 MB |
-| 라이선스 | - (저장소에 LICENSE 파일 없음) | [MIT](https://github.com/local-llm-net/cllm/blob/main/LICENSE) | [Apache-2.0](https://github.com/mozilla-ai/llamafile/blob/main/LICENSE) (llama.cpp 변경분은 MIT) |
+| 라이선스 | [Apache-2.0](LICENSE) (자세한 출처는 [NOTICE](NOTICE)) | [MIT](https://github.com/local-llm-net/cllm/blob/main/LICENSE) | [Apache-2.0](https://github.com/mozilla-ai/llamafile/blob/main/LICENSE) (llama.cpp 변경분은 MIT) |
 
 수치는 모두 위의 NucBox G3에서 직접 잰 값이다. cllm은 `main`이 그대로는 빌드되지 않아 README에 적힌 include 한 줄을 넣어 빌드했다([자세히](docs/perf-nucboxg3.md#cllm-where-it-stops)).
 
@@ -89,4 +89,4 @@ python3 scripts/chat-test.py http://127.0.0.1:18080     # 3턴 대화 테스트
 | `builder`, `scripts` | Docker 빌드 단계, 빌드·부팅·테스트 스크립트 |
 | `models/SHA256SUMS` | 모델 체크섬. 가중치는 저장소에 없고 `scripts/fetch-model.sh`가 받는다 |
 
-라이선스와 출처 표기는 [NOTICE](NOTICE).
+llm-os 자체 코드는 [Apache-2.0](LICENSE) 라이선스이며, 구성 요소별 라이선스와 출처 표기는 [NOTICE](NOTICE)를 본다.
