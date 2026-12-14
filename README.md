@@ -51,6 +51,21 @@ llm-os의 위치는 [elixir_unikernel](https://github.com/bmalum/elixir_unikerne
 
 실측 tok/s·크기·기동 시간은 모두 [성능 측정 문서](docs/perf-nucboxg3.md)의 NucBox G3 값(Qwen2.5-0.5B-Instruct Q4_K_M; 조건·편차는 해당 문서)이고, 이 표를 위해 재측정하지 않았다. elixir_unikernel은 추론이 없는 빌드 기반이라 이 기계 tok/s가 없고, '미확인'은 해당 프로젝트 README/문서와 위 측정 문서에 그 수치가 없는 경우다.
 
+## 플랫폼 × 프로젝트 매트릭스
+
+행은 CPU 아키텍처다. 커널·유니커널 계열(Asterinas, llm-os, elixir_unikernel, cllm)은 그 아키텍처의 네이티브 게스트로 도는지를, 호스트 실행형(llamafile, Ollama, llama.cpp)은 그 아키텍처 호스트 OS에서 도는지를 적는다. 문서에 에뮬레이션 실측이 있는 경우만 게스트 에뮬레이션으로 표기했다.
+
+| | [Asterinas](https://github.com/asterinas/asterinas) | llm-os | [elixir_unikernel](https://github.com/bmalum/elixir_unikernel) | [cllm](https://github.com/local-llm-net/cllm) | [llamafile](https://github.com/mozilla-ai/llamafile) | [Ollama](https://github.com/ollama/ollama) | [llama.cpp](https://github.com/ggml-org/llama.cpp) |
+|---|---|---|---|---|---|---|---|
+| x86-64 | 동작 (Tier 1) | 동작 (게스트) | 동작 (게스트) | 동작 (x86 Multiboot) | 호스트 실행 (AMD64, AVX 필요) | 호스트 실행 (amd64 패키지) | 호스트 실행 |
+| AArch64 (ARM64) | 동작 (Tier 2) | 게스트 에뮬레이션만 (네이티브 게스트 미지원) | 게스트 에뮬레이션만 (네이티브 미지원; Apple M 호스트에서 x86-64 TCG 실측 기록) | 미지원 (x86 전용) | 호스트 실행 (ARM64, ARMv8a 이상) | 호스트 실행 (arm64 패키지) | 호스트 실행 (Metal·arm64 빌드 등) |
+| RISC-V 64 | 동작 (Tier 2) | 미지원 (x86-64 게스트 전용) | 미지원 (x86-64 전용 빌드) | 미지원 (x86 전용) | 미지원 (공식 지원 CPU 목록에 없음) | 미지원 (공식 패키지 없음) | 호스트 실행 (riscv64 빌드 경로; 최적화 문서는 SpacemiT SoC 전용) |
+| LoongArch 64 | 동작 (Tier 3, 실험적) | 미지원 (x86-64 게스트 전용) | 미지원 (x86-64 전용 빌드) | 미지원 (x86 전용) | 미지원 (공식 지원 CPU 목록에 없음) | 미지원 (공식 패키지 없음) | 호스트 실행 (ggml-cpu에 loongarch64 아키텍처 분기) |
+
+출처: Asterinas는 [업스트림 README의 Supported CPU Architectures 표](https://github.com/asterinas/asterinas#supported-cpu-architectures)(Tier 정의 포함), llm-os는 [하드웨어 티어](docs/hardware.md)(x86-64 게스트 전용, AArch64 게스트 포팅 필요 여부와 TCG 에뮬레이션 속도 한계), elixir_unikernel은 README 빌더의 x86-64 명시와 [limits 문서](https://github.com/bmalum/elixir_unikernel/blob/main/docs/book/src/reference/limits.md)(Apple M 호스트 TCG 측정, EC2는 x86-64만), cllm은 [아키텍처 개요](https://github.com/local-llm-net/cllm/blob/main/documentation/docs/architecture/overview.md)의 x86 Multiboot 표방, llamafile은 [공식 지원 문서](https://docs.mozilla.ai/llamafile/reference/support)의 Supported CPUs(AMD64·ARM64뿐), Ollama는 [Linux 설치 문서](https://docs.ollama.com/linux)의 amd64/arm64 패키지, llama.cpp는 [build 문서](https://github.com/ggml-org/llama.cpp/blob/master/docs/build.md)와 [riscv64 빌드 문서](https://github.com/ggml-org/llama.cpp/blob/master/docs/build-riscv64-spacemit.md) 및 ggml-cpu CMake의 riscv64/loongarch64 분기다. '미지원'은 공식 지원 목록·패키지·빌드 대상에 해당 아키텍처가 없는 경우로 적었고, 공식 문서로 판정할 근거가 없는 칸은 '미확인'으로 쓴다.
+
+**llm-os 플랫폼 로드맵:** 오늘은 x86-64 게스트 전용이고, 다음 단계로 고른 seL4/Microkit + AtomVM 경로는 [M2 설계](docs/architecture-m2.md)가 고른 방향이나 현재 실증은 x86-64 QEMU까지뿐이라 아키텍처 중립 포팅이 검증된 것은 아니다.
+
 ## 성능
 
 Intel N100 (NucBox G3), Qwen2.5-0.5B-Instruct Q4_K_M. 조건, 전체 표, 편차는 [docs/perf-nucboxg3.md](docs/perf-nucboxg3.md).
