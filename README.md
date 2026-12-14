@@ -33,6 +33,24 @@ llm-os는 [Asterinas](https://github.com/asterinas/asterinas) 커널 위에 올�
 | 라이선스 | MPL-2.0(소스 + 문서) | 저장소에 LICENSE 파일 없음. [NOTICE](NOTICE)에 구성 요소별 표기(업스트림 elixir_unikernel Apache-2.0, llama.cpp MIT) |
 | 7B 모델용 메모리 | 해당 없음(커널만) | 게스트 RAM 9 GB 이상(측정은 10 GB)([게이트 3](docs/gates/gate3-inference.md)) |
 
+## 비슷한 프로젝트와의 비교
+
+llm-os의 위치는 [elixir_unikernel](https://github.com/bmalum/elixir_unikernel) 위에 LLM 서빙만 얹은 부팅→서빙 머신 이미지다. 현재 제품은 Asterinas 커널 + 정적 `beam.smp`이며, 다음 마일스톤 방향은 [M2 설계](docs/architecture-m2.md)에서 고른 seL4/Microkit + AtomVM(부트스트랩 런타임) 경로다 — AtomVM 프로세스 복구는 실증됐지만 LLM 서빙 이식은 아직 후속 단계이지 지금의 기본값이 아니다.
+
+커널 자체인 Asterinas와의 비교는 바로 위 [Asterinas와의 차이](#asterinas와의-차이) 섹션에 있으니 여기서는 반복하지 않는다.
+
+| | llm-os | [elixir_unikernel](https://github.com/bmalum/elixir_unikernel) | [cllm](https://github.com/local-llm-net/cllm) | [llamafile](https://github.com/mozilla-ai/llamafile) | [Ollama](https://github.com/ollama/ollama) | [llama.cpp](https://github.com/ggml-org/llama.cpp) |
+|---|---|---|---|---|---|---|
+| 무엇인가 | 전원→LLM 서빙 머신 이미지(부팅 ISO). Asterinas 커널 + 정적 `beam.smp` + Elixir 앱/Rust NIF | Elixir 머신 이미지 빌드 기반(추론 없음). `mix release`가 곧 15 MB대 이미지 | x86 베어메탈 C Multiboot 유니커널 — 커널이 곧 앱 | llama.cpp + Cosmopolitan Libc 단일 실행 파일 배포 프레임워크 | 로컬 LLM 런타임/서버. 모델 관리 CLI·REST API 제공 | C/C++ LLM 추론 엔진. 라이브러리·CLI·`llama serve` 서버 포함 |
+| 부팅·실행 방식 | VM 게스트(QEMU/KVM·VirtualBox에서 검증). 베어메탈 실측은 미확인 | QEMU·EC2 게스트(Asterinas 커널 위) | 베어메탈 또는 QEMU에서 Multiboot로 직접 부팅 | 기존 OS 위에서 실행(설치 없음) | 기존 OS 위 서버(macOS·Windows·Linux·Docker) | 기존 OS 위 프로세스(릴리스 바이너리·Docker·소스 빌드) |
+| 셸·패키지 관리자 | 없음. 인터페이스는 OpenAI 호환 API + 채팅 페이지만 | 런타임 셸·패키지 관리자 없음. 개발용 부팅은 IEx 콘솔 | 없음 — OS·컨테이너·사용자 공간 자체가 없음 | 자체는 없음 — 호스트 OS 셸에서 실행하고 설치가 불필요 | 호스트 셸용 `ollama` CLI가 모델 설치·실행을 담당 | 호스트 셸용 CLI 도구. 패키지 관리자는 없고 바이너리·Docker·소스로 설치 |
+| 로컬 추론 내장? | 있음 — llama.cpp(7B)·candle(0.5B까지)을 정적 NIF로 링크, CPU 전용 | 없음 — 추론 엔진은 포함되지 않고 샘플 앱은 echo 서버 등 | 아직 없음 — llama.cpp가 커널에 연결되지 않았고 추론 엔드포인트는 골격 | 있음 — 내장 llama.cpp. 이 기계 측정은 CPU(`--gpu disable`) | 있음 — llama.cpp 백엔드 ([지원 백엔드](https://github.com/ollama/ollama/blob/main/README.md#supported-backends)) | 있음 — 엔진 자체가 추론기. 넓은 하드웨어에서 최소 설정으로 돌리는 것을 표방 |
+| 이 기계 실측 (NucBox G3, Qwen2.5-0.5B Q4_K_M) | 13.9 tok/s (VM 2스레드), 부팅 ISO 27.0 MB(모델 제외), 전원→첫 응답 38.4초 | 미측정 — 추론이 없어 tok/s 해당 없음. 업스트림 README 실측은 이미지 9.4 MB + 커널 5.8 MB, IEx 프롬프트까지 3~4초(QEMU TCG) | tok/s 없음(추론 미구현). `/health`까지 22.0초, 채팅 응답 없음; 커널 56,820 B | 16.5 tok/s (CPU 2스레드), 실행→첫 응답 1.9초, 실행 파일 367 MB | 19.1 tok/s (CPU 2스레드), 실행→첫 응답 3.5초 | 19.3 tok/s (CPU 2스레드, `llama-server`), 실행→첫 응답 1.7초 |
+| 최소 하드웨어·전제 | 로컬 추론형(현재 제품): x86-64 게스트, AVX2·FMA·F16C·BMI2 필요, virtio/NVMe만 지원·GPU 없음, 게스트 RAM은 모델 파일의 약 2배(7B는 9 GB 이상 실측)([하드웨어 티어](docs/hardware.md)). 게이트웨이형은 [기획서](docs/PLAN.md) B안(추론을 외부 GPU 노드/API로 위임)이라 로컬 모델 RAM은 필요 없지만 최소 사양 실측은 미확인 | x86-64 전용. 업스트림 실측 RAM 128 MB(Linux)·144 MB(Asterinas) — 모델을 올리지 않는 기준 | x86 베어메탈/QEMU, 자체 e1000 NIC 드라이버. 최소 RAM은 미확인 | 기존 OS가 먼저 필요. 최소 RAM·CPU 사양은 미확인 (Windows에서는 4 GB 미만 실행 파일만 실행 가능) | 기존 OS가 먼저 필요. 최소 사양은 미확인 | 기존 OS가 먼저 필요. 최소 사양 수치는 미확인 — 넓은 하드웨어 지원만 표방 |
+| 라이선스 | 저장소에 LICENSE 파일 없음. [NOTICE](NOTICE): elixir_unikernel Apache-2.0, llama.cpp MIT, Asterinas MPL-2.0(커널 패치분도 같은 라이선스) | [Apache-2.0](https://github.com/bmalum/elixir_unikernel/blob/main/LICENSE); 번들 구성 요소는 각자 라이선스(NOTICE) | [MIT](https://github.com/local-llm-net/cllm/blob/main/LICENSE) | [Apache-2.0](https://github.com/mozilla-ai/llamafile/blob/main/LICENSE); llama.cpp 변경분은 MIT | [MIT](https://github.com/ollama/ollama/blob/main/LICENSE) | [MIT](https://github.com/ggml-org/llama.cpp/blob/master/LICENSE) |
+
+실측 tok/s·크기·기동 시간은 모두 [성능 측정 문서](docs/perf-nucboxg3.md)의 NucBox G3 값(Qwen2.5-0.5B-Instruct Q4_K_M; 조건·편차는 해당 문서)이고, 이 표를 위해 재측정하지 않았다. elixir_unikernel은 추론이 없는 빌드 기반이라 이 기계 tok/s가 없고, '미확인'은 해당 프로젝트 README/문서와 위 측정 문서에 그 수치가 없는 경우다.
+
 ## 성능
 
 Intel N100 (NucBox G3), Qwen2.5-0.5B-Instruct Q4_K_M. 조건, 전체 표, 편차는 [docs/perf-nucboxg3.md](docs/perf-nucboxg3.md).
