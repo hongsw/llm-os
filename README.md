@@ -18,6 +18,21 @@ x86-64 seL4/Microkit QEMU에서 하나의 AtomVM `GlobalContext`를 부팅해, �
 - 게이트별 기록(실측값, 재현 명령): [1 부팅](docs/gates/gate1-upstream-boot.md) · [2 정적 NIF](docs/gates/gate2-static-nif.md) · [3 추론](docs/gates/gate3-inference.md) · [4 서빙 + 채팅](docs/gates/gate4-serving-chat.md)
 - 하드웨어 티어: [docs/hardware.md](docs/hardware.md)
 
+## Asterinas와의 차이
+
+llm-os는 [Asterinas](https://github.com/asterinas/asterinas) 커널 위에 올라가지만, 목적이 다르다. Asterinas는 범용 OS 커널이고, llm-os는 그 위에 LLM 서빙만 얹은 머신 이미지다.
+
+| | [Asterinas](https://github.com/asterinas/asterinas) (업스트림) | llm-os |
+|---|---|---|
+| 목적 | 프로덕션급 메모리 세이프 리눅스 대안 — 범용 OS 커널 | 전원을 넣으면 바로 LLM을 서빙하는 전용 머신 이미지(어플라이언스) |
+| 구성 | Rust 커널(framekernel) + OSTD/OSDK 툴킷. 리눅스 호환, 시스템 콜 240개 이상 | OS 이미지: Asterinas 커널(elixir_unikernel 경유) + 정적 `beam.smp` + Elixir 앱 + Rust NIF 추론(llama.cpp/candle) |
+| 인터페이스 | 셸 + 일반 사용자 공간(AsterNixOS에서 패키지 설치 가능) | 셸·패키지 관리자 없음. 유일한 인터페이스는 OpenAI 호환 LLM API + 내장 채팅 페이지 |
+| 이미지 크기 / 부팅 | 커널 + 작은 initramfs로 셸까지 부팅(업스트림 README에 크기·부팅 시간 수치 없음) | 부팅 ISO 27.0 MB(모델 제외; 커널 6.1 MB + initramfs 15.9 MB). 기동→첫 응답 38.4초(VM 전원 포함, 0.5B, 2스레드); 게스트 uptime 기준 `model_ready` 15.3초([성능 측정](docs/perf-nucboxg3.md)) |
+| 아키텍처 | x86-64(Tier 1), x86-64 TDX·ARM64·RISC-V 64(Tier 2), LoongArch 64(Tier 3) | x86-64 게스트 전용(지금). Asterinas가 지원하는 RISC-V 64·ARM64 게스트 포팅은 아직 없음([하드웨어 티어](docs/hardware.md)) |
+| 추론 | 없음 — 커널이므로 워크로드 로딩은 사용자 몫 | CPU 추론 내장: Qwen2.5-7B Q4_K_M 7~9 tok/s, 0.5B 13.9 tok/s(VM 2스레드) |
+| 라이선스 | MPL-2.0(소스 + 문서) | 저장소에 LICENSE 파일 없음. [NOTICE](NOTICE)에 구성 요소별 표기(업스트림 elixir_unikernel Apache-2.0, llama.cpp MIT) |
+| 7B 모델용 메모리 | 해당 없음(커널만) | 게스트 RAM 9 GB 이상(측정은 10 GB)([게이트 3](docs/gates/gate3-inference.md)) |
+
 ## 성능
 
 Intel N100 (NucBox G3), Qwen2.5-0.5B-Instruct Q4_K_M. 조건, 전체 표, 편차는 [docs/perf-nucboxg3.md](docs/perf-nucboxg3.md).
