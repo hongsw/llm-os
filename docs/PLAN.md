@@ -97,6 +97,9 @@ M2가 관문이다. 여기서 막히면 A를 접고 B + 외부 추론 노드 구
 | 3 | CPU 추론 엔진 정적 링크, ext2 볼륨의 모델로 생성 | 통과. candle은 0.5B까지, 7B는 llama.cpp로 | [gate3](gates/gate3-inference.md) |
 | 4 | OpenAI 호환 API(SSE) + 채팅 페이지, 여러 턴 | 통과. 7B, Asterinas, 호스트에서 포트 포워딩으로 확인 | [gate4](gates/gate4-serving-chat.md) |
 
+업스트림 기여와 별도 RISC-V 검증의 범위·재현 조건·한계는
+[Asterinas upstream validation notes](asterinas-upstream-validation.md)에 기록한다.
+
 7B(Qwen2.5-7B-Instruct Q4_K_M, 4.68 GB) 실측, Asterinas, Ryzen 5 7600:
 
 | 항목 | 값 |
