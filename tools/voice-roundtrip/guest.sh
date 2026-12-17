@@ -3,12 +3,12 @@
 #
 # Boots the unmodified image like scripts/run.sh, for a host whose memory is
 # already taken by other services: guest RAM is a file in $W/ram instead of
-# anonymous memory, and the container may hold at most $LIMIT of it, so the host
+# anonymous memory, and the container may hold at most $LIMIT (default: guest + 1 GB), so the host
 # kernel can always write cold guest pages out instead of killing something.
 # Needs the llmos-qemu Docker image (scripts/qemu.sh builds it).
 set -euo pipefail
 NAME=$1 MEM=$2 SMP=$3 PORT=$4 VOL=$5; shift 5
-W=${W:-$HOME/llmos-voice}; B=${B:-$W/repo/build}; LIMIT=${LIMIT:-6g}
+W=${W:-$HOME/llmos-voice}; B=${B:-$W/repo/build}; LIMIT=${LIMIT:-$((MEM + 1))g}
 CMD="console=ttyS0 earlycon loglevel=error ip=dhcp"; DATA=()
 if [ "$VOL" != - ]; then
   DATA=(-drive "if=none,id=d1,format=raw,file=$VOL" -device nvme,drive=d1,serial=llmos0001)

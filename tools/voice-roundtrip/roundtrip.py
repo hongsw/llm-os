@@ -26,6 +26,7 @@ from phrases import Splitter, is_filler, play
 HERE = Path(__file__).resolve().parent
 PORT = 18181
 MIN_AVAILABLE_KB = 4_000_000     # stop our guest long before earlyoom (10%) looks for a victim
+SPARE_GB = 3                     # host memory to have beyond the guest's before booting it: speech models and margin
 MAX_TOKENS = 96
 SILENCE = 0.5                    # seconds of quiet that end a turn
 SYSTEM = "당신은 음성 비서입니다. 한국어로 한두 문장으로 짧게, 말하듯이 답하세요. 목록, 기호, 이모지는 쓰지 마세요."
@@ -51,13 +52,16 @@ def sha256(p):
 class Guest:
     def __init__(self, work, config):
         self.gb, self.cpus, vol, args, self.model = CONFIGS[config]
+        if (free := meminfo("MemAvailable") / 2**20) < self.gb + SPARE_GB:
+            # With less the guest boots but its pages are evicted all the time: 0.3 tok/s was measured.
+            raise SystemExit(f"{config} needs {self.gb + SPARE_GB} GB available on the host, there is {free:.1f} GB")
         self.name = "llmos-voice-" + config.replace(".", "")
         self.log = open(work / f"logs/{self.name}.log", "ab")
         vol = str(work / "repo/build" / vol) if vol else "-"
         self.t0 = clock()
         self.proc = subprocess.Popen([HERE / "guest.sh", self.name, str(self.gb), str(self.cpus), str(PORT), vol, *args],
                                      stdin=subprocess.PIPE, stdout=self.log, stderr=subprocess.STDOUT,
-                                     env=dict(os.environ, W=str(work)))
+                                     env=dict(os.environ, W=str(work), LIMIT=f"{self.gb + 1}g"))
         self.done = threading.Event()
         self.low = None
         threading.Thread(target=self._watch, daemon=True).start()
