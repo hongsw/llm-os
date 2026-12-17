@@ -15,7 +15,7 @@ x86-64 seL4/Microkit QEMU에서 하나의 AtomVM `GlobalContext`를 부팅해, �
 이 실증은 요청 사이 자식 종료 뒤 교체만 다룬다. 진행 중 요청의 재시도, 상태 보존, LLM 장애 복구, 복구 지연, 또는 추론 성능 향상을 검증한 결과는 아니다.
 
 - 기획서와 1단계 결과: [docs/PLAN.md](docs/PLAN.md)
-- 게이트별 기록(실측값, 재현 명령): [1 부팅](docs/gates/gate1-upstream-boot.md) · [2 정적 NIF](docs/gates/gate2-static-nif.md) · [3 추론](docs/gates/gate3-inference.md) · [4 서빙 + 채팅](docs/gates/gate4-serving-chat.md)
+- 게이트별 기록(실측값, 재현 명령): [1 부팅](docs/gates/gate1-upstream-boot.md) · [2 정적 NIF](docs/gates/gate2-static-nif.md) · [3 추론](docs/gates/gate3-inference.md) · [4 서빙 + 채팅](docs/gates/gate4-serving-chat.md) · [5 게이트웨이](docs/gates/gate5-gateway.md)
 - 하드웨어 티어: [docs/hardware.md](docs/hardware.md)
 
 ## 성능
@@ -78,6 +78,14 @@ curl -s http://127.0.0.1:18080/v1/chat/completions -H 'content-type: application
 python3 scripts/chat-test.py http://127.0.0.1:18080     # 3턴 대화 테스트
 ```
 
+### 게이트웨이 모드
+
+같은 이미지와 API로, 내장 추론 대신 OpenAI 호환 서버(Ollama, vLLM, 외부 API)에 넘긴다. 모델 볼륨이 필요 없고, KVM에서 시작 후 첫 토큰까지 2.80초(중앙값)다. 설정과 업스트림 키 전달 방법은 [게이트 5](docs/gates/gate5-gateway.md).
+
+```sh
+MODEL_IMG= MEM=1G scripts/run.sh llmos.upstream=http://10.0.2.2:11434/v1 llmos.upstream_model=llama3:latest
+```
+
 ## 구조
 
 | 경로 | 내용 |
@@ -85,7 +93,7 @@ python3 scripts/chat-test.py http://127.0.0.1:18080     # 3턴 대화 테스트
 | `upstream/elixir_unikernel` | 업스트림 서브모듈(수정 없음). OTP·Elixir 정적 빌드, Asterinas 패치, `/init` |
 | `native/llmos_nif` | Rust NIF(rustler). candle 백엔드와 llama.cpp 백엔드 |
 | `native/llama_shim` | llama.cpp C API를 감싼 얇은 C++ 계층 |
-| `app` | Elixir 앱: `LlmOs.Engine`(모델·요청 큐), `LlmOs.Router`(OpenAI 호환 API), 채팅 페이지 |
+| `app` | Elixir 앱: `LlmOs.Engine`(모델·요청 큐), `LlmOs.Router`(OpenAI 호환 API), `LlmOs.Gateway`(업스트림 프록시), 채팅 페이지 |
 | `builder`, `scripts` | Docker 빌드 단계, 빌드·부팅·테스트 스크립트 |
 | `models/SHA256SUMS` | 모델 체크섬. 가중치는 저장소에 없고 `scripts/fetch-model.sh`가 받는다 |
 
