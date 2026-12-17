@@ -26,7 +26,7 @@ from phrases import Splitter, is_filler, play
 HERE = Path(__file__).resolve().parent
 PORT = 18181
 MIN_AVAILABLE_KB = 4_000_000     # stop our guest long before earlyoom (10%) looks for a victim
-SPARE_GB = 3                     # host memory to have beyond the guest's before booting it: speech models and margin
+SPARE_GB = 2                     # host memory to leave beside a guest, with the speech models already loaded
 MAX_TOKENS = 96
 SILENCE = 0.5                    # seconds of quiet that end a turn
 SYSTEM = "당신은 음성 비서입니다. 한국어로 한두 문장으로 짧게, 말하듯이 답하세요. 목록, 기호, 이모지는 쓰지 마세요."
