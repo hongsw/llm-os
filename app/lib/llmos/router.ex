@@ -7,6 +7,9 @@ defmodule LlmOs.Router do
       GET  /v1/models              OpenAI-compatible model list
       POST /v1/chat/completions    OpenAI-compatible chat, SSE when "stream": true
       GET  /v1/llmos/status        model, memory and last-generation numbers
+
+  The `/v1` routes are served by the built-in engine or, in gateway mode, by
+  an upstream server: see `LlmOs.Upstream` for the boot settings.
   """
   use Plug.Router
 
@@ -28,18 +31,11 @@ defmodule LlmOs.Router do
   end
 
   get "/v1/models" do
-    st = LlmOs.Engine.status()
-
-    data =
-      if st.status == "ready",
-        do: [%{id: model_id(st), object: "model", created: 0, owned_by: "llm-os"}],
-        else: []
-
-    json(conn, 200, %{object: "list", data: data})
+    if gateway?(), do: LlmOs.Gateway.models(conn), else: builtin_models(conn)
   end
 
   get "/v1/llmos/status" do
-    st = LlmOs.Engine.status()
+    st = if gateway?(), do: LlmOs.Gateway.status(), else: LlmOs.Engine.status()
 
     json(conn, 200, %{
       engine: st,
@@ -57,8 +53,40 @@ defmodule LlmOs.Router do
 
   post "/v1/chat/completions" do
     with {:ok, body, conn} <- read_all(conn),
-         {:ok, %{} = req} <- decode(body),
-         {:ok, prompt} <- LlmOs.ChatTemplate.render(req["messages"]),
+         {:ok, %{} = req} <- decode(body) do
+      if gateway?(), do: LlmOs.Gateway.chat(conn, req), else: builtin_chat(conn, req)
+    else
+      {:ok, _not_a_map} ->
+        error(conn, 400, "request body must be a JSON object", "invalid_request_error")
+
+      {:error, msg} ->
+        error(conn, 400, msg, "invalid_request_error")
+    end
+  end
+
+  match _ do
+    error(conn, 404, "no such route", "not_found")
+  end
+
+  # A bad llmos.backend= counts as gateway: its config error is then what every
+  # request reports, rather than a missing model nobody asked for.
+  defp gateway?, do: LlmOs.Upstream.backend() != :builtin
+
+  # ------------------------------------------------------- built-in engine
+
+  defp builtin_models(conn) do
+    st = LlmOs.Engine.status()
+
+    data =
+      if st.status == "ready",
+        do: [%{id: model_id(st), object: "model", created: 0, owned_by: "llm-os"}],
+        else: []
+
+    json(conn, 200, %{object: "list", data: data})
+  end
+
+  defp builtin_chat(conn, req) do
+    with {:ok, prompt} <- LlmOs.ChatTemplate.render(req["messages"]),
          {:ok, opts} <- gen_opts(req) do
       st = LlmOs.Engine.status()
 
@@ -68,22 +96,9 @@ defmodule LlmOs.Router do
         _ -> error(conn, 503, "model unavailable: #{st.error}", "model_unavailable")
       end
     else
-      {:error, msg} when is_binary(msg) ->
-        error(conn, 400, msg, "invalid_request_error")
-
-      {:ok, _not_a_map} ->
-        error(conn, 400, "request body must be a JSON object", "invalid_request_error")
-
-      _ ->
-        error(conn, 400, "invalid request", "invalid_request_error")
+      {:error, msg} -> error(conn, 400, msg, "invalid_request_error")
     end
   end
-
-  match _ do
-    error(conn, 404, "no such route", "not_found")
-  end
-
-  # ------------------------------------------------------------------- chat
 
   defp chat(conn, req, prompt, opts, model) do
     case LlmOs.Engine.generate(prompt, opts) do
@@ -329,10 +344,12 @@ defmodule LlmOs.Router do
     end
   end
 
-  defp json(conn, status, payload) do
+  @doc false
+  def json(conn, status, payload) do
     conn |> put_resp_content_type("application/json") |> send_resp(status, JSON.encode!(payload))
   end
 
-  defp error(conn, status, message, type),
+  @doc false
+  def error(conn, status, message, type),
     do: json(conn, status, %{error: %{message: message, type: type}})
 end

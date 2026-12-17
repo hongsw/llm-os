@@ -9,8 +9,11 @@ defmodule LlmOs.Application do
 
     port = LlmOs.Cmdline.int("llmos.port", 8080)
 
-    children = [
-      LlmOs.Engine,
+    # Gateway mode needs neither a model nor the engine.
+    engine = if LlmOs.Upstream.backend() == :builtin, do: [LlmOs.Engine], else: []
+    announce_backend()
+
+    children = engine ++ [
       {Bandit, plug: LlmOs.Router, scheme: :http, ip: {0, 0, 0, 0}, port: port, startup_log: false},
       {Task, &LlmOs.SelfTest.generation/0}
     ]
@@ -20,5 +23,18 @@ defmodule LlmOs.Application do
     result = Supervisor.start_link(children, strategy: :one_for_one, max_restarts: 1000, max_seconds: 60, name: LlmOs.Supervisor)
     IO.puts("LLMOS listening port=#{port} uptime=#{LlmOs.System.uptime()}")
     result
+  end
+
+  defp announce_backend do
+    case {LlmOs.Upstream.backend(), LlmOs.Upstream.config()} do
+      {:builtin, _} ->
+        IO.puts("LLMOS backend=builtin")
+
+      {_, {:ok, cfg}} ->
+        IO.puts("LLMOS backend=gateway upstream=#{cfg.url} model=#{cfg.model || "-"} upstream_key=#{if LlmOs.Upstream.api_key?(), do: "set", else: "none"}")
+
+      {_, {:error, reason}} ->
+        IO.puts("LLMOS backend_error #{reason}")
+    end
   end
 end

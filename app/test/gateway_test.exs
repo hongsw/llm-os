@@ -1,0 +1,438 @@
+defmodule LlmOs.GatewayTest do
+  # The boot settings live in one OS environment variable, hence no async.
+  use ExUnit.Case
+
+  import ExUnit.CaptureIO, only: [capture_io: 1]
+
+  defmodule FakeUpstream do
+    @moduledoc false
+    import Plug.Conn
+
+    def init(opts), do: opts
+
+    def call(conn, {test, handler}) do
+      {:ok, body, conn} = read_body(conn)
+
+      send(
+        test,
+        {:upstream, conn.method, conn.request_path, Map.new(conn.req_headers), body, self()}
+      )
+
+      handler.(conn)
+    end
+  end
+
+  @chat %{"model" => "m", "messages" => [%{"role" => "user", "content" => "hi"}]}
+
+  setup do
+    old = System.get_env("KERNEL_CMDLINE")
+    cmdline("")
+
+    on_exit(fn ->
+      if old, do: System.put_env("KERNEL_CMDLINE", old), else: System.delete_env("KERNEL_CMDLINE")
+    end)
+
+    %{port: serve(LlmOs.Router)}
+  end
+
+  defp cmdline(s),
+    do:
+      System.put_env(
+        "KERNEL_CMDLINE",
+        "console=ttyS0 llmos.upstream_api_key_file=/nonexistent " <> s
+      )
+
+  defp serve(plug, opts \\ []) do
+    {tls, opts} = Keyword.pop(opts, :tls, [])
+
+    # Some handlers never return: do not wait for them when the test is over.
+    island = [shutdown_timeout: 50, transport_options: tls]
+
+    spec =
+      {Bandit,
+       [
+         plug: plug,
+         ip: {127, 0, 0, 1},
+         port: 0,
+         startup_log: false,
+         thousand_island_options: island
+       ] ++ opts}
+
+    pid = start_supervised!(Supervisor.child_spec(spec, id: make_ref()))
+    {:ok, {_, port}} = ThousandIsland.listener_info(pid)
+    port
+  end
+
+  # Starts an upstream and boots the "machine" in gateway mode against it.
+  defp gateway(handler, extra \\ "") do
+    port = serve({FakeUpstream, {self(), handler}})
+    cmdline("llmos.upstream=http://127.0.0.1:#{port}/v1 " <> extra)
+    port
+  end
+
+  defp json_reply(status, payload, headers \\ []) do
+    fn conn ->
+      conn
+      |> Plug.Conn.merge_resp_headers([{"content-type", "application/json"} | headers])
+      |> Plug.Conn.send_resp(status, JSON.encode!(payload))
+    end
+  end
+
+  defp sse(conn),
+    do:
+      conn |> Plug.Conn.put_resp_content_type("text/event-stream") |> Plug.Conn.send_chunked(200)
+
+  defp request(port, method, path, body \\ nil, headers \\ []) do
+    {:ok, conn} = Mint.HTTP.connect(:http, "127.0.0.1", port, mode: :passive)
+    {:ok, conn, _ref} = Mint.HTTP.request(conn, method, path, headers, body && encode(body))
+    read_response(conn, %{status: nil, headers: %{}, body: ""})
+  end
+
+  defp encode(body) when is_binary(body), do: body
+  defp encode(body), do: JSON.encode!(body)
+
+  defp read_response(conn, acc) do
+    {:ok, conn, responses} = Mint.HTTP.recv(conn, 0, 5_000)
+
+    acc =
+      Enum.reduce(responses, acc, fn
+        {:status, _, s}, a -> %{a | status: s}
+        {:headers, _, h}, a -> %{a | headers: Map.new(h)}
+        {:data, _, d}, a -> %{a | body: a.body <> d}
+        {:done, _}, a -> Map.put(a, :done, true)
+      end)
+
+    if acc[:done], do: acc, else: read_response(conn, acc)
+  end
+
+  defp post(port, body, headers \\ []),
+    do: request(port, "POST", "/v1/chat/completions", body, headers)
+
+  defp error_of(res), do: JSON.decode!(res.body)["error"]
+
+  # A raw client socket, to see bytes at the moment they arrive.
+  defp open_stream(port) do
+    body = JSON.encode!(Map.put(@chat, "stream", true))
+    {:ok, sock} = :gen_tcp.connect({127, 0, 0, 1}, port, [:binary, active: false])
+
+    :ok =
+      :gen_tcp.send(
+        sock,
+        "POST /v1/chat/completions HTTP/1.1\r\nhost: x\r\ncontent-length: #{byte_size(body)}\r\n\r\n" <>
+          body
+      )
+
+    sock
+  end
+
+  defp recv_until(sock, text, acc \\ "") do
+    if acc =~ text do
+      acc
+    else
+      {:ok, data} = :gen_tcp.recv(sock, 0, 5_000)
+      recv_until(sock, text, acc <> data)
+    end
+  end
+
+  describe "boot settings" do
+    test "the built-in engine is the default, an upstream URL selects the gateway" do
+      assert LlmOs.Upstream.backend() == :builtin
+      cmdline("llmos.upstream=http://h/v1")
+      assert LlmOs.Upstream.backend() == :gateway
+      cmdline("llmos.backend=builtin llmos.upstream=http://h/v1")
+      assert LlmOs.Upstream.backend() == :builtin
+      cmdline("llmos.backend=gatway")
+      assert {:error, "llmos.backend=gatway" <> _} = LlmOs.Upstream.backend()
+    end
+
+    test "base URL forms" do
+      for {url, want} <- [
+            {"http://10.0.2.2:11434", "http://10.0.2.2:11434/v1"},
+            {"http://10.0.2.2:11434/v1/", "http://10.0.2.2:11434/v1"},
+            {"https://openrouter.ai/api/v1", "https://openrouter.ai:443/api/v1"}
+          ] do
+        cmdline("llmos.upstream=#{url}")
+        assert {:ok, %{url: ^want}} = LlmOs.Upstream.config()
+      end
+    end
+
+    test "unusable settings are errors, and do not echo credentials" do
+      for s <- [
+            "llmos.backend=gateway",
+            "llmos.upstream=ftp://h/v1",
+            "llmos.upstream=h:1",
+            "llmos.upstream=http://h/v1?k=s3cret"
+          ] do
+        cmdline(s)
+        assert {:error, reason} = LlmOs.Upstream.config()
+        refute reason =~ "s3cret"
+      end
+
+      cmdline("llmos.upstream=http://u:s3cret@h/v1")
+      assert {:error, reason} = LlmOs.Upstream.config()
+      refute reason =~ "s3cret"
+    end
+
+    test "a bad configuration is reported by requests and status", %{port: port} do
+      cmdline("llmos.backend=gateway")
+      assert %{status: 503} = res = post(port, @chat)
+      assert error_of(res)["message"] =~ "llmos.upstream"
+      status = JSON.decode!(request(port, "GET", "/v1/llmos/status").body)
+      assert status["engine"]["status"] == "error"
+      assert request(port, "GET", "/healthz").status == 200
+    end
+
+    test "gateway mode boots without the engine or a model" do
+      up = serve({FakeUpstream, {self(), json_reply(200, %{"object" => "list", "data" => []})}})
+
+      cmdline(
+        "llmos.port=0 llmos.upstream=http://127.0.0.1:#{up}/v1 llmos.upstream_api_key=s3cret"
+      )
+
+      out =
+        capture_io(fn ->
+          {:ok, sup} = LlmOs.Application.start(:normal, [])
+          ids = for {id, _, _, _} <- Supervisor.which_children(sup), do: id
+          send(self(), {:children, ids})
+          Supervisor.stop(sup)
+        end)
+
+      assert_received {:children, ids}
+      refute LlmOs.Engine in ids
+
+      assert out =~
+               "LLMOS backend=gateway upstream=http://127.0.0.1:#{up}/v1 model=- upstream_key=set"
+
+      refute out =~ "s3cret"
+    end
+  end
+
+  describe "proxying" do
+    test "a JSON completion passes through both ways", %{port: port} do
+      gateway(json_reply(200, %{"id" => "x", "choices" => [], "usage" => %{"total_tokens" => 3}}))
+      req = Map.put(@chat, "tools", [%{"type" => "function"}])
+      assert %{status: 200} = res = post(port, req)
+
+      assert JSON.decode!(res.body) == %{
+               "id" => "x",
+               "choices" => [],
+               "usage" => %{"total_tokens" => 3}
+             }
+
+      assert_received {:upstream, "POST", "/v1/chat/completions", headers, body, _}
+      assert JSON.decode!(body) == req
+      assert headers["content-type"] == "application/json"
+    end
+
+    test "SSE chunks are forwarded as they arrive", %{port: port} do
+      gateway(fn conn ->
+        {:ok, conn} = conn |> sse() |> Plug.Conn.chunk("data: {\"n\":1}\n\n")
+        receive do: (:go_on -> :ok)
+        {:ok, conn} = Plug.Conn.chunk(conn, "data: [DONE]\n\n")
+        conn
+      end)
+
+      sock = open_stream(port)
+      # The upstream is still blocked when the client already has chunk one.
+      head = recv_until(sock, ~s({"n":1}))
+      assert head =~ "200 OK"
+      assert head =~ "content-type: text/event-stream"
+      refute head =~ "[DONE]"
+      assert_received {:upstream, _, _, _, _, upstream}
+      send(upstream, :go_on)
+      assert recv_until(sock, "0\r\n\r\n") =~ "data: [DONE]"
+    end
+
+    test "a client that hangs up stops the upstream request", %{port: port} do
+      test = self()
+
+      gateway(fn conn ->
+        conn = sse(conn)
+
+        Stream.repeatedly(fn -> Process.sleep(10) end)
+        |> Enum.reduce_while(conn, fn _, conn ->
+          case Plug.Conn.chunk(conn, "data: {}\n\n") do
+            {:ok, conn} -> {:cont, conn}
+            {:error, _} -> {:halt, conn}
+          end
+        end)
+        |> tap(fn _ -> send(test, :upstream_stopped) end)
+      end)
+
+      sock = open_stream(port)
+      recv_until(sock, "data: {}")
+      :gen_tcp.close(sock)
+      assert_receive :upstream_stopped, 5_000
+    end
+
+    test "an upstream that dies mid-stream ends in an error event without [DONE]", %{port: port} do
+      gateway(fn conn ->
+        {:ok, _} = conn |> sse() |> Plug.Conn.chunk("data: {\"n\":1}\n\n")
+        Process.exit(self(), :kill)
+      end)
+
+      res = post(port, Map.put(@chat, "stream", true))
+      assert res.status == 200
+      assert res.body =~ ~s({"n":1})
+      assert res.body =~ "upstream_error"
+      refute res.body =~ "[DONE]"
+    end
+
+    test "the model list is the upstream's", %{port: port} do
+      list = %{"object" => "list", "data" => [%{"id" => "llama3"}]}
+      gateway(json_reply(200, list))
+      assert JSON.decode!(request(port, "GET", "/v1/models").body) == list
+      assert_received {:upstream, "GET", "/v1/models", _, "", _}
+    end
+
+    test "llmos.upstream_model fills in a missing model only", %{port: port} do
+      gateway(json_reply(200, %{}), "llmos.upstream_model=llama3:latest")
+      post(port, Map.delete(@chat, "model"))
+      assert_received {:upstream, _, _, _, body, _}
+      assert JSON.decode!(body)["model"] == "llama3:latest"
+      post(port, @chat)
+      assert_received {:upstream, _, _, _, body, _}
+      assert JSON.decode!(body)["model"] == "m"
+    end
+
+    test "no model anywhere is a 400", %{port: port} do
+      gateway(json_reply(200, %{}))
+      assert %{status: 400} = post(port, Map.delete(@chat, "model"))
+      assert %{status: 400} = post(port, "[1]")
+      assert %{status: 400} = post(port, "{")
+      refute_received {:upstream, _, _, _, _, _}
+    end
+  end
+
+  describe "keys" do
+    test "the client's key stays here, the upstream's key goes upstream", %{port: port} do
+      gateway(json_reply(200, %{}), "llmos.api_key=mine llmos.upstream_api_key=theirs")
+      assert post(port, @chat).status == 401
+      refute_received {:upstream, _, _, _, _, _}
+      assert post(port, @chat, [{"authorization", "Bearer mine"}]).status == 200
+      assert_received {:upstream, _, _, %{"authorization" => "Bearer theirs"}, _, _}
+    end
+
+    test "without an upstream key no Authorization is sent", %{port: port} do
+      gateway(json_reply(200, %{}))
+      post(port, @chat, [{"authorization", "Bearer client-secret"}])
+      assert_received {:upstream, _, _, headers, _, _}
+      refute Map.has_key?(headers, "authorization")
+    end
+
+    @tag :tmp_dir
+    test "the upstream key can come from a file", %{port: port, tmp_dir: dir} do
+      file = Path.join(dir, "upstream_api_key")
+      File.write!(file, "from-file\n")
+      up = serve({FakeUpstream, {self(), json_reply(200, %{})}})
+
+      System.put_env(
+        "KERNEL_CMDLINE",
+        "llmos.upstream=http://127.0.0.1:#{up} llmos.upstream_api_key_file=#{file}"
+      )
+
+      post(port, @chat)
+      assert_received {:upstream, _, _, %{"authorization" => "Bearer from-file"}, _, _}
+    end
+  end
+
+  describe "upstream failures" do
+    test "client errors and rate limits pass through", %{port: port} do
+      gateway(json_reply(429, %{"error" => %{"message" => "slow down"}}, [{"retry-after", "7"}]))
+      assert %{status: 429} = res = post(port, Map.put(@chat, "stream", true))
+      assert error_of(res)["message"] == "slow down"
+      assert res.headers["retry-after"] == "7"
+    end
+
+    test "a rejected upstream key is not a 401 for the client", %{port: port} do
+      gateway(json_reply(401, %{"error" => %{"message" => "bad key sk-123"}}))
+      assert %{status: 502} = res = post(port, @chat)
+      assert error_of(res)["type"] == "upstream_error"
+      refute res.body =~ "sk-123"
+    end
+
+    test "an unreachable upstream is a 502", %{port: port} do
+      {:ok, l} = :gen_tcp.listen(0, ip: {127, 0, 0, 1})
+      {:ok, free} = :inet.port(l)
+      :gen_tcp.close(l)
+      cmdline("llmos.upstream=http://127.0.0.1:#{free}")
+      assert %{status: 502} = post(port, @chat)
+      assert %{status: 502} = request(port, "GET", "/v1/models")
+    end
+
+    test "a silent upstream is a 504", %{port: port} do
+      gateway(fn _conn -> Process.sleep(:infinity) end, "llmos.upstream_timeout_ms=100")
+      assert %{status: 504} = res = post(port, @chat)
+      assert error_of(res)["type"] == "upstream_timeout"
+    end
+  end
+
+  describe "TLS" do
+    setup do
+      # A throwaway CA and a certificate for localhost signed by it.
+      key = [digest: :sha256, key: {:namedCurve, :secp256r1}]
+      # {:Extension, id-ce-subjectAltName, critical, value}
+      san = {:Extension, {2, 5, 29, 17}, false, [dNSName: ~c"localhost"]}
+      chain = %{root: key, intermediates: [], peer: key}
+
+      %{server_config: server, client_config: client} =
+        :public_key.pkix_test_data(%{
+          server_chain: %{chain | peer: [extensions: [san]] ++ key},
+          client_chain: chain
+        })
+
+      %{server: server, cacerts: client[:cacerts]}
+    end
+
+    @tag :tmp_dir
+    test "https is verified against the CA bundle", %{
+      port: port,
+      server: server,
+      cacerts: cas,
+      tmp_dir: dir
+    } do
+      up =
+        serve({FakeUpstream, {self(), json_reply(200, %{"ok" => true})}},
+          scheme: :https,
+          tls: Keyword.take(server, [:cert, :key, :cacerts])
+        )
+
+      cmdline("llmos.upstream=https://localhost:#{up}")
+      on_exit(fn -> :public_key.cacerts_clear() end)
+
+      # No bundle at all, then one that does not know the CA.
+      :public_key.cacerts_clear()
+      assert %{status: 502} = res = post(port, @chat)
+      assert error_of(res)["message"] =~ "no CA certificates"
+
+      other =
+        :public_key.pkix_test_root_cert(~c"other",
+          digest: :sha256,
+          key: {:namedCurve, :secp256r1}
+        )
+
+      load_bundle(dir, [other.cert])
+
+      ExUnit.CaptureLog.capture_log(fn ->
+        assert %{status: 502} = res = post(port, @chat)
+        assert error_of(res)["message"] =~ ~r/unknown ca/i
+      end)
+
+      refute_received {:upstream, _, _, _, _, _}
+
+      load_bundle(dir, cas)
+      assert %{status: 200} = post(port, @chat)
+    end
+
+    defp load_bundle(dir, ders) do
+      bundle = Path.join(dir, "ca.pem")
+
+      File.write!(
+        bundle,
+        :public_key.pem_encode(for der <- ders, do: {:Certificate, der, :not_encrypted})
+      )
+
+      :ok = :public_key.cacerts_load(bundle)
+    end
+  end
+end
