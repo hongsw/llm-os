@@ -15,7 +15,7 @@ All times are one monotonic clock and are written relative to the moment the
 speaker stopped (speech_end in clips.tsv). Writes one JSON object per turn, a
 "meta" object first and a "guest" object per boot.
 """
-import argparse, csv, ctypes, glob, hashlib, http.client, json, os, platform, queue, signal, subprocess, sys, threading, time
+import argparse, csv, ctypes, glob, hashlib, http.client, json, os, platform, queue, re, signal, subprocess, sys, threading, time
 from pathlib import Path
 
 import numpy as np
@@ -136,6 +136,11 @@ class Speech:
         segs, _ = self._gpu.transcribe(a, language="ko", beam_size=1, without_timestamps=True, condition_on_previous_text=False)
         return "".join(s.text for s in segs).strip()
 
+    def speakable(self, text):
+        """The text without characters the voice cannot read, and how many those were."""
+        bad = set(self._tts.model.text_processor.validate_text(text)[1])
+        return "".join(c for c in text if c not in bad).strip(), sum(c in bad for c in text)
+
     def tts(self, text):
         """Seconds of audible audio: the silence the model puts before the first
         sound is cut off, so that "ready" is the moment the listener hears it."""
@@ -218,13 +223,17 @@ def turn(speech, kind, clip, a, model):
     if not text:
         return dict(r, error="empty transcript")
 
-    todo, spoken, pieces, split = queue.Queue(), [], [], Splitter()
+    todo, spoken, pieces, unreadable, split = queue.Queue(), [], [], [], Splitter()
 
     def speak():
         while (p := todo.get()) is not None:
             t = clock()
-            secs = speech.tts(p[1])
-            spoken.append({"text": p[1], "phrase": p[0] - said, "tts_start": t - said, "ready": clock() - said, "seconds": secs})
+            text, dropped = speech.speakable(p[1])
+            unreadable.append(dropped)
+            if not re.search(r"\w", text):
+                continue
+            secs = speech.tts(text)
+            spoken.append({"text": text, "phrase": p[0] - said, "tts_start": t - said, "ready": clock() - said, "seconds": secs})
 
     def on_piece(t, piece):
         pieces.append((t, piece))
@@ -243,15 +252,16 @@ def turn(speech, kind, clip, a, model):
         todo.put(None)
         worker.join()
     r["answer"] = "".join(p for _, p in pieces)
-    if not spoken:
-        return dict(r, error="nothing to say")
+    # The upstream model sometimes answers with the bare text "[DONE]": no answer.
+    if not spoken or r["answer"].strip() == "[DONE]":
+        return dict(r, error="no answer")
     starts, gaps = play([(s["ready"], s["seconds"]) for s in spoken])
     for s, t in zip(spoken, starts):
         s["play"] = t
     real = next((s for s in spoken if not is_filler(s["text"])), None)
     r.update(first_token=pieces[0][0] - said, first_phrase=spoken[0]["phrase"], first_audio=starts[0],
              answer_audio=real and real["play"], last_token=pieces[-1][0] - said, chunks=len(pieces),
-             gaps=gaps, spoken=spoken, llmos=stats, usage=usage)
+             gaps=gaps, spoken=spoken, unreadable=sum(unreadable), llmos=stats, usage=usage)
     return r
 
 
