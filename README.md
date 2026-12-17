@@ -1,102 +1,344 @@
+<div align="center">
+
 # llm-os
 
-**최신 버전: [v0.2.0](https://github.com/hongsw/llm-os/releases/tag/v0.2.0)** — 부팅 ISO·커널·initramfs를 릴리즈에서 받을 수 있다(모델 파일은 별도). VirtualBox의 2스레드 멈춤을 고쳐 **2스레드가 기본값**이고, 모델 로드가 66.1초에서 11.1초로 줄었다.
+**Boot straight into an LLM.**
 
-Windows / VirtualBox 7.2 small-model validation: see [docs/virtualbox.md](docs/virtualbox.md).
+A machine image with no shell and no package manager. Its only interface is an LLM API.
 
-전원을 넣으면 곧바로 LLM을 서빙하는 머신 이미지. [elixir_unikernel](https://github.com/bmalum/elixir_unikernel) 기반: Asterinas 커널(Rust) + 정적 링크된 `beam.smp` 하나. 셸도 패키지 관리자도 없고, 추론 엔진(llama.cpp, candle)은 Rust NIF로 `beam.smp` 안에 들어 있다.
+[![License: Apache-2.0](https://img.shields.io/badge/license-Apache--2.0-blue.svg)](LICENSE)
+[![Status: experimental](https://img.shields.io/badge/status-experimental-orange.svg)](#status-and-limitations)
+[![Platform: x86-64 guest](https://img.shields.io/badge/platform-x86--64%20guest-lightgrey.svg)](docs/hardware.md)
+[![Latest release](https://img.shields.io/github/v/release/hongsw/llm-os)](https://github.com/hongsw/llm-os/releases/latest)
 
-현재 상태(2026-12-13): 1단계 타당성 게이트 4개 통과. Qwen2.5-7B-Instruct(Q4_K_M)를 KVM 게스트에서 CPU로 서빙한다. 생성 7~9 tok/s, 부팅 후 68초에 준비, 게스트 메모리 9 GB 이상.
+[Quick start](#quick-start) · [Numbers](#measured-numbers) · [Architecture](#architecture) · [Isolation](#isolation-and-sandboxing) · [Limitations](#status-and-limitations) · [Roadmap](#roadmap) · [한국어](README.ko.md)
 
-## Microkit AtomVM 프로세스 복구 실증
+<img src="docs/images/virtualbox-v020-chat.png" width="720" alt="The chat page built into llm-os v0.2.0, answering one question in Korean and one in English with Qwen2.5-0.5B. Token speed and time to first token are shown under each answer.">
 
-x86-64 seL4/Microkit QEMU에서 하나의 AtomVM `GlobalContext`를 부팅해, 커스텀 Erlang supervisor(PID 1)가 자식 PID 2의 `req-1` 응답 뒤 의도적 종료의 `DOWN`을 받고 자식 PID 3으로 교체해 `req-2` 응답을 받는 것을 확인했다. Gleam `respond(String) -> String`은 각 요청에 `reply:` 접두 응답을 만들며, 실제 시리얼에는 [`DOWN`과 새 PID](microkit/atomvm/evidence/serial-actual-2026-12-14.log#L88-L91) 및 [서비스·supervisor 소스](microkit/atomvm/gleam/src/service.gleam)와 [재현 명령](microkit/atomvm/README.md)이 있다.
+<sub>The built-in chat page, served by the guest itself. llm-os v0.2.0, Qwen2.5-0.5B, two CPU threads in VirtualBox on an Intel N100.</sub>
 
-이 실증은 요청 사이 자식 종료 뒤 교체만 다룬다. 진행 중 요청의 재시도, 상태 보존, LLM 장애 복구, 복구 지연, 또는 추론 성능 향상을 검증한 결과는 아니다.
+</div>
 
-- 기획서와 1단계 결과: [docs/PLAN.md](docs/PLAN.md)
-- 게이트별 기록(실측값, 재현 명령): [1 부팅](docs/gates/gate1-upstream-boot.md) · [2 정적 NIF](docs/gates/gate2-static-nif.md) · [3 추론](docs/gates/gate3-inference.md) · [4 서빙 + 채팅](docs/gates/gate4-serving-chat.md) · [5 게이트웨이](docs/gates/gate5-gateway.md)
-- 레이어 개념(MCP·도구 호출·KV 캐시가 OS의 어디인지, 최적화 후보): [docs/LAYERS.md](docs/LAYERS.md)
-- 하드웨어 티어: [docs/hardware.md](docs/hardware.md)
-- 평가 기준(음성·화면·OS 운영): [docs/EVAL.md](docs/EVAL.md) · 근거 조사: [docs/research](docs/research/conversational-os-evaluation.md)
+## What it is
 
-## 성능
+- **An image, not an app.** A Rust kernel ([Asterinas](https://github.com/asterinas/asterinas)), a small `/init` and one statically linked Erlang VM. Power on, and it serves an OpenAI-compatible API and a chat page.
+- **Inference is inside.** llama.cpp is linked into the Erlang VM, so there is no separate model server and no Python. It runs on the CPU.
+- **Or a gateway.** One boot setting sends the same API to another OpenAI-compatible server instead. That mode needs no model on the machine.
 
-Intel N100 (NucBox G3), Qwen2.5-0.5B-Instruct Q4_K_M. 조건, 전체 표, 편차는 [docs/perf-nucboxg3.md](docs/perf-nucboxg3.md).
+This is what a boot looks like, from [the console of v0.2.0](docs/images/virtualbox-v020-ready.png) on the same machine (shortened; `uptime` is in seconds):
 
-| VirtualBox VM, 2스레드 (5회 중앙값) | 이전 | v0.2.0 |
-|---|---:|---:|
-| 모델 로드 | 66.1초 | 11.1초 |
-| `model_ready` (게스트 uptime) | 70.6초 | 15.3초 |
+```text
+[init] elixir_unikernel init, uptime 1.291 s
+[init] data: /dev/nvme0n1 mounted on /data (ext2, rw, label llmos-qwen05b)
+[init] exec /rel/erts-17.1/bin/beam.smp (app mode, on exit: reboot)
+LLMOS listening port=8080 uptime=4.74
+LLMOS model_ready uptime=16.24 load_ms=11606
+```
 
-같은 호스트, 같은 질문 세트의 상대 속도 (기준 1.00x = llm-os VM 1스레드 v0.1.0, 클수록 빠름):
+## Why
 
-| 구성 | 생성 tok/s | 프롬프트 tok/s | 첫 토큰 (짧은 질문) | 기동 → 첫 응답 |
+A machine that only serves a model carries a lot it never uses: a shell, a package manager, a general-purpose userland. llm-os starts from the other end and asks how little has to be there, and what becomes possible when one small codebase controls everything from boot to the next token.
+
+- **Less to run.** No shell to log in to and no packages to update. To change the machine, you boot a new image.
+- **Control over the expensive parts.** In a CPU-only agent, the time goes into re-reading prompts and generating tokens, not into network hops. With the 7B model, re-reading 1,000 tokens takes about 28 seconds (calculated from measured speed). Owning the KV cache, the request queue and cancellation is what lets us work on that. [LAYERS.md](docs/LAYERS.md) has the reasoning, in Korean.
+- **The LLM as a resource, not as the kernel.** A model can be talked into things, so it must not enforce rules. In this design the model is like a CPU running untrusted code, and ordinary deterministic code decides what it may do.
+
+This is a research project. If you want the fastest local inference on a computer that already has an operating system, use llama.cpp or Ollama directly. [Our own measurements](#against-native-tools-on-the-same-computer) say so too.
+
+## Measured numbers
+
+Every number below comes from the linked document, which has the conditions and the commands. The setups differ, so compare within a block, not across blocks.
+
+| | Result | Source |
+|---|---:|---|
+| **Built-in inference, Qwen2.5-7B Q4_K_M** <br> *Ryzen 5 7600, KVM, 10 GB guest, 2–6 vCPUs* | | |
+| Boot → first token (guest uptime) | 70 s | [Gate 3](docs/gates/gate3-inference.md) |
+| Generation | 7–9 tok/s | [Gate 3](docs/gates/gate3-inference.md) |
+| Prompt processing | 17–38 tok/s | [Plan, section 8](docs/PLAN.md#8-1단계-결과-2026-12-13) |
+| First token in an ongoing chat (6 vCPUs) | about 0.6 s | [Gate 4](docs/gates/gate4-serving-chat.md) |
+| **Built-in inference, Qwen2.5-0.5B Q4_K_M** <br> *same host, 2 GB guest, 2 vCPUs* | | |
+| Boot → first token (guest uptime) | 7.7 s | [Gate 3](docs/gates/gate3-inference.md) |
+| Generation | 53 tok/s | [Gate 3](docs/gates/gate3-inference.md) |
+| **Gateway mode** <br> *same host, 1 GB guest, 2 vCPUs, vLLM as upstream* | | |
+| QEMU start → first token at the client | **2.80 s** median of 10 boots (2.68–5.17) | [Gate 5](docs/gates/gate5-gateway.md) |
+| Start of response once warm, gateway vs. direct | 3–24 ms vs. 2 ms | [Gate 5](docs/gates/gate5-gateway.md) |
+| **Size, without the model** | | |
+| v0.2.0 boot ISO | 27.0 MB | [NucBox G3](docs/perf-nucboxg3.md#size) |
+| Kernel + initramfs in that ISO | 6.1 MB + 15.9 MB | [NucBox G3](docs/perf-nucboxg3.md#size) |
+
+Almost all of the 7B boot time is loading the model. The 70 seconds predates a kernel [read-ahead patch](builder/asterinas-patches/README.md) that cut the 0.5B load from 66.1 s to 11.1 s in VirtualBox. The 7B model has not been measured with it yet. Loading also varies: an earlier cold run took [129 seconds](docs/gates/gate3-inference.md) for the load alone.
+
+### Against native tools on the same computer
+
+Intel N100, Qwen2.5-0.5B Q4_K_M, the same model file and the same questions. llm-os runs inside a VirtualBox VM. The others run directly on Windows.
+
+| | Generation | Prompt | First token, short question | Start → first response |
 |---|---:|---:|---:|---:|
-| llm-os VM 1스레드 (v0.1.0) | 11.4 (1.00x) | 24.7 (1.00x) | 1581 ms (1.00x) | 99.7초 (1.00x) |
-| **llm-os VM 2스레드 (v0.2.0)** | 13.9 (1.22x) | 35.2 (1.43x) | 1036 ms (1.53x) | 38.4초 (2.60x) |
-| llama.cpp CPU 2스레드 (Windows) | 19.3 (1.69x) | 50.6 (2.05x) | 604 ms (2.62x) | 1.7초 (60x) |
-| llama.cpp CPU 4스레드 | 21.8 (1.91x) | 77.1 (3.12x) | 403 ms (3.92x) | 1.5초 (69x) |
-| Ollama CPU 2스레드 | 19.1 (1.67x) | 48.8 (1.98x) | 639 ms (2.47x) | 3.5초 (29x) |
-| Ollama 기본값 (CPU 4스레드) | 22.5 (1.97x) | 84.5 (3.42x) | 442 ms (3.58x) | 3.2초 (31x) |
+| llm-os v0.2.0, 2 threads (VM) | 13.9 tok/s | 35.2 tok/s | 1,036 ms | 38.4 s |
+| llama.cpp, 2 threads | 19.3 tok/s | 50.6 tok/s | 604 ms | 1.7 s |
+| Ollama, 2 threads | 19.1 tok/s | 48.8 tok/s | 639 ms | 3.5 s |
+| Ollama, default (4 threads) | 22.5 tok/s | 84.5 tok/s | 442 ms | 3.2 s |
 
-llm-os의 기동 시간은 VM 전원부터(펌웨어, GRUB 5초 포함), llama.cpp·Ollama는 켜져 있는 Windows에서 프로세스 실행부터다. 2스레드 배수는 측정 회차에 따라 1.22x~1.36x였다.
+The last column is not equal work. llm-os starts from VM power-on and includes firmware and a 5-second GRUB menu, while the others start as a process on a running system. Treat speed differences under about 20% as noise. The [full report](docs/perf-nucboxg3.md) has more configurations, including an integrated GPU.
 
-## 비슷한 프로젝트
+## Quick start
 
-| | llm-os | [cllm](https://github.com/local-llm-net/cllm) | [llamafile](https://github.com/mozilla-ai/llamafile) |
-|---|---|---|---|
-| 핵심 구조 | Asterinas 커널 + 정적 `beam.smp` 하나(llama.cpp NIF) | x86 베어메탈 C Multiboot 유니커널([README](https://github.com/local-llm-net/cllm#readme)) | llama.cpp + Cosmopolitan Libc 단일 실행 파일([README](https://github.com/mozilla-ai/llamafile#readme)) |
-| 덜어낸 것 | 리눅스 커널, 셸, 패키지 관리자 | OS, 컨테이너, 사용자 공간([README](https://github.com/local-llm-net/cllm#readme)) | 설치 과정. 기존 OS 위에서 실행([README](https://github.com/mozilla-ai/llamafile#readme)) |
-| 부팅부터 첫 응답까지 | 38.4초 (VM 전원부터) | - (`/health`까지 22.0초, 채팅 응답 없음) | 1.9초 (부팅 제외, 켜진 Windows에서 실행부터) |
-| 생성 tok/s | 13.9 (VM, 2스레드) | - (추론 미구현) | 16.5 (Windows, 2스레드) |
-| 이미지 크기 (모델 제외) | 부팅 ISO 27.0 MB | 커널 56,820 B | 실행 파일 367 MB |
-| 라이선스 | [Apache-2.0](LICENSE) (자세한 출처는 [NOTICE](NOTICE)) | [MIT](https://github.com/local-llm-net/cllm/blob/main/LICENSE) | [Apache-2.0](https://github.com/mozilla-ai/llamafile/blob/main/LICENSE) (llama.cpp 변경분은 MIT) |
+You need an **x86-64 Linux host** with Docker (buildx), write access to `/dev/kvm`, and a CPU with AVX2, FMA, F16C and BMI2. QEMU is optional: without it, the scripts run QEMU in a container.
 
-수치는 모두 위의 NucBox G3에서 직접 잰 값이다. cllm은 `main`이 그대로는 빌드되지 않아 README에 적힌 include 한 줄을 넣어 빌드했다([자세히](docs/perf-nucboxg3.md#cllm-where-it-stops)).
+On Windows, follow the [VirtualBox guide](docs/virtualbox.md) instead.
 
-관련 프로젝트(측정하지 않음):
-
-- [Unikernel.ai](https://www.unikernel.ai/): AI 에이전트용 마이크로VM·유니커널 런타임.
-- [llm.asm](https://github.com/alesha-pro/llm.asm): UEFI에서 바로 부팅하는 어셈블리 베어메탈 LLM 추론 실험(개념증명).
-
-## 빨리 돌려 보기
-
-x86-64 리눅스 호스트, Docker(buildx), `/dev/kvm` 쓰기 권한이 필요하다. 호스트에 QEMU가 없으면 컨테이너로 띄운다.
+### 1. Build
 
 ```sh
-git clone --recurse-submodules <이 저장소> && cd llm-os
-make all                        # 이미지 + 커널 2종. 처음 약 20분
-make model model-volume         # Qwen2.5-0.5B (398 MB) -> build/model.raw
-make run                        # Asterinas로 부팅, http://127.0.0.1:18080 (Ctrl-a x 로 종료)
-
-make model-7b model-volume-7b   # Qwen2.5-7B (4.7 GB) -> build/model-7b.raw
-make run-7b                     # 게스트 10 GB, 6 vCPU
+git clone --recurse-submodules https://github.com/hongsw/llm-os.git
+cd llm-os
+make all        # the image and both kernels, about 20 minutes the first time
 ```
+
+### 2a. Run with built-in inference
 
 ```sh
-curl -s http://127.0.0.1:18080/v1/chat/completions -H 'content-type: application/json' \
-  -d '{"messages":[{"role":"user","content":"안녕?"}],"stream":true}'
-python3 scripts/chat-test.py http://127.0.0.1:18080     # 3턴 대화 테스트
+make model model-volume     # download Qwen2.5-0.5B (398 MB) and pack it into a volume
+make run                    # boot; Ctrl-a x quits
 ```
 
-### 게이트웨이 모드
-
-같은 이미지와 API로, 내장 추론 대신 OpenAI 호환 서버(Ollama, vLLM, 외부 API)에 넘긴다. 모델 볼륨이 필요 없고, KVM에서 시작 후 첫 토큰까지 2.80초(중앙값)다. 설정과 업스트림 키 전달 방법은 [게이트 5](docs/gates/gate5-gateway.md).
+Wait for `LLMOS model_ready` on the console, then open <http://127.0.0.1:18080> or call the API from another terminal:
 
 ```sh
-MODEL_IMG= MEM=1G scripts/run.sh llmos.upstream=http://10.0.2.2:11434/v1 llmos.upstream_model=llama3:latest
+curl -N http://127.0.0.1:18080/v1/chat/completions \
+  -H 'content-type: application/json' \
+  -d '{"messages":[{"role":"user","content":"What is a unikernel?"}],"stream":true}'
 ```
 
-## 구조
+For the 7B model, the guest gets 10 GB of memory and 6 vCPUs:
 
-| 경로 | 내용 |
+```sh
+make model-7b model-volume-7b     # 4.7 GB download
+make run-7b
+```
+
+### 2b. Or run as a gateway
+
+No model download. Point it at any OpenAI-compatible server. Replace `PORT` and `MODEL` with your own. Inside the guest, `10.0.2.2` is your host.
+
+```sh
+MODEL_IMG= MEM=1G scripts/run.sh \
+  llmos.upstream=http://10.0.2.2:PORT/v1 llmos.upstream_model=MODEL
+```
+
+The same `curl` command and chat page work unchanged. Gateway mode is newer than v0.2.0, so build it from source as above. We measured it with vLLM. [Gate 5](docs/gates/gate5-gateway.md) lists every setting, how to pass an upstream API key without putting it on the command line, and what has not been confirmed, including chat through Ollama.
+
+### The API
+
+| Route | |
 |---|---|
-| `upstream/elixir_unikernel` | 업스트림 서브모듈(수정 없음). OTP·Elixir 정적 빌드, Asterinas 패치, `/init` |
-| `native/llmos_nif` | Rust NIF(rustler). candle 백엔드와 llama.cpp 백엔드 |
-| `native/llama_shim` | llama.cpp C API를 감싼 얇은 C++ 계층 |
-| `app` | Elixir 앱: `LlmOs.Engine`(모델·요청 큐), `LlmOs.Router`(OpenAI 호환 API), `LlmOs.Gateway`(업스트림 프록시), 채팅 페이지 |
-| `builder`, `scripts` | Docker 빌드 단계, 빌드·부팅·테스트 스크립트 |
-| `models/SHA256SUMS` | 모델 체크섬. 가중치는 저장소에 없고 `scripts/fetch-model.sh`가 받는다 |
+| `POST /v1/chat/completions` | OpenAI-compatible. Streams over SSE with `"stream": true` |
+| `GET /v1/models` | The loaded model, or the upstream's list |
+| `GET /v1/llmos/status` | Model state, memory and uptime |
+| `GET /healthz` | Is the server up? |
+| `GET /` | Built-in chat page |
 
-llm-os 자체 코드는 [Apache-2.0](LICENSE) 라이선스이며, 구성 요소별 라이선스와 출처 표기는 [NOTICE](NOTICE)를 본다.
+> [!WARNING]
+> There is no authentication by default and no TLS. `make run` listens on `127.0.0.1` only. Before exposing it, set [an API key](docs/gates/gate4-serving-chat.md) and put a TLS reverse proxy in front.
+
+## Architecture
+
+There are two kernels, and it helps to keep them apart. The **machine kernel** (Asterinas) manages CPU time, memory pages, disk and network, and knows nothing about tokens. The **agent kernel** runs inside the Erlang VM and manages the model: who generates next, what stays in context, and, later, which tools the model may use.
+
+```mermaid
+flowchart TB
+    UI["Chat page · API clients"]
+    subgraph VM["beam.smp: one static binary"]
+        API["HTTP API · Bandit"]
+        subgraph AK["Agent kernel"]
+            Q["Request queue"]
+            KV["Context · KV cache"]
+            SYS["Tool calls · permissions"]
+            DRV["Built-in tools · MCP client"]
+        end
+        ENG["llama.cpp · Rust NIF"]
+        GW["Gateway"]
+    end
+    MK["Machine kernel: Asterinas"]
+    HW["x86-64 · virtio · NVMe"]
+    UP["Upstream LLM server"]
+
+    UI --> VM
+    API -->|built-in| Q --> KV --> ENG
+    API -->|gateway| GW -->|HTTP| UP
+    API -.-> SYS -.-> DRV
+    VM --> MK --> HW
+
+    classDef planned stroke-dasharray: 5 5
+    class SYS,DRV planned
+```
+
+Boxes with a dashed outline do not exist yet.
+
+### How it maps to an operating system
+
+| In an operating system | In llm-os | Today |
+|---|---|---|
+| CPU | The inference engine, built in or upstream | Works |
+| Untrusted user code | The tokens a model produces | – |
+| Scheduler | Request queue | Partly: first come, first served, one at a time |
+| Memory | Context window and KV cache | Partly: one 4,096-token context, shared prefixes reused |
+| File system | Model volume (ext2) | Partly: reads models and key files |
+| Processes and init | BEAM processes under a supervisor | Partly: no session processes |
+| System calls | Tool calls, with permission checks | Planned |
+| Device drivers | Built-in tools and MCP servers | Planned |
+| Shell | The agent loop | Planned |
+
+Why MCP is a driver and not a system call, and where each comparison breaks down, is in [LAYERS.md](docs/LAYERS.md) (Korean).
+
+### Repository layout
+
+| Path | |
+|---|---|
+| [`app/`](app) | Elixir app: API, request queue, gateway, chat page |
+| [`native/`](native) | Rust NIF and a thin C++ layer over llama.cpp |
+| [`builder/`](builder) | Docker build stages and [kernel patches](builder/asterinas-patches/README.md) |
+| [`scripts/`](scripts) | Build, boot, test and measurement scripts |
+| [`microkit/`](microkit) | Separate seL4 Microkit experiment |
+| `upstream/elixir_unikernel` | Unmodified submodule: static Erlang build, `/init`, kernel patches |
+
+## Isolation and sandboxing
+
+Most sandboxes let you run arbitrary code and then fence it in. llm-os mostly works the other way: the machine runs one fixed program, and there is nothing else on it to run.
+
+### What llm-os uses, layer by layer
+
+| Layer | How it isolates | Status |
+|---|---|---|
+| Virtual machine | The whole system is a guest under KVM or VirtualBox. The launch scripts forward one port, to the host's loopback address | Works |
+| Image | The root file system is [read-only](docs/PLAN.md) and `/tmp` is in memory. Only the data volume survives a reboot | Works |
+| Kernel | Asterinas is written in Rust and [confines `unsafe` code to its framework](docs/architecture-m2.md) | Works |
+| User space | No shell and no other programs to start. No `dlopen`, so [native code is fixed at build time](docs/gates/gate2-static-nif.md) | Works |
+| API | Optional bearer key. In gateway mode, [client credentials are not passed upstream](docs/gates/gate5-gateway.md) | Works |
+| Tool calls | [An allowlist and signed admin tokens](docs/PLAN.md), checked in [one place the model cannot skip](docs/LAYERS.md) | **Planned** |
+| Components | seL4 Microkit protection domains that hold only the capabilities they are given | **Research**, not in the image |
+
+The Microkit track has shown [two domains exchanging only the signal they were allowed to](docs/gates/m2-microkit-environment.md) under QEMU. The repository also has [a test for a serial driver](microkit/poc/README.md) that alone owns the COM2 port and its interrupt. The test removes that capability and expects access to be refused. Its output log is not in the repository yet.
+
+Where the isolation stops today:
+
+- Erlang processes contain faults, not attackers. All code in the Erlang VM shares one trust boundary, and a crash in llama.cpp takes the whole VM down.
+- The data volume is mounted read-write, and the launch scripts do not filter outbound traffic.
+- `make iex` boots the same image to an Elixir prompt for development. Whoever controls the kernel command line controls the machine.
+- Nothing here has had a security audit.
+
+### Next to common sandboxes
+
+| | Boundary | Made for | Relation to llm-os |
+|---|---|---|---|
+| **llm-os** | A virtual machine with one fixed program | Serving a model | – |
+| [Firecracker](https://github.com/firecracker-microvm/firecracker) | A microVM on KVM with few devices | Containers and functions from many tenants | The same kind of boundary, from the host side. llm-os has not been tested on it |
+| [Kata Containers](https://github.com/kata-containers/kata-containers) | A lightweight VM | Container workloads | Not used |
+| [gVisor](https://github.com/google/gvisor) | An application kernel in user space | Existing Linux containers | Not used |
+| WebAssembly runtimes such as [Wasmtime](https://docs.wasmtime.dev/security.html) | A language-level sandbox. Code reaches only what it is given | Untrusted modules inside a program | Not used |
+| [seL4](https://github.com/seL4/seL4) | A formally verified microkernel with capabilities | Separating components in one machine | The base of the research track |
+
+These are not substitutes for each other. llm-os cannot run code that an agent writes. If your agent needs that, run the code in one of the sandboxes above and keep the model here.
+
+## Status and limitations
+
+llm-os is experimental. It boots, serves and holds multi-turn chats under QEMU/KVM and VirtualBox, and the five feasibility gates have passed: [boot](docs/gates/gate1-upstream-boot.md), [static NIF](docs/gates/gate2-static-nif.md), [inference](docs/gates/gate3-inference.md), [serving](docs/gates/gate4-serving-chat.md) and [gateway](docs/gates/gate5-gateway.md). Do not run it in production.
+
+What to know before you try it:
+
+- **CPU only.** The guest has no GPU driver. To use a GPU, run the model elsewhere and use gateway mode.
+- **x86-64 guests only.** ARM machines, including Apple silicon, [are not supported](docs/hardware.md). Booting on physical hardware has not been tested.
+- **Needs a lot of memory.** The 4.68 GB model needs a 9 GB guest and crashes at 8 GB. The Linux reference kernel runs it in 6 GB.
+- **One answer at a time.** Built-in inference queues up to 8 requests, then returns `429`. Two alternating conversations push each other out of the KV cache.
+- **Context is 4,096 tokens by default.** Longer input gets an error. The client has to trim old turns.
+- **Text only, no tools.** Built-in inference ignores `tools`, and drops images sent along with text without an error.
+- **The chat page is in Korean** and has no field for an API key.
+- **The first network use after boot takes about 0.7 s.** We do not know why yet.
+
+## Roadmap
+
+None of this exists yet. Items have exit criteria rather than dates.
+
+| | What | Done when |
+|---|---|---|
+| **Operate by talking** (M4) | The model reads its own machine's state through tool calls, then changes settings behind an allowlist and signed admin tokens | "How much memory are you using?" is answered with the measured value |
+| **Voice** | Speak and listen through the browser first, and stop when interrupted | Every stage from end of speech to first sound is timed |
+| **Screen** | Reject images honestly, then answer questions about a screen | It never claims to have seen an image it did not get |
+| **Faster agents** | Share KV prefixes, decide without long outputs, schedule by turn | Measured against today's engine |
+| **Cloud** (M5) | An EC2 image | Cold boot to first token, published |
+
+Three experiments come first because their results decide the rest: **a timed voice round trip**, **interruption and cancellation**, and **one screenshot, as text or as an image**. [EVAL.md](docs/EVAL.md) defines the metrics, targets and pass conditions for all of them (Korean).
+
+A separate research track looks at running the control plane on [seL4 Microkit](docs/architecture-m2.md) for stronger isolation. So far, [AtomVM restarts a failed child process](microkit/atomvm/README.md) there under QEMU. It does not serve a model.
+
+## Related projects
+
+| | llm-os | [llamafile](https://github.com/mozilla-ai/llamafile) | [cllm](https://github.com/local-llm-net/cllm) | [elixir_unikernel](https://github.com/bmalum/elixir_unikernel) |
+|---|---|---|---|---|
+| What you get | A bootable image that serves an LLM | One executable with a model runner | A bare-metal C unikernel with an HTTP server | A bootable image for any Elixir release |
+| Runs on | A virtual machine | An existing OS | x86, no OS | A virtual machine or EC2 |
+| LLM inference | llama.cpp, CPU | llama.cpp | [Not linked in yet](https://github.com/local-llm-net/cllm#current-status) | Not its purpose |
+| Size without a model | 27.0 MB ISO | 367 MB | 56,820-byte kernel | [About 15 MB](https://github.com/bmalum/elixir_unikernel#readme) |
+| License | Apache-2.0 | Apache-2.0 | MIT | Apache-2.0 |
+
+llm-os, llamafile and cllm sizes were [measured in December 2026](docs/perf-nucboxg3.md#size). llm-os is built on elixir_unikernel and adds the inference engine, the API and the gateway.
+
+Nearby, but different: [Unikraft](https://github.com/unikraft/unikraft) builds unikernels for general applications, and [llm.asm](https://github.com/alesha-pro/llm.asm) boots from UEFI and runs a model on one specific GPU, in assembly. We have not measured either.
+
+## Documentation
+
+| | Language |
+|---|---|
+| [Performance on an Intel N100](docs/perf-nucboxg3.md): llm-os, llama.cpp, Ollama, llamafile | English |
+| [VirtualBox on Windows](docs/virtualbox.md) | English |
+| [Kernel patches](builder/asterinas-patches/README.md) and [Asterinas upstream notes](docs/asterinas-upstream-validation.md) | English |
+| [Plan and phase 1 results](docs/PLAN.md) | Korean |
+| [Layers](docs/LAYERS.md): what is the kernel, the driver and the shell | Korean |
+| [Evaluation criteria](docs/EVAL.md) and [the research behind them](docs/research/conversational-os-evaluation.md) | Korean |
+| [Hardware tiers](docs/hardware.md) and [Raspberry Pi Zero results](docs/pi-zero-benchmark.md) | Korean |
+| [Previous README](README.ko.md) | Korean |
+
+## Contributing
+
+Issues and pull requests are welcome, in English or Korean. Useful places to start:
+
+- **Measure it on your hardware.** 14B and 32B models on a CPU with enough memory are [untested](docs/hardware.md), and so is loading the 7B model with the read-ahead patch.
+- **Find a cause.** The extra memory Asterinas needs and the slow first network use are both open questions.
+- **Translate** a document or the chat page into English.
+
+Before opening a pull request, run the tests that fit your change:
+
+```sh
+(cd app && mix test)                                  # needs Elixir 1.18+, no VM
+
+MEM=2G SMP=2 scripts/boot-test.sh g3 120 \
+  "LLMOS selftest done" llmos.selftest=1              # boot and generate, needs the 0.5B volume
+
+python3 scripts/chat-test.py http://127.0.0.1:18080   # three-turn chat against a running guest
+```
+
+With a performance claim, include the hardware, model, guest memory, vCPU count and the command you ran. If something did not work, say that too: the documents here do.
+
+## Special thanks
+
+llm-os is a thin layer on top of other people's work.
+
+| Project | What it does here |
+|---|---|
+| [Asterinas](https://github.com/asterinas/asterinas) | **The kernel.** A Linux-compatible kernel in Rust, and the reason this image has no Linux in it |
+| [elixir_unikernel](https://github.com/bmalum/elixir_unikernel) | The foundation: static Erlang build, `/init` and the first set of kernel patches |
+| [Erlang/OTP](https://github.com/erlang/otp) and [Elixir](https://github.com/elixir-lang/elixir) | The one program that runs: processes, supervision, networking and TLS |
+| [llama.cpp and ggml](https://github.com/ggml-org/llama.cpp) | The default inference engine |
+| [candle](https://github.com/huggingface/candle) and [tokenizers](https://github.com/huggingface/tokenizers) | The first inference engine, still selectable for small models |
+| [Rustler](https://github.com/rusterlium/rustler) | Connects Rust and Elixir |
+| [Bandit](https://github.com/mtrudel/bandit), [Plug](https://github.com/elixir-plug/plug) and [Mint](https://github.com/elixir-mint/mint) | The HTTP server and the gateway's client |
+| [musl](https://musl.libc.org/), [OpenSSL](https://github.com/openssl/openssl) and [Alpine Linux](https://alpinelinux.org/) | The static C library, the cryptography and the build environment |
+| [QEMU](https://www.qemu.org/), [KVM](https://linux-kvm.org/) and [VirtualBox](https://www.virtualbox.org/) | Where llm-os boots and is measured |
+| [Qwen2.5](https://huggingface.co/Qwen) | The models it serves, and [bartowski's](https://huggingface.co/bartowski/Qwen2.5-7B-Instruct-GGUF) 7B quantization |
+| [seL4](https://github.com/seL4/seL4), [Microkit](https://github.com/seL4/microkit), [AtomVM](https://github.com/atomvm/AtomVM) and [Gleam](https://github.com/gleam-lang/gleam) | The research track |
+
+**Giving back.** We have proposed one fix to Asterinas, [#4487: enforce `PATH_MAX` in `make_abs_path`](https://github.com/asterinas/asterinas/pull/4487), with a regression test. It was still open on 2026-12-18. [Upstream notes](docs/asterinas-upstream-validation.md) keep track of what was submitted and what was only a local experiment.
+
+## License
+
+llm-os's own code is under the [Apache License 2.0](LICENSE). The kernel patches in `builder/asterinas-patches/` are under MPL-2.0, like the kernel they change. Built images contain other components under their own licenses, listed in [NOTICE](NOTICE). Model weights are not included.
