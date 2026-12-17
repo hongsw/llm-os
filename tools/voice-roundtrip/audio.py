@@ -17,12 +17,13 @@ def load(path):
 
 def speech_end(a):
     """Seconds at which the recorded speaker stops, from the energy alone: the
-    last 60 ms run louder than both the noise floor + 12 dB and the peak - 35 dB.
+    last 60 ms run louder than both the noise floor + 12 dB and the peak - 25 dB
+    (clicks and breath after the last word are quieter than that).
     Independent of the VAD under test."""
     n = RATE // 50
     f = a[:len(a) // n * n].reshape(-1, n)
     db = 20 * np.log10(np.sqrt((f ** 2).mean(1)) + 1e-6)
-    loud = db > max(np.percentile(db, 10) + 12, np.percentile(db, 99) - 35)
+    loud = db > max(np.percentile(db, 10) + 12, np.percentile(db, 99) - 25)
     runs = [i for i in range(2, len(loud)) if loud[i - 2:i + 1].all()]
     return (runs[-1] + 1) * 0.02 if runs else len(a) / RATE
 

@@ -4,7 +4,8 @@
 Chooses the 50 recordings and marks where each speaker stops talking. The rule:
 validated Korean Common Voice clips whose sentence ends in "?", 1.5 to 8 s long,
 more up than down votes; speakers take turns giving one clip each, in file-name
-order, until there are 50. Speakers get a running number, not their client_id.
+order, until there are 50. Recordings cut off while there is still sound (less
+than 0.1 s of quiet at the end) are skipped: their end cannot be marked. Speakers get a running number, not their client_id.
 """
 import collections, csv, hashlib, sys
 from pathlib import Path
@@ -28,8 +29,12 @@ for split in ("test", "dev", "train"):
 picked = []
 while len(picked) < 50 and any(by.values()):
     for n, q in enumerate(by.values(), 1):
-        if q and len(picked) < 50:
-            picked.append((f"S{n:02}", *q.pop(0)))
+        while q and len(picked) < 50:
+            split, r = q.pop(0)
+            a = audio.load(W / "data/cv/clips" / r["path"])
+            if audio.speech_end(a) < len(a) / audio.RATE - 0.1:
+                picked.append((f"S{n:02}", split, r))
+                break
 vad = audio.make_vad(W / "models/silero_vad.onnx", 0.5)
 print("clip\tspeaker\tgender\tage\tseconds\tspeech_end\tsha256\tsentence")
 for spk, split, r in picked:
