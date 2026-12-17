@@ -15,7 +15,7 @@ All times are one monotonic clock and are written relative to the moment the
 speaker stopped (speech_end in clips.tsv). Writes one JSON object per turn, a
 "meta" object first and a "guest" object per boot.
 """
-import argparse, csv, ctypes, glob, hashlib, http.client, json, os, platform, queue, subprocess, sys, threading, time
+import argparse, csv, ctypes, glob, hashlib, http.client, json, os, platform, queue, signal, subprocess, sys, threading, time
 from pathlib import Path
 
 import numpy as np
@@ -83,9 +83,9 @@ class Guest:
                 c = http.client.HTTPConnection("127.0.0.1", PORT, timeout=5)
                 c.request("GET", "/v1/llmos/status")
                 s = json.load(c.getresponse())
-                if s.get("ready"):
+                if s["engine"]["status"] == "ready":
                     return clock() - self.t0, s
-            except (OSError, http.client.HTTPException, ValueError):
+            except (OSError, http.client.HTTPException, ValueError, KeyError):
                 pass
             time.sleep(0.3)
         raise SystemExit(f"{self.name} not ready after {limit} s")
@@ -267,6 +267,7 @@ def main():
     ap.add_argument("--blocks", type=int, default=5)
     ap.add_argument("--configs", default=",".join(CONFIGS))
     o = ap.parse_args()
+    signal.signal(signal.SIGTERM, lambda *_: sys.exit("terminated"))   # so that the guest is stopped too
     work = o.work.resolve()
     (work / "logs").mkdir(exist_ok=True)
     with open(HERE / "clips.tsv", encoding="utf-8") as f:
