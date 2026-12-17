@@ -10,6 +10,8 @@ defmodule LlmOs.MixProject do
       elixir: "~> 1.18",
       start_permanent: Mix.env() == :prod,
       deps: deps(),
+      # The tests start what they need on free ports, not the whole machine.
+      aliases: [test: "test --no-start"],
       releases: releases()
     ]
   end
@@ -26,6 +28,7 @@ defmodule LlmOs.MixProject do
   defp deps do
     [
       {:bandit, "~> 1.6"},
+      {:mint, "~> 1.7"},
       {:plug, "~> 1.16"}
     ]
   end

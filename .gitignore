@@ -1,2 +1,5 @@
 build/
 *.part
+app/_build/
+app/deps/
+app/tmp/
