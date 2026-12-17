@@ -16,6 +16,7 @@ x86-64 seL4/Microkit QEMU에서 하나의 AtomVM `GlobalContext`를 부팅해, �
 
 - 기획서와 1단계 결과: [docs/PLAN.md](docs/PLAN.md)
 - 게이트별 기록(실측값, 재현 명령): [1 부팅](docs/gates/gate1-upstream-boot.md) · [2 정적 NIF](docs/gates/gate2-static-nif.md) · [3 추론](docs/gates/gate3-inference.md) · [4 서빙 + 채팅](docs/gates/gate4-serving-chat.md) · [5 게이트웨이](docs/gates/gate5-gateway.md)
+- 레이어 개념(MCP·도구 호출·KV 캐시가 OS의 어디인지, 최적화 후보): [docs/LAYERS.md](docs/LAYERS.md)
 - 하드웨어 티어: [docs/hardware.md](docs/hardware.md)
 - 평가 기준(음성·화면·OS 운영): [docs/EVAL.md](docs/EVAL.md) · 근거 조사: [docs/research](docs/research/conversational-os-evaluation.md)
 
