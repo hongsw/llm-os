@@ -8,6 +8,7 @@
 | `select_clips.py` → `clips.tsv` | 녹음 50개를 정해진 규칙으로 고르고 말이 끝난 시각을 표시한다. 녹음 자체는 저장소에 없다 |
 | `guest.sh` | 이미지를 그대로 띄운다. 게스트 메모리를 파일로 받쳐 기존 서비스의 메모리를 밀어내지 않는다 |
 | `roundtrip.py` | 측정. 턴마다 JSON 한 줄 |
+| `speed.py` | 생성 속도만 비교. TTS가 쉴 때와 돌 때, 파일로 받친 메모리와 보통 메모리 |
 | `report.py` | JSON에서 표와 폭포 그림을 만든다 |
 | `phrases.py`, `test_phrases.py` | 구절 나누기와 재생 계산, 그 시험(`python3 -m unittest test_phrases`) |
 
