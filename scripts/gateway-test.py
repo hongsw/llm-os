@@ -30,7 +30,7 @@ def stream(base, model, t0):
                        "messages": [{"role": "user", "content": PROMPT}]}).encode()
     req = urllib.request.Request(base + "/chat/completions", body, {"content-type": "application/json"})
     first = None; text = ""; chunks = 0
-    with urllib.request.urlopen(req, timeout=300) as res:
+    with urllib.request.urlopen(req, timeout=60) as res:
         assert res.headers["content-type"].startswith("text/event-stream"), res.headers["content-type"]
         for raw in res:
             line = raw.decode().strip()
