@@ -13,7 +13,7 @@ A machine image with no shell and no package manager. Its only interface is an L
 
 [Quick start](#quick-start) · [Numbers](#measured-numbers) · [Architecture](#architecture) · [Isolation](#isolation-and-sandboxing) · [Limitations](#status-and-limitations) · [Roadmap](#roadmap) · [한국어](README.ko.md)
 
-<img src="docs/images/virtualbox-v020-chat.png" width="720" alt="The chat page built into llm-os v0.2.0, answering one question in Korean and one in English with Qwen2.5-0.5B. Token speed and time to first token are shown under each answer.">
+<p><img src="docs/images/virtualbox-v020-chat.png" width="720" alt="The chat page built into llm-os v0.2.0, answering one question in Korean and one in English with Qwen2.5-0.5B. Token speed and time to first token are shown under each answer."></p>
 
 <sub>The built-in chat page, served by the guest itself. llm-os v0.2.0, Qwen2.5-0.5B, two CPU threads in VirtualBox on an Intel N100.</sub>
 
@@ -66,7 +66,7 @@ Every number below comes from the linked document, which has the conditions and 
 | v0.2.0 boot ISO | 27.0 MB | [NucBox G3](docs/perf-nucboxg3.md#size) |
 | Kernel + initramfs in that ISO | 6.1 MB + 15.9 MB | [NucBox G3](docs/perf-nucboxg3.md#size) |
 
-Almost all of the 7B boot time is loading the model. The 70 seconds predates a kernel [read-ahead patch](builder/asterinas-patches/README.md) that cut the 0.5B load from 66.1 s to 11.1 s in VirtualBox. The 7B model has not been measured with it yet. Loading also varies: an earlier cold run took [129 seconds](docs/gates/gate3-inference.md) for the load alone.
+Almost all of the 7B boot time is loading the model. The 70 seconds predates a kernel [read-ahead patch](builder/asterinas-patches/README.md) that cut the 0.5B load from 66.1 s to 11.1 s in VirtualBox. The 7B model has not been measured with it yet. Loading also varies: a repeat run from cold took [129 seconds](docs/gates/gate3-inference.md) for the load alone.
 
 ### Against native tools on the same computer
 
