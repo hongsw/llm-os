@@ -25,5 +25,11 @@ defmodule LlmOs.BuiltinTest do
     assert chat.(%{messages: []}).status == 400
     assert chat.(%{messages: [%{role: "user", content: "hi"}], temperature: -1}).status == 400
     assert JSON.decode!(call.(conn(:get, "/v1/models")).resp_body)["data"] == []
+
+    mem = [%{type: "function", function: %{name: "llmos_memory"}}]
+    ask = %{messages: [%{role: "user", content: "memory?"}], tools: mem}
+    assert chat.(ask).status == 503
+    assert chat.(Map.put(ask, :tool_choice, "required")).status == 400
+    assert chat.(Map.put(ask, :tools, [%{type: "function"}])).status == 400
   end
 end

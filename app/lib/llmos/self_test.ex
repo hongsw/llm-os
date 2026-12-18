@@ -8,7 +8,10 @@ defmodule LlmOs.SelfTest do
   def nif do
     case LlmOs.Native.load_result() do
       :ok ->
-        IO.puts("LLMOS nif loaded add(40,2)=#{LlmOs.Native.add(40, 2)} echo=#{inspect(LlmOs.Native.echo("안녕 unikernel"))}")
+        IO.puts(
+          "LLMOS nif loaded add(40,2)=#{LlmOs.Native.add(40, 2)} echo=#{inspect(LlmOs.Native.echo("안녕 unikernel"))}"
+        )
+
         IO.puts("LLMOS nif info #{inspect(LlmOs.Native.info())}")
 
       other ->
@@ -43,11 +46,20 @@ defmodule LlmOs.SelfTest do
   end
 
   defp question do
-    LlmOs.Cmdline.get("llmos.selftest_prompt", "Explain_in_two_sentences_what_a_unikernel_is.") |> String.replace("_", " ")
+    LlmOs.Cmdline.get("llmos.selftest_prompt", "Explain_in_two_sentences_what_a_unikernel_is.")
+    |> String.replace("_", " ")
   end
 
   defp run_gateway(cfg, messages, max) do
-    body = JSON.encode!(%{model: cfg.model, messages: messages, max_tokens: max, temperature: 0, stream: true})
+    body =
+      JSON.encode!(%{
+        model: cfg.model,
+        messages: messages,
+        max_tokens: max,
+        temperature: 0,
+        stream: true
+      })
+
     IO.puts("LLMOS upstream_request uptime=#{LlmOs.System.uptime()}")
 
     on_event = fn
@@ -66,7 +78,16 @@ defmodule LlmOs.SelfTest do
         {:cont, acc}
     end
 
-    result = LlmOs.Upstream.request(cfg, "POST", "/chat/completions", body, %{out: "", status: nil, first?: false}, on_event)
+    result =
+      LlmOs.Upstream.request(
+        cfg,
+        "POST",
+        "/chat/completions",
+        body,
+        %{out: "", status: nil, first?: false},
+        on_event
+      )
+
     acc = elem(result, tuple_size(result) - 1)
 
     IO.puts(
@@ -83,7 +104,13 @@ defmodule LlmOs.SelfTest do
     ticker = spawn_link(fn -> tick(0) end)
     {text, result} = collect(ref, [], true)
     send(ticker, {:stop, self()})
-    ticks = receive do {:ticks, n} -> n after 1000 -> -1 end
+
+    ticks =
+      receive do
+        {:ticks, n} -> n
+      after
+        1000 -> -1
+      end
 
     IO.puts("LLMOS selftest output #{inspect(text)}")
 

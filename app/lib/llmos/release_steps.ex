@@ -16,7 +16,8 @@ defmodule LlmOs.ReleaseSteps do
 
     File.rm_rf!(Path.join(path, "bin"))
 
-    for pat <- ~w(lib/*/src lib/*/include lib/*/doc lib/*/c_src lib/*/examples lib/*/priv/lib lib/*/priv/obj
+    for pat <-
+          ~w(lib/*/src lib/*/include lib/*/doc lib/*/c_src lib/*/examples lib/*/priv/lib lib/*/priv/obj
                   erts-*/include erts-*/src erts-*/doc erts-*/man erts-*/lib) do
       path |> Path.join(pat) |> Path.wildcard() |> Enum.each(&File.rm_rf!/1)
     end

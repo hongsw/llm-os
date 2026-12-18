@@ -435,4 +435,136 @@ defmodule LlmOs.GatewayTest do
       :ok = :public_key.cacerts_load(bundle)
     end
   end
+
+  describe "built-in tools in gateway mode" do
+    # Asks for llmos_memory once, then answers with what it got back.
+    defmodule ToolUpstream do
+      @moduledoc false
+      import Plug.Conn
+
+      def init(test), do: test
+
+      def call(conn, test) do
+        {:ok, body, conn} = read_body(conn)
+        req = JSON.decode!(body)
+        send(test, {:round, req})
+        last = List.last(req["messages"])
+
+        msg =
+          if last["role"] == "tool",
+            do: %{"role" => "assistant", "content" => "used " <> last["content"]},
+            else: %{
+              "role" => "assistant",
+              "content" => nil,
+              "tool_calls" => [
+                %{
+                  "id" => "up1",
+                  "type" => "function",
+                  "function" => %{"name" => "llmos_memory", "arguments" => "{}"}
+                }
+              ]
+            }
+
+        conn
+        |> put_resp_content_type("application/json")
+        |> send_resp(
+          200,
+          JSON.encode!(%{
+            "id" => "x",
+            "model" => "up-model",
+            "choices" => [%{"index" => 0, "message" => msg, "finish_reason" => "stop"}],
+            "usage" => %{"prompt_tokens" => 7, "completion_tokens" => 3, "total_tokens" => 10}
+          })
+        )
+      end
+    end
+
+    @tool_chat Map.put(@chat, "tools", [
+                 %{
+                   "type" => "function",
+                   "function" => %{"name" => "llmos_memory", "description" => "say hi"}
+                 }
+               ])
+
+    defp tool_gateway do
+      up = serve({ToolUpstream, self()})
+      cmdline("llmos.upstream=http://127.0.0.1:#{up}/v1")
+    end
+
+    test "the BEAM runs the tool and returns the final answer", %{port: port} do
+      tool_gateway()
+      res = post(port, @tool_chat)
+      assert res.status == 200
+      body = JSON.decode!(res.body)
+
+      [choice] = body["choices"]
+      assert choice["finish_reason"] == "stop"
+      assert choice["message"]["content"] =~ "used {"
+      assert body["model"] == "up-model"
+
+      assert body["usage"] == %{
+               "prompt_tokens" => 14,
+               "completion_tokens" => 6,
+               "total_tokens" => 20
+             }
+
+      assert [%{"name" => "llmos_memory", "round" => 1, "ok" => true}] =
+               body["llmos"]["tool_calls"]
+
+      # Round 1: our definition, not the client's; no streaming upstream.
+      assert_received {:round, r1}
+      [tool] = r1["tools"]
+      refute tool["function"]["description"] == "say hi"
+      refute Map.has_key?(r1, "stream")
+
+      # Round 2: the call and its result, keyed by the upstream's call id.
+      assert_received {:round, r2}
+
+      assert [
+               _,
+               %{"tool_calls" => [%{"id" => "up1"}]},
+               %{"role" => "tool", "tool_call_id" => "up1"}
+             ] =
+               r2["messages"]
+    end
+
+    test "a streaming client gets the final answer as SSE", %{port: port} do
+      tool_gateway()
+
+      res =
+        post(
+          port,
+          Map.merge(@tool_chat, %{
+            "stream" => true,
+            "stream_options" => %{"include_usage" => true}
+          })
+        )
+
+      assert res.status == 200
+      assert res.headers["content-type"] =~ "text/event-stream"
+      events = for "data: " <> d <- String.split(res.body, "\n\n", trim: true), do: d
+      assert List.last(events) == "[DONE]"
+      chunks = events |> Enum.drop(-1) |> Enum.map(&JSON.decode!/1)
+      text = Enum.map_join(chunks, &get_in(&1, ["choices", Access.at(0), "delta", "content"]))
+      assert text =~ "used {"
+      assert Enum.any?(chunks, &(&1["usage"]["total_tokens"] == 20))
+      refute_received {:round, %{"stream" => true}}
+    end
+
+    test "without a built-in tool, tools pass through untouched", %{port: port} do
+      gateway(json_reply(200, %{"ok" => true}))
+      client = [%{"type" => "function", "function" => %{"name" => "weather"}}]
+      assert %{status: 200} = post(port, Map.put(@chat, "tools", client))
+      assert_received {:upstream, "POST", _, _, body, _}
+      assert JSON.decode!(body)["tools"] == client
+    end
+
+    test "the tools route lists the built-in tools", %{port: port} do
+      names =
+        for t <- JSON.decode!(request(port, "GET", "/v1/llmos/tools").body)["data"],
+            do: t["function"]["name"]
+
+      assert names == LlmOs.Tools.names()
+    end
+  end
 end
