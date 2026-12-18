@@ -4,6 +4,10 @@
 
 > 이 문서는 2026-12-18까지의 한국어 README를 보존한 것이다. 최신 내용은 [영어 README](README.md)를 본다.
 
+<p align="center"><img src="docs/images/virtualbox-v020-chat.png" width="720" alt="llm-os v0.2.0에 내장된 채팅 페이지. Qwen2.5-0.5B가 한국어 질문 하나와 영어 질문 하나에 답하고, 답마다 아래에 토큰 속도와 첫 토큰 시간이 나온다."></p>
+
+<p align="center"><sub>게스트가 직접 서빙하는 내장 채팅 페이지. llm-os v0.2.0, Qwen2.5-0.5B, Intel N100의 VirtualBox에서 CPU 2스레드.</sub></p>
+
 **최신 버전: [v0.2.0](https://github.com/hongsw/llm-os/releases/tag/v0.2.0)** — 부팅 ISO·커널·initramfs를 릴리즈에서 받을 수 있다(모델 파일은 별도). VirtualBox의 2스레드 멈춤을 고쳐 **2스레드가 기본값**이고, 모델 로드가 66.1초에서 11.1초로 줄었다.
 
 Windows / VirtualBox 7.2 small-model validation: see [docs/virtualbox.md](docs/virtualbox.md).
