@@ -4,9 +4,9 @@
 
 > 이 문서는 2026-12-18까지의 한국어 README를 보존한 것이다. 최신 내용은 [영어 README](README.md)를 본다.
 
-<p align="center"><img src="docs/images/virtualbox-v020-chat.png" width="720" alt="llm-os v0.2.0에 내장된 채팅 페이지. Qwen2.5-0.5B가 한국어 질문 하나와 영어 질문 하나에 답하고, 답마다 아래에 토큰 속도와 첫 토큰 시간이 나온다."></p>
+<p align="center"><a href="docs/images/virtualbox-v020-window-ko.png"><img src="docs/images/virtualbox-v020-window-ko.png" width="100%" alt="GMKtec NucBox G3에서 llm-os v0.2.0을 한 번 부팅하고 호스트 화면을 캡처한 것. 왼쪽은 Oracle VirtualBox 7.2의 VM 창으로 게스트 시리얼 콘솔이 model_ready까지 나온다. 가운데는 게스트가 서빙하는 채팅 페이지로 Qwen2.5-0.5B가 한국어 질문 하나와 영어 질문 하나에 답한다. 오른쪽은 호스트의 PowerShell 창으로 이번 실행에서 읽은 하드웨어, 부팅 ISO 크기, 부팅 시간이 나온다."></a></p>
 
-<p align="center"><sub>게스트가 직접 서빙하는 내장 채팅 페이지. llm-os v0.2.0, Qwen2.5-0.5B, Intel N100의 VirtualBox에서 CPU 2스레드.</sub></p>
+<p align="center"><sub>GMKtec NucBox G3(Intel N100 4코어, 15.7 GiB)의 VirtualBox에서 실제로 한 번 부팅한 화면, 2026-12-18 호스트 화면 캡처. 게스트 vCPU 3개, RAM 3072 MB, GPU 패스스루 없음(CPU 2스레드로 추론). 부팅 ISO는 릴리스 파일 그대로 26,996,736바이트. 전원 투입부터 HTTP 응답 33.3초, 모델 준비 48.2초, 첫 답 토큰 50.3초(GRUB 메뉴 대기 5초 포함). 로그와 방법: <a href="docs/virtualbox.md#window-captures-2026-12-18">docs/virtualbox.md</a>.</sub></p>
 
 **최신 버전: [v0.2.0](https://github.com/hongsw/llm-os/releases/tag/v0.2.0)** — 부팅 ISO·커널·initramfs를 릴리즈에서 받을 수 있다(모델 파일은 별도). VirtualBox의 2스레드 멈춤을 고쳐 **2스레드가 기본값**이고, 모델 로드가 66.1초에서 11.1초로 줄었다.
 

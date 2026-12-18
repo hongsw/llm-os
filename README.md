@@ -13,9 +13,9 @@ A machine image with no shell and no package manager. Its only interface is an L
 
 [Quick start](#quick-start) · [Numbers](#measured-numbers) · [Architecture](#architecture) · [Isolation](#isolation-and-sandboxing) · [Limitations](#status-and-limitations) · [Roadmap](#roadmap) · [한국어](README.ko.md)
 
-<p><img src="docs/images/virtualbox-v020-chat-en.png" width="720" alt="The chat page built into llm-os v0.2.0 in VirtualBox, answering two questions in English with Qwen2.5-0.5B. The page's own labels are in Korean. Token speed and time to first token are shown under each answer."></p>
+<p><a href="docs/images/virtualbox-v020-window-en.png"><img src="docs/images/virtualbox-v020-window-en.png" width="100%" alt="One boot of llm-os v0.2.0 on a GMKtec NucBox G3, captured from the host's screen. Left: the Oracle VirtualBox 7.2 window of the VM with the guest serial console ending in model_ready. Middle: the chat page served by the guest, answering two English questions with Qwen2.5-0.5B; the page's own labels are in Korean. Right: a PowerShell window on the host with the hardware, the boot ISO size and the boot times read in that run."></a></p>
 
-<sub>The built-in chat page, served by the guest itself. llm-os v0.2.0, Qwen2.5-0.5B, two CPU threads in VirtualBox on an Intel N100.</sub>
+<sub>One real boot in VirtualBox on a GMKtec NucBox G3 (Intel N100, 4 cores, 15.7 GiB), captured from the host's screen on 2026-12-18. Guest: 3 vCPUs, 3072 MB, no GPU passthrough (inference on the CPU, 2 threads). Boot ISO: 26,996,736 bytes, the release file. From power-on: HTTP up at 33.9 s, model ready at 49.2 s, first answer token at 51.3 s, including GRUB's 5 s menu wait. Log and method: <a href="docs/virtualbox.md#window-captures-2026-12-18">docs/virtualbox.md</a>.</sub>
 
 </div>
 
