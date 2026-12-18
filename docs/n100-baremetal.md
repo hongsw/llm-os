@@ -127,10 +127,7 @@ QEMU 시작부터 초, GRUB 메뉴 대기 5초 포함:
 - 게이트웨이 업스트림은 4090의 vLLM이 아니다. 게이트 5에서 쓴 vLLM(`127.0.0.1:8282`)이 이날 떠 있지 않아서, 고정 문장을 SSE로 보내는 가짜 OpenAI 호환 서버(Python 표준 라이브러리)를 호스트에 띄웠다. 그래서 게이트웨이 열은 **USB 부팅 → 게이트웨이 경로가 동작한다는 확인**이지 4090 첫 토큰 측정이 아니다.
 - 0.5B 답은 세 번 모두 같은 영어 문장이었다(temperature 0).
 
-화면:
-
-![QEMU+OVMF GRUB 메뉴](images/n100-qemu-ovmf-grub.png)
-![QEMU+OVMF 모델 준비](images/n100-qemu-ovmf-ready.png)
+화면: QEMU 모니터 `screendump`로 GRUB 메뉴(OVMF GOP 1280x800)와 모델 준비 뒤 화면(커널이 요청한 800x600)을 캡처했다. 이미지 파일은 linux-builder에서 아직 가져오지 못해 이 문서에 넣지 않았다.
 
 ## 4. 실물 부팅 시간 측정 방법
 
