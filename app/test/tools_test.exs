@@ -124,6 +124,11 @@ defmodule LlmOs.ToolsTest do
                )
     end
 
+    test "the template's doubled braces, copied by the model, still parse" do
+      text = "<tool_call>\n{{\"name\": \"llmos_memory\", \"arguments\": {}}}\n</tool_call>"
+      assert ChatTemplate.parse_tool_calls(text) == {"", [{"llmos_memory", "{}"}]}
+    end
+
     test "malformed JSON leaves the text as content" do
       text = "<tool_call>\n{\"name\": llmos_memory}\n</tool_call>"
       assert ChatTemplate.parse_tool_calls(text) == {text, []}

@@ -149,6 +149,20 @@ defmodule LlmOs.ChatTemplate do
 
   defp arguments(_), do: :error
 
+  # The template's instruction line shows the call as `{{"name": ...}}` (its
+  # literal double braces), and small models copy it. Accept that form too.
+  defp decode_call(json) do
+    case JSON.decode(json) do
+      {:ok, _} = ok ->
+        ok
+
+      {:error, _} = e ->
+        if String.starts_with?(json, "{{") and String.ends_with?(json, "}}"),
+          do: JSON.decode(binary_part(json, 1, byte_size(json) - 2)),
+          else: e
+    end
+  end
+
   # JSON the way the template's `tojson` writes it (Python's json.dumps):
   # ", " and ": " separators, non-ASCII as is. Decoding lost the client's key
   # order, so OpenAI's own order is used for the keys it defines.
@@ -202,7 +216,7 @@ defmodule LlmOs.ChatTemplate do
           Enum.reduce_while(blocks, {:ok, []}, fn b, {:ok, acc} ->
             json = b |> String.split("</tool_call>", parts: 2) |> hd() |> String.trim()
 
-            case JSON.decode(json) do
+            case decode_call(json) do
               {:ok, %{"name" => name} = c} when is_binary(name) ->
                 case arguments(c["arguments"]) do
                   {:ok, args} -> {:cont, {:ok, [{name, args} | acc]}}
