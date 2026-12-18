@@ -24,7 +24,7 @@ defmodule LlmOs.ChatTemplate do
                 "You are provided with function signatures within <tools></tools> XML tags:\n<tools>"
   @tools_tail "\n</tools>\n\nFor each function call, return a json object with function name and " <>
                 "arguments within <tool_call></tool_call> XML tags:\n<tool_call>\n" <>
-                "{\"name\": <function-name>, \"arguments\": <args-json-object>}\n</tool_call>"
+                "{{\"name\": <function-name>, \"arguments\": <args-json-object>}}\n</tool_call>"
 
   @doc """
   Renders OpenAI-style messages, optionally with OpenAI-style tool
@@ -51,7 +51,7 @@ defmodule LlmOs.ChatTemplate do
   defp tools_block([]), do: ""
 
   defp tools_block(tools) do
-    @tools_head <> Enum.map_join(tools, &("\n" <> JSON.encode!(&1))) <> @tools_tail
+    @tools_head <> Enum.map_join(tools, &("\n" <> pyjson(&1))) <> @tools_tail
   end
 
   # Consecutive tool results share one user turn, as in Qwen's template.
@@ -76,7 +76,7 @@ defmodule LlmOs.ChatTemplate do
     do: turns(rest, acc <> "<|im_start|>#{role}\n#{text}<|im_end|>\n")
 
   defp call_text({name, args}),
-    do: "\n<tool_call>\n{\"name\": #{JSON.encode!(name)}, \"arguments\": #{args}}\n</tool_call>"
+    do: "\n<tool_call>\n{\"name\": #{pyjson(name)}, \"arguments\": #{args}}\n</tool_call>"
 
   defp normalize(messages) do
     Enum.reduce_while(messages, {:ok, []}, fn msg, {:ok, acc} ->
@@ -138,16 +138,37 @@ defmodule LlmOs.ChatTemplate do
 
   # Re-encoded so that nothing but JSON reaches the prompt.
   defp arguments(nil), do: {:ok, "{}"}
-  defp arguments(%{} = m), do: {:ok, JSON.encode!(m)}
+  defp arguments(%{} = m), do: {:ok, pyjson(m)}
 
   defp arguments(s) when is_binary(s) do
     case JSON.decode(if String.trim(s) == "", do: "{}", else: s) do
-      {:ok, %{} = m} -> {:ok, JSON.encode!(m)}
+      {:ok, %{} = m} -> {:ok, pyjson(m)}
       _ -> :error
     end
   end
 
   defp arguments(_), do: :error
+
+  # JSON the way the template's `tojson` writes it (Python's json.dumps):
+  # ", " and ": " separators, non-ASCII as is. Decoding lost the client's key
+  # order, so OpenAI's own order is used for the keys it defines.
+  @key_order ~w(type function name description parameters properties required)
+
+  @doc false
+  def pyjson(%{} = m) do
+    keys =
+      Enum.sort_by(Map.keys(m), fn k ->
+        case Enum.find_index(@key_order, &(&1 == k)) do
+          nil -> {1, k}
+          i -> {0, i}
+        end
+      end)
+
+    "{" <> Enum.map_join(keys, ", ", &(JSON.encode!(&1) <> ": " <> pyjson(m[&1]))) <> "}"
+  end
+
+  def pyjson(l) when is_list(l), do: "[" <> Enum.map_join(l, ", ", &pyjson/1) <> "]"
+  def pyjson(v), do: JSON.encode!(v)
 
   defp text(s) when is_binary(s), do: {:ok, s}
 

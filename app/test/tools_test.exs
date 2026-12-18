@@ -9,19 +9,27 @@ defmodule LlmOs.ToolsTest do
   }
 
   describe "chat template with tools" do
+    # Expected strings are what the chat template inside
+    # qwen2.5-0.5b-instruct-q4_k_m.gguf renders (jinja2, tojson as json.dumps),
+    # including its literal double braces.
     test "renders Qwen2.5's tool format" do
-      tool = %{"type" => "function", "function" => %{"name" => "f", "parameters" => %{}}}
+      tool = %{
+        "type" => "function",
+        "function" => %{
+          "name" => "f",
+          "description" => "날씨",
+          "parameters" => %{
+            "type" => "object",
+            "properties" => %{"city" => %{"type" => "string"}},
+            "required" => ["city"]
+          }
+        }
+      }
+
       {:ok, p} = ChatTemplate.render([%{"role" => "user", "content" => "hi"}], [tool])
 
       assert p ==
-               "<|im_start|>system\nYou are Qwen, created by Alibaba Cloud. You are a helpful assistant." <>
-                 "\n\n# Tools\n\nYou may call one or more functions to assist with the user query.\n\n" <>
-                 "You are provided with function signatures within <tools></tools> XML tags:\n<tools>\n" <>
-                 JSON.encode!(tool) <>
-                 "\n</tools>\n\nFor each function call, return a json object with function name and " <>
-                 "arguments within <tool_call></tool_call> XML tags:\n<tool_call>\n" <>
-                 "{\"name\": <function-name>, \"arguments\": <args-json-object>}\n</tool_call><|im_end|>\n" <>
-                 "<|im_start|>user\nhi<|im_end|>\n<|im_start|>assistant\n"
+               "<|im_start|>system\nYou are Qwen, created by Alibaba Cloud. You are a helpful assistant.\n\n# Tools\n\nYou may call one or more functions to assist with the user query.\n\nYou are provided with function signatures within <tools></tools> XML tags:\n<tools>\n{\"type\": \"function\", \"function\": {\"name\": \"f\", \"description\": \"날씨\", \"parameters\": {\"type\": \"object\", \"properties\": {\"city\": {\"type\": \"string\"}}, \"required\": [\"city\"]}}}\n</tools>\n\nFor each function call, return a json object with function name and arguments within <tool_call></tool_call> XML tags:\n<tool_call>\n{{\"name\": <function-name>, \"arguments\": <args-json-object>}}\n</tool_call><|im_end|>\n<|im_start|>user\nhi<|im_end|>\n<|im_start|>assistant\n"
     end
 
     test "without tools the prompt is unchanged" do
@@ -53,7 +61,7 @@ defmodule LlmOs.ToolsTest do
       assert p ==
                "<|im_start|>system\nS<|im_end|>\n<|im_start|>user\nq<|im_end|>\n" <>
                  "<|im_start|>assistant\n<tool_call>\n{\"name\": \"x\", \"arguments\": {}}\n</tool_call>" <>
-                 "\n<tool_call>\n{\"name\": \"y\", \"arguments\": {\"n\":1}}\n</tool_call><|im_end|>\n" <>
+                 "\n<tool_call>\n{\"name\": \"y\", \"arguments\": {\"n\": 1}}\n</tool_call><|im_end|>\n" <>
                  "<|im_start|>user\n<tool_response>\n1\n</tool_response>\n<tool_response>\n2\n</tool_response><|im_end|>\n" <>
                  "<|im_start|>assistant\n"
     end
@@ -110,7 +118,7 @@ defmodule LlmOs.ToolsTest do
     end
 
     test "a call cut off by max_tokens still parses if its JSON is whole" do
-      assert {"", [{"x", "{\"a\":1}"}]} =
+      assert {"", [{"x", "{\"a\": 1}"}]} =
                ChatTemplate.parse_tool_calls(
                  "<tool_call>\n{\"name\": \"x\", \"arguments\": {\"a\": 1}}"
                )
