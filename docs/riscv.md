@@ -1,6 +1,6 @@
 # RISC-V 1단계: QEMU `virt`에서 게이트웨이 모드
 
-결과(2026-12-19): **동작한다.** 같은 Asterinas 커밋(`ec5bb9e`)을 riscv64로 빌드하고, Alpine riscv64 위에 OTP/Elixir를 교차 빌드한 initramfs로 `qemu-system-riscv64 -M virt`에서 부팅했다. 커널 DHCP, `/healthz`, 게이트웨이 경유 스트리밍 채팅, ramfb 프레임버퍼 콘솔까지 확인했다. QEMU 시작부터 호스트 클라이언트의 첫 토큰까지 중앙값 **6.34초**(10회, TCG).
+결과(2026-12-19): **동작한다.** 같은 Asterinas 커밋(`ec5bb9e`)을 riscv64로 빌드하고, Alpine riscv64 위에 OTP/Elixir를 교차 빌드한 initramfs로 `qemu-system-riscv64 -M virt`에서 부팅했다. 커널 DHCP, `/healthz`, 게이트웨이 경유 스트리밍 채팅, ramfb 프레임버퍼 콘솔까지 확인했다. QEMU 시작부터 호스트 클라이언트의 첫 토큰까지 중앙값 **6.34초**(10회, TCG, 스텁 업스트림). 2026-12-19에 실제 모델(x86 llm-os 내장 Qwen2.5-0.5B)을 업스트림으로 붙여 경유 채팅도 확인했다. 그때 첫 토큰 중앙값은 **5.88초**(5회)다([아래](#실제-모델-업스트림-x86-llm-os-내장-05b)).
 
 **이 숫자는 TCG(소프트웨어 에뮬레이션)의 값이다.** x86-64 호스트에는 riscv64 게스트용 KVM이 없어서 모든 게스트 명령어를 번역해 실행한다. [게이트 5](gates/gate5-gateway.md)의 x86 KVM 값(2.80초)과 직접 비교하면 안 된다. 실물 보드의 속도도 이 값으로 짐작할 수 없다.
 
@@ -39,7 +39,7 @@ x86 경로(`scripts/build.sh`, `builder/Dockerfile`, `scripts/run.sh`)는 고치
 
 마지막 두 가지는 패킷 캡처(`PCAP=... scripts/run-riscv64.sh`, QEMU `filter-dump`)로 찾았다.
 
-## 측정: 부팅 → 첫 토큰
+## 측정: 부팅 → 첫 토큰 (스텁 업스트림)
 
 linux-builder(Ryzen 5 7600 6코어/12스레드), QEMU 10.0.13(Debian trixie, `builder/qemu-riscv64.Dockerfile`), **TCG**, 게스트 1 GB·2 hart, ramfb 켬, 볼륨 없음. `LLMOS_RUN=scripts/run-riscv64.sh scripts/gateway-test.py http://10.0.2.2:8383/v1 stub 5`를 두 번(부팅 10회). 시작 전후 load average는 8.7~13.7로 높았다. TCG는 호스트 CPU에 묶이므로 이 부하가 값을 흔든다.
 
@@ -70,6 +70,39 @@ QEMU 시작부터 초:
 
 참고로 같은 시각, 같은 부하에서 x86 KVM 이미지는 첫 토큰 3.61~3.66초였다(gate5 측정 당시 2.80초). 부하가 이 정도로 값을 바꾼다는 뜻이지 두 아키텍처의 비교가 아니다.
 
+## 실제 모델 업스트림: x86 llm-os 내장 0.5B
+
+위 10회는 스텁 업스트림으로 잰 값이다. 2026-12-19 06:29에 업스트림을 실제 모델로 바꿔 riscv64 게이트웨이 경유 채팅을 확인했다. 공용 vLLM은 건드리지 않았다. 외부 의존이 없도록 같은 linux-builder에서 x86 llm-os를 따로 띄워 업스트림으로 썼다.
+
+- **업스트림:** v0.2.0 x86 이미지(`~/llmos-gateway/build`의 커널·initramfs 복사본), 내장 엔진, Qwen2.5-0.5B-Instruct Q4_K_M 볼륨(`model.raw`, 600 MB). KVM, 게스트 2 GB·2 vCPU, 호스트 포트 18081. `model_ready`는 uptime 4.72초였다.
+- **riscv64 게이트웨이:** `llmos.upstream=http://10.0.2.2:18081/v1 llmos.upstream_model=qwen2.5-0.5b-instruct`. 조건은 위와 같다(TCG, 1 GB, 2 hart, ramfb).
+- **명령:** `LLMOS_RUN=scripts/run-riscv64.sh BOOT_TIMEOUT=120 scripts/gateway-test.py http://10.0.2.2:18081/v1 qwen2.5-0.5b-instruct 5`
+- **부하:** load average는 시작 9.37, 끝 10.06이었다.
+
+QEMU 시작부터 초(부팅 5회):
+
+| 항목 | 중앙값 | 최소 | 최대 |
+|---|---|---|---|
+| 리스닝 시작 | 4.75 | 4.31 | 5.45 |
+| **첫 토큰** | **5.88** | 5.25 | 7.01 |
+| `[DONE]`(48토큰) | 7.06 | 6.29 | 8.15 |
+| 게스트 uptime(리스닝 시점) | 4.18 | 3.76 | 4.43 |
+| 첫 토큰 − 리스닝 | 1.13 | 0.94 | 2.16 |
+| 업스트림에 직접: 첫 토큰 | 0.03 | 0.03 | 0.09 |
+
+첫 토큰 전체 값은 5.61, 5.88, 6.45, 7.01, 5.25초다. 스텁 측정(중앙값 6.34초)과 같은 범위다. 0.5B의 첫 토큰은 업스트림에 직접 보내도 0.03초라, 이 구성에서도 부팅 → 첫 토큰은 riscv64 게스트(TCG)가 거의 다 차지한다. `[DONE]`은 스텁(첫 토큰 뒤 0.06초)보다 약 1.1초 늦다. 48토큰을 실제로 생성하는 시간이며, 업스트림에 직접 요청했을 때 생성 시간은 1.28초였다. 두 측정은 시각과 부하가 달라 차이를 업스트림 탓으로만 돌리지는 않는다.
+
+riscv64 게이트웨이를 거쳐 받은 실제 답(`temperature 0`, 응답의 `model`은 `qwen2.5-0.5b-instruct`):
+
+> **Q.** What is a unikernel? Answer in one sentence.
+> **A.** A unikernel is a type of software architecture where the entire system is designed and executed from a single, immutable kernel, which is responsible for managing the entire system's resources, processes, and interactions. ...
+
+같은 경로로 한국어 질문("RISC-V가 뭐야? 한 문장으로 답해줘.")도 보냈다. 답은 "RISC-V는 블록체인 기술의 한 종류입니다. ..."로 틀렸다. 0.5B 모델의 품질 문제이고, 게이트웨이는 한글 SSE를 깨지 않고 그대로 넘겼다.
+
+![riscv64 gateway to x86 0.5B](images/riscv64-ramfb-upstream-x86.png)
+
+위 화면은 이 구성으로 부팅한 riscv64 게스트의 ramfb 화면이다(QEMU `screendump`, 위 두 질문을 보낸 직후). 업스트림 줄에 `http://10.0.2.2:18081/v1 model=qwen2.5-0.5b-instruct`가 보인다. 콘솔은 요청마다 로그를 찍지 않으므로 답은 화면에 나오지 않는다.
+
 ## 메모리
 
 | 항목 | 값 |
@@ -87,12 +120,13 @@ QEMU 시작부터 초:
 | 커널 DHCP(패치 0004) | `net: eth0 10.0.2.15/24 ... (kernel dhcp)` |
 | `/healthz`, `/v1/models`, `/v1/llmos/status` | 200 |
 | 스트리밍 채팅(게이트웨이 경유, 스텁) | 48토큰 요청에 34청크와 `[DONE]` |
+| 스트리밍 채팅(게이트웨이 경유, x86 llm-os 0.5B) | 5회 모두 48청크와 `[DONE]`(위 절) |
 | `-cpu rv64,svpbmt=false,zkr=false`(Svpbmt·Zkr 없음) | 부팅, 첫 토큰 6.02초. 실물 보드에 두 확장이 없어도 이 경로는 막히지 않는다 |
 | `-cpu rv64,v=true,vlen=256,...` | 부팅, 첫 토큰 6.57초. 다만 사용자 코드가 RVV를 쓰지 않으므로 벡터 지원 확인은 아니다(아래) |
 
 ## 확인하지 못한 것
 
-- **실제 LLM으로 게이트웨이 채팅.** vLLM이 없어 스텁으로만 쟀다. vLLM이 돌아오면 `LLMOS_RUN=scripts/run-riscv64.sh BOOT_TIMEOUT=120 scripts/gateway-test.py http://10.0.2.2:8282/v1 decision 5`로 다시 잴 수 있다. 업스트림 응답 시간 외에는 달라질 것이 없다고 보지만(추정) 확인하지 않았다.
+- **vLLM(4090)으로 게이트웨이 채팅.** 실제 모델 경유는 x86 llm-os 내장 0.5B로 확인했다(위). 공용 vLLM으로는 재지 않았다. vLLM이 떠 있을 때 `LLMOS_RUN=scripts/run-riscv64.sh BOOT_TIMEOUT=120 scripts/gateway-test.py http://10.0.2.2:8282/v1 decision 5`로 잴 수 있다.
 - HTTPS 업스트림, 키 파일 볼륨(riscv64에서는 블록 장치를 붙여 보지 않았다. virtio-blk-mmio는 Asterinas에 있다).
 - 화면에서 하는 채팅(키보드 입력). 화면은 콘솔 출력만 확인했다.
 - 부팅 후 첫 네트워크 사용 1.1초의 원인.
