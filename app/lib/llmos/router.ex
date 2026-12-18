@@ -9,6 +9,9 @@ defmodule LlmOs.Router do
       GET  /v1/llmos/status        model, memory and last-generation numbers
       GET  /v1/llmos/tools         the built-in tools a request can name
 
+  Chat replies follow the language the person writes in (`LlmOs.Lang`): the
+  detected language comes back in the `x-llmos-lang` response header.
+
   Built-in tools (`LlmOs.Tools`) are read-only and run inside the BEAM: a
   request lists them by name in `tools` and gets the final answer, with what
   ran in `llmos.tool_calls`. Client tools come back as `tool_calls`.
@@ -19,7 +22,10 @@ defmodule LlmOs.Router do
   use Plug.Router
 
   @external_resource Path.expand("../../priv/index.html", __DIR__)
-  @index File.read!(Path.expand("../../priv/index.html", __DIR__))
+  # The page's labels come from the one string table in LlmOs.Lang.
+  @index Path.expand("../../priv/index.html", __DIR__)
+         |> File.read!()
+         |> String.replace("__LLMOS_STRINGS__", JSON.encode!(LlmOs.Lang.strings()))
   @max_body 1_000_000
   @idle_timeout 600_000
 
@@ -63,6 +69,11 @@ defmodule LlmOs.Router do
   post "/v1/chat/completions" do
     with {:ok, body, conn} <- read_all(conn),
          {:ok, %{} = req} <- decode(body) do
+      # The reply follows the person's language (LlmOs.Lang, docs/UX.md).
+      {messages, lang} = LlmOs.Lang.apply_hints(req["messages"])
+      req = if is_list(messages), do: Map.put(req, "messages", messages), else: req
+      conn = put_resp_header(conn, "x-llmos-lang", lang)
+
       if gateway?(), do: LlmOs.Gateway.chat(conn, req), else: builtin_chat(conn, req)
     else
       {:ok, _not_a_map} ->

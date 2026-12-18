@@ -1,5 +1,5 @@
 <!doctype html>
-<html lang="ko">
+<html lang="en">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
@@ -24,6 +24,7 @@
   .assistant { align-self: flex-start; background: var(--panel); border: 1px solid var(--line); }
   .meta { align-self: flex-start; color: var(--mute); font: 12px ui-monospace, SFMono-Regular, Menlo, monospace; margin: -4px 0 4px 6px; }
   .empty { color: var(--mute); text-align: center; margin-top: 18vh; }
+  .empty b { display: block; color: var(--ink); font-size: 28px; font-weight: 600; margin-bottom: 6px; }
   form { border-top: 1px solid var(--line); padding: 12px 16px; }
   form div { max-width: 760px; margin: 0 auto; display: flex; gap: 8px; }
   textarea { flex: 1; resize: none; height: 48px; padding: 11px 12px; border: 1px solid var(--line); border-radius: 10px; background: var(--panel); color: var(--ink); font: inherit; }
@@ -35,15 +36,15 @@
 <body>
 <header>
   <h1>llm<span>-</span>os</h1>
-  <span id="status">상태 확인 중…</span>
-  <button id="reset" type="button">새 대화</button>
+  <span id="status" data-t="status_checking">Checking status…</span>
+  <button id="reset" type="button" data-t="new_chat">New chat</button>
 </header>
-<main><div id="log"><p class="empty" id="empty">이 머신에는 셸이 없습니다. 말을 거는 방법은 이것뿐입니다.</p></div></main>
+<main><div id="log"><p class="empty" id="empty"><b>👋 Hi</b><span data-t="subtitle">This machine has no shell. Talking is the only way in.</span></p></div></main>
 <form id="f">
   <div>
-    <textarea id="q" placeholder="메시지를 입력하세요 (Enter 전송, Shift+Enter 줄바꿈)" autofocus></textarea>
-    <button class="primary" id="send" type="submit">보내기</button>
-    <button id="stop" type="button" disabled>중지</button>
+    <textarea id="q" data-t-placeholder="placeholder" placeholder="Type a message (Enter to send, Shift+Enter for a new line)" autofocus></textarea>
+    <button class="primary" id="send" type="submit" data-t="send">Send</button>
+    <button id="stop" type="button" disabled data-t="stop">Stop</button>
   </div>
 </form>
 <script>
@@ -52,6 +53,24 @@ const send = document.getElementById('send'), stop = document.getElementById('st
 const statusEl = document.getElementById('status');
 let messages = [];          // the whole conversation; resent every turn
 let controller = null;
+
+// The UI speaks the language the person speaks (docs/UX.md). The server
+// decides it from the conversation and says so in x-llmos-lang; the labels
+// come from its string table (LlmOs.Lang), English where a language has none.
+const STRINGS = __LLMOS_STRINGS__;
+let lang = 'en';
+function t(key, vars) {
+  let s = (STRINGS[lang] && STRINGS[lang][key]) || STRINGS.en[key];
+  for (const k in vars || {}) s = s.replace('{' + k + '}', vars[k]);
+  return s;
+}
+function setLang(l) {
+  if (!l || l === lang) return;
+  lang = l; document.documentElement.lang = l;
+  document.querySelectorAll('[data-t]').forEach(e => { e.textContent = t(e.dataset.t); });
+  document.querySelectorAll('[data-t-placeholder]').forEach(e => { e.placeholder = t(e.dataset.tPlaceholder); });
+  refreshStatus();
+}
 
 function add(cls, text) {
   const e = document.getElementById('empty'); if (e) e.remove();
@@ -65,10 +84,10 @@ async function refreshStatus() {
     const m = s.engine.model || {};
     const rss = s.memory.rss_kb ? ' · RSS ' + Math.round(s.memory.rss_kb / 1024) + ' MB' : '';
     statusEl.textContent = s.engine.status === 'ready'
-      ? (m.name || 'model') + ' · ' + s.schedulers + ' vCPU' + rss + ' · 가동 ' + Math.round(parseFloat(s.uptime_s)) + '초'
-      : s.engine.status === 'loading' ? '모델을 불러오는 중…' : '모델 없음: ' + (s.engine.error || '');
+      ? (m.name || 'model') + ' · ' + s.schedulers + ' vCPU' + rss + ' · ' + t('uptime', {s: Math.round(parseFloat(s.uptime_s))})
+      : s.engine.status === 'loading' ? t('status_loading') : t('status_no_model') + (s.engine.error || '');
     send.disabled = controller !== null || s.engine.status !== 'ready';
-  } catch (e) { statusEl.textContent = '서버에 연결할 수 없습니다'; }
+  } catch (e) { statusEl.textContent = t('status_offline'); }
 }
 
 async function ask(text) {
@@ -83,6 +102,7 @@ async function ask(text) {
       method: 'POST', headers: {'content-type': 'application/json'}, signal: controller.signal,
       body: JSON.stringify({messages, stream: true, max_tokens: 512})
     });
+    setLang(res.headers.get('x-llmos-lang'));
     if (!res.ok) throw new Error((await res.json()).error.message);
     const reader = res.body.getReader(), dec = new TextDecoder();
     let buf = '';
@@ -104,12 +124,12 @@ async function ask(text) {
       }
     }
   } catch (e) {
-    if (e.name !== 'AbortError') add('meta', '오류: ' + e.message);
+    if (e.name !== 'AbortError') add('meta', t('error') + e.message);
   }
   if (answer) messages.push({role: 'assistant', content: answer});
   else { messages.pop(); out.remove(); }
-  if (stats) add('meta', stats.completion_tokens + ' 토큰 · ' + stats.completion_tokens_per_s + ' 토큰/초 · 프롬프트 '
-    + stats.prompt_tokens + ' 토큰 (캐시 재사용 ' + stats.reused_tokens + ') · 첫 토큰 ' + Math.round(stats.prompt_ms) + ' ms');
+  if (stats) add('meta', [t('tokens', {n: stats.completion_tokens}), t('tokens_per_s', {n: stats.completion_tokens_per_s}),
+    t('prompt', {n: stats.prompt_tokens, r: stats.reused_tokens}), t('first_token', {ms: Math.round(stats.prompt_ms)})].join(' · '));
   controller = null; stop.disabled = true;
   refreshStatus(); q.focus();
 }
@@ -126,7 +146,10 @@ q.addEventListener('keydown', e => {
 stop.addEventListener('click', () => controller && controller.abort());
 document.getElementById('reset').addEventListener('click', () => {
   if (controller) controller.abort();
-  messages = []; log.innerHTML = '<p class="empty" id="empty">새 대화를 시작합니다.</p>';
+  // A new conversation decides its language anew; the labels stay as they
+  // are until its first message does.
+  messages = []; log.innerHTML = '<p class="empty" id="empty"></p>';
+  document.getElementById('empty').textContent = t('new_chat_started');
 });
 refreshStatus(); setInterval(refreshStatus, 5000);
 </script>

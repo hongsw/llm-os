@@ -1,0 +1,220 @@
+defmodule LlmOs.Lang do
+  @moduledoc """
+  The conversation's language follows what the person says (docs/UX.md).
+
+  Not the browser locale, not a menu: llm-os is the chat at the OS level and
+  the HTML page is only one client, so the language is decided here, from the
+  messages, the same way for every client.
+
+  Detection is by script, which is cheap and needs no model: Hangul is Korean,
+  kana is Japanese, Han without kana is Chinese, and so on. Latin script cannot
+  tell English from French cheaply, so it counts as English. A message too
+  short to say anything ("ok", "👋", "42") keeps the language the conversation
+  already has.
+
+  The reply-language hint is appended to the user turn where the language
+  first appears or changes, and only there. It is a pure function of the
+  messages, so every re-render of the history produces the same text: the
+  system prompt stays the fixed default and each turn is still a prefix
+  extension of the last (the KV-cache property docs/gates/o1-prefix.md
+  measures).
+  """
+
+  @default "en"
+
+  # Script ranges, checked in order. Kana before Han so that Japanese text
+  # with kanji counts as Japanese.
+  @scripts [
+    {"ko", [{0xAC00, 0xD7A3}, {0x1100, 0x11FF}, {0x3130, 0x318F}]},
+    {"ja", [{0x3040, 0x309F}, {0x30A0, 0x30FF}]},
+    {"zh", [{0x4E00, 0x9FFF}, {0x3400, 0x4DBF}]},
+    {"ru", [{0x0400, 0x04FF}]},
+    {"el", [{0x0370, 0x03FF}]},
+    {"he", [{0x0590, 0x05FF}]},
+    {"ar", [{0x0600, 0x06FF}]},
+    {"hi", [{0x0900, 0x097F}]},
+    {"th", [{0x0E00, 0x0E7F}]}
+  ]
+
+  @names %{
+    "en" => "English",
+    "ko" => "Korean",
+    "ja" => "Japanese",
+    "zh" => "Chinese",
+    "ru" => "Russian",
+    "el" => "Greek",
+    "he" => "Hebrew",
+    "ar" => "Arabic",
+    "hi" => "Hindi",
+    "th" => "Thai"
+  }
+
+  # Below these counts a message does not decide the language.
+  @min_script 2
+  @min_latin 6
+
+  def default, do: @default
+  def supported, do: Map.keys(@names)
+
+  @doc """
+  The language of one text, or `nil` when it is too short to say.
+
+      iex> LlmOs.Lang.detect("안녕하세요")
+      "ko"
+      iex> LlmOs.Lang.detect("ok")
+      nil
+  """
+  def detect(text) when is_binary(text) do
+    counts =
+      text
+      |> String.to_charlist()
+      |> Enum.reduce(%{}, fn cp, acc ->
+        case script(cp) do
+          nil -> acc
+          lang -> Map.update(acc, lang, 1, &(&1 + 1))
+        end
+      end)
+
+    {latin, others} = Map.pop(counts, :latin, 0)
+
+    # Any non-Latin script wins over Latin: Korean text full of English
+    # technical terms is still Korean. Kana makes Han count as Japanese.
+    others =
+      if Map.has_key?(others, "ja"),
+        do: Map.update!(others, "ja", &(&1 + Map.get(others, "zh", 0))) |> Map.delete("zh"),
+        else: others
+
+    case Enum.max_by(others, fn {_, n} -> n end, fn -> nil end) do
+      {lang, n} when n >= @min_script -> lang
+      _ -> if latin >= @min_latin, do: "en", else: nil
+    end
+  end
+
+  def detect(_), do: nil
+
+  defp script(cp) when cp in ?a..?z or cp in ?A..?Z or cp in 0xC0..0x24F, do: :latin
+
+  defp script(cp) do
+    Enum.find_value(@scripts, fn {lang, ranges} ->
+      if Enum.any?(ranges, fn {lo, hi} -> cp >= lo and cp <= hi end), do: lang
+    end)
+  end
+
+  @doc """
+  The language of a conversation: the latest user message that decides one,
+  else the default. `messages` are OpenAI-style maps.
+  """
+  def of_messages(messages) when is_list(messages) do
+    messages
+    |> Enum.reduce(nil, fn m, lang ->
+      case user_text(m) do
+        nil -> lang
+        t -> detect(t) || lang
+      end
+    end)
+    |> Kernel.||(@default)
+  end
+
+  def of_messages(_), do: @default
+
+  @doc """
+  Adds the reply-language hint to the user turns where the conversation's
+  language first appears (if it is not the default) or changes. Returns
+  `{messages, lang}`.
+
+  Requests that bring their own system message are left alone: that client
+  has decided how the model should behave. So are malformed ones; the chat
+  template reports those.
+  """
+  def apply_hints(messages) when is_list(messages) do
+    if Enum.any?(messages, &match?(%{"role" => "system"}, &1)) do
+      {messages, of_messages(messages)}
+    else
+      {out, lang} =
+        Enum.map_reduce(messages, nil, fn m, lang ->
+          case user_text(m) do
+            nil ->
+              {m, lang}
+
+            t ->
+              case detect(t) do
+                nil -> {m, lang}
+                ^lang -> {m, lang}
+                @default when lang == nil -> {m, @default}
+                new -> {hint(m, new), new}
+              end
+          end
+        end)
+
+      {out, lang || @default}
+    end
+  end
+
+  def apply_hints(messages), do: {messages, @default}
+
+  @doc "The hint text for a language."
+  def hint_text(lang), do: "\n\n(Reply in #{Map.get(@names, lang, "the user's language")}.)"
+
+  defp hint(%{"content" => c} = m, lang) when is_binary(c),
+    do: %{m | "content" => c <> hint_text(lang)}
+
+  defp hint(%{"content" => parts} = m, lang) when is_list(parts),
+    do: %{m | "content" => parts ++ [%{"type" => "text", "text" => hint_text(lang)}]}
+
+  defp user_text(%{"role" => "user", "content" => c}) when is_binary(c), do: c
+
+  defp user_text(%{"role" => "user", "content" => parts}) when is_list(parts) do
+    texts = for %{"type" => "text", "text" => t} <- parts, is_binary(t), do: t
+    if texts == [], do: nil, else: Enum.join(texts, "\n")
+  end
+
+  defp user_text(_), do: nil
+
+  # ------------------------------------------------------------ UI strings
+
+  # The built-in page's labels. English is the fallback for every language
+  # without its own table. Add a language by adding a map with the same keys.
+  @strings %{
+    "en" => %{
+      "subtitle" => "This machine has no shell. Talking is the only way in.",
+      "new_chat" => "New chat",
+      "new_chat_started" => "👋 New conversation.",
+      "send" => "Send",
+      "stop" => "Stop",
+      "placeholder" => "Type a message (Enter to send, Shift+Enter for a new line)",
+      "status_checking" => "Checking status…",
+      "status_loading" => "Loading the model…",
+      "status_no_model" => "No model: ",
+      "status_offline" => "Cannot reach the server",
+      "uptime" => "up {s} s",
+      "error" => "Error: ",
+      "tokens" => "{n} tokens",
+      "tokens_per_s" => "{n} tokens/s",
+      "prompt" => "prompt {n} tokens (cache reused {r})",
+      "first_token" => "first token {ms} ms"
+    },
+    "ko" => %{
+      "subtitle" => "이 머신에는 셸이 없습니다. 말을 거는 방법은 이것뿐입니다.",
+      "new_chat" => "새 대화",
+      "new_chat_started" => "👋 새 대화를 시작합니다.",
+      "send" => "보내기",
+      "stop" => "중지",
+      "placeholder" => "메시지를 입력하세요 (Enter 전송, Shift+Enter 줄바꿈)",
+      "status_checking" => "상태 확인 중…",
+      "status_loading" => "모델을 불러오는 중…",
+      "status_no_model" => "모델 없음: ",
+      "status_offline" => "서버에 연결할 수 없습니다",
+      "uptime" => "가동 {s}초",
+      "error" => "오류: ",
+      "tokens" => "{n} 토큰",
+      "tokens_per_s" => "{n} 토큰/초",
+      "prompt" => "프롬프트 {n} 토큰 (캐시 재사용 {r})",
+      "first_token" => "첫 토큰 {ms} ms"
+    }
+  }
+
+  def strings, do: @strings
+
+  @doc "The UI strings for a language, English where it has none."
+  def strings(lang), do: Map.merge(@strings[@default], Map.get(@strings, lang, %{}))
+end

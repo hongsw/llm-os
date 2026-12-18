@@ -1,0 +1,104 @@
+defmodule LlmOs.LangTest do
+  use ExUnit.Case, async: true
+  import Plug.Test
+  alias LlmOs.{ChatTemplate, Lang}
+
+  doctest LlmOs.Lang
+
+  test "detects by script, and short or neutral text decides nothing" do
+    assert Lang.detect("안녕하세요") == "ko"
+    assert Lang.detect("Linux에서 GPU 쓰는 법") == "ko"
+    assert Lang.detect("Hello, how are you?") == "en"
+    assert Lang.detect("こんにちは、元気ですか") == "ja"
+    assert Lang.detect("東京に行きます") == "ja"
+    assert Lang.detect("你好，今天天气怎么样") == "zh"
+    assert Lang.detect("Привет, как дела?") == "ru"
+    assert Lang.detect("👋") == nil
+    assert Lang.detect("ok") == nil
+    assert Lang.detect("42") == nil
+    assert Lang.detect("") == nil
+  end
+
+  defp user(t), do: %{"role" => "user", "content" => t}
+  defp bot(t), do: %{"role" => "assistant", "content" => t}
+
+  test "the conversation's language is the latest message that decides one" do
+    assert Lang.of_messages([]) == "en"
+    assert Lang.of_messages([user("👋")]) == "en"
+    assert Lang.of_messages([user("안녕하세요")]) == "ko"
+    assert Lang.of_messages([user("안녕하세요"), bot("네"), user("ok")]) == "ko"
+    assert Lang.of_messages([user("안녕하세요"), bot("네"), user("Now in English please")]) == "en"
+  end
+
+  test "the hint goes on the turn where the language appears or changes, only there" do
+    {msgs, "en"} = Lang.apply_hints([user("Hello there"), bot("Hi"), user("What time is it?")])
+    assert msgs == [user("Hello there"), bot("Hi"), user("What time is it?")]
+
+    {msgs, "ko"} =
+      Lang.apply_hints([user("Hello there"), bot("Hi"), user("안녕하세요"), bot("네"), user("ok")])
+
+    assert Enum.at(msgs, 0) == user("Hello there")
+    assert Enum.at(msgs, 2)["content"] == "안녕하세요" <> Lang.hint_text("ko")
+    assert Enum.at(msgs, 4) == user("ok")
+
+    {[m], "ko"} = Lang.apply_hints([user([%{"type" => "text", "text" => "안녕"}])])
+    assert List.last(m["content"])["text"] == Lang.hint_text("ko")
+  end
+
+  test "a client's own system message is left alone" do
+    sys = [%{"role" => "system", "content" => "Be terse."}, user("안녕하세요")]
+    assert Lang.apply_hints(sys) == {sys, "ko"}
+    assert Lang.apply_hints(nil) == {nil, "en"}
+  end
+
+  # The KV-cache property of docs/gates/o1-prefix.md: each turn's prompt starts
+  # with the previous turn's prompt plus its answer, and the system prompt is
+  # the same fixed default whatever the language. A hint that moved with the
+  # latest turn would break this at the previous user turn.
+  test "prompts stay prefix extensions across language switches" do
+    convo = [
+      user("👋"),
+      bot("Hi! How can I help?"),
+      user("안녕하세요, 오늘 날씨 어때요?"),
+      bot("저는 날씨를 볼 수 없어요."),
+      user("ok"),
+      bot("네."),
+      user("Let's switch to English now."),
+      bot("Sure."),
+      user("Thanks a lot")
+    ]
+
+    prompts =
+      for n <- [1, 3, 5, 7, 9] do
+        {msgs, _} = Lang.apply_hints(Enum.take(convo, n))
+        {:ok, p} = ChatTemplate.render(msgs)
+        p
+      end
+
+    {:ok, empty} = ChatTemplate.render([user("x")])
+    [sys | _] = String.split(empty, "<|im_start|>user")
+
+    for p <- prompts, do: assert(String.starts_with?(p, sys))
+
+    # Turn k's prompt + its answer is where turn k+1's prompt starts.
+    for k <- 0..3 do
+      answer = Enum.at(convo, 2 * k + 1)["content"]
+      assert String.starts_with?(Enum.at(prompts, k + 1), Enum.at(prompts, k) <> answer)
+    end
+
+    assert Enum.at(prompts, 1) =~ "(Reply in Korean.)"
+    assert Enum.at(prompts, 3) =~ "(Reply in English.)"
+  end
+
+  test "UI tables have the same keys, and the page gets them" do
+    keys = Map.keys(Lang.strings("en"))
+    for {_l, t} <- Lang.strings(), do: assert(Enum.sort(Map.keys(t)) == Enum.sort(keys))
+    assert Lang.strings("ja")["send"] == "Send"
+    assert Lang.strings("ko")["send"] == "보내기"
+
+    res = LlmOs.Router.call(conn(:get, "/"), LlmOs.Router.init([]))
+    refute res.resp_body =~ "__LLMOS_STRINGS__"
+    assert res.resp_body =~ "새 대화"
+    assert res.resp_body =~ "👋 Hi"
+  end
+end

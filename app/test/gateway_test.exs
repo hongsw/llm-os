@@ -295,6 +295,21 @@ defmodule LlmOs.GatewayTest do
       assert JSON.decode!(body)["model"] == "m"
     end
 
+    test "the reply-language hint goes upstream, a system message turns it off", %{port: port} do
+      gateway(json_reply(200, %{}))
+      ko = %{"model" => "m", "messages" => [%{"role" => "user", "content" => "안녕하세요"}]}
+      res = post(port, ko)
+      assert res.headers["x-llmos-lang"] == "ko"
+      assert_received {:upstream, _, _, _, body, _}
+      assert [%{"content" => "안녕하세요" <> hint}] = JSON.decode!(body)["messages"]
+      assert hint == LlmOs.Lang.hint_text("ko")
+
+      own = Map.update!(ko, "messages", &[%{"role" => "system", "content" => "x"} | &1])
+      post(port, own)
+      assert_received {:upstream, _, _, _, body, _}
+      assert JSON.decode!(body) == own
+    end
+
     test "no model anywhere is a 400", %{port: port} do
       gateway(json_reply(200, %{}))
       assert %{status: 400} = post(port, Map.delete(@chat, "model"))
