@@ -37,7 +37,16 @@ defmodule LlmOs.Gateway do
     with_config(conn, fn cfg ->
       case put_model(req, cfg.model) do
         {:ok, req} ->
-          proxy(conn, cfg, "POST", "/chat/completions", JSON.encode!(req))
+          case {LlmOs.Tools.split(req["tools"]), is_list(req["messages"])} do
+            {{:ok, [_ | _] = builtin, client}, true} ->
+              tool_chat(conn, cfg, req, builtin, client)
+
+            {{:ok, [_ | _], _}, false} ->
+              Router.error(conn, 400, "messages must be an array", "invalid_request_error")
+
+            _ ->
+              proxy(conn, cfg, "POST", "/chat/completions", JSON.encode!(req))
+          end
 
         :error ->
           Router.error(
@@ -48,6 +57,107 @@ defmodule LlmOs.Gateway do
           )
       end
     end)
+  end
+
+  # ------------------------------------------------------ built-in tools
+
+  # The request names a built-in tool: the BEAM runs the tool loop and asks
+  # the upstream one round at a time, without streaming. A streaming client
+  # gets the final answer as SSE once the loop is over.
+  defp tool_chat(conn, cfg, req, builtin, client) do
+    backend = fn messages, tools ->
+      body =
+        req
+        |> Map.drop(["stream", "stream_options"])
+        |> Map.merge(%{"messages" => messages, "tools" => tools})
+
+      upstream_round(cfg, body)
+    end
+
+    case LlmOs.ToolLoop.run(req["messages"], builtin, client, backend, %{model: req["model"]}) do
+      {:ok, result} ->
+        Router.tool_reply(conn, req, result, result.extra["model"] || req["model"], %{})
+
+      {:error, status, msg, type} ->
+        Router.error(conn, status, msg, type)
+    end
+  end
+
+  defp upstream_round(cfg, body) do
+    acc = %{status: nil, buffer: [], size: 0}
+
+    fun = fn
+      {:status, s}, a ->
+        {:cont, %{a | status: s}}
+
+      {:data, d}, a ->
+        size = a.size + byte_size(d)
+
+        if size > @max_response,
+          do: {:halt, %{a | size: size}},
+          else: {:cont, %{a | buffer: [a.buffer, d], size: size}}
+
+      _, a ->
+        {:cont, a}
+    end
+
+    case Upstream.request(cfg, "POST", "/chat/completions", JSON.encode!(body), acc, fun) do
+      {:ok, %{size: size}} when size > @max_response ->
+        {:error, 502, "upstream response is too large", "upstream_error"}
+
+      {:ok, %{status: s} = a} when s in 200..299 ->
+        decode_round(IO.iodata_to_binary(a.buffer))
+
+      {:ok, %{status: s}} when s in [401, 403] ->
+        {:error, 502, "upstream rejected this gateway's credentials (HTTP #{s})",
+         "upstream_error"}
+
+      {:ok, %{status: s} = a} ->
+        {:error, 502, "upstream HTTP #{s}: #{upstream_message(a.buffer)}", "upstream_error"}
+
+      {:error, :timeout, _} ->
+        {:error, 504, "upstream timed out", "upstream_timeout"}
+
+      {:error, reason, _} ->
+        {:error, 502, "upstream: #{reason}", "upstream_error"}
+    end
+  end
+
+  defp decode_round(body) do
+    with {:ok, %{"choices" => [%{"message" => %{} = m} = choice | _]} = resp} <- JSON.decode(body) do
+      calls =
+        for c <- m["tool_calls"] || [] do
+          f = c["function"] || %{}
+
+          args =
+            if is_binary(f["arguments"]),
+              do: f["arguments"],
+              else: JSON.encode!(f["arguments"] || %{})
+
+          {c["id"] || LlmOs.ToolLoop.call_id(), f["name"], args}
+        end
+
+      {:ok,
+       %{
+         content: if(is_binary(m["content"]), do: m["content"], else: ""),
+         calls: calls,
+         finish: if(choice["finish_reason"] == "length", do: "length", else: nil),
+         usage: resp["usage"],
+         extra: %{"model" => resp["model"]}
+       }}
+    else
+      _ -> {:error, 502, "upstream returned an unexpected chat completion", "upstream_error"}
+    end
+  end
+
+  defp upstream_message(buffer) do
+    body = IO.iodata_to_binary(buffer)
+
+    case JSON.decode(body) do
+      {:ok, %{"error" => %{"message" => m}}} when is_binary(m) -> m
+      {:ok, %{"error" => m}} when is_binary(m) -> m
+      _ -> String.slice(body, 0, 200)
+    end
   end
 
   defp with_config(conn, fun) do
