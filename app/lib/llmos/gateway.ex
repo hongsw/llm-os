@@ -4,8 +4,9 @@ defmodule LlmOs.Gateway do
   (`LlmOs.Upstream`) instead of the built-in engine.
 
   Bodies pass through untouched, so whatever the upstream supports (tools,
-  images, `usage`) works; the only edit is filling in a missing `model`. SSE is
-  forwarded as it arrives. Requests run concurrently: queueing is the
+  images, `usage`) works; the only edits are filling in a missing `model` and,
+  for requests without a system message, the reply-language hint of
+  `LlmOs.Lang` (added by the router). SSE is forwarded as it arrives. Requests run concurrently: queueing is the
   upstream's business.
   """
   import Plug.Conn

@@ -22,6 +22,9 @@ defmodule LlmOs.BuiltinTest do
     res = chat.(%{messages: [%{role: "user", content: "hi"}]})
     assert res.status == 503
     assert JSON.decode!(res.resp_body)["error"]["message"] =~ "static NIF not linked"
+    assert Plug.Conn.get_resp_header(res, "x-llmos-lang") == ["en"]
+    ko = chat.(%{messages: [%{role: "user", content: "안녕하세요"}]})
+    assert Plug.Conn.get_resp_header(ko, "x-llmos-lang") == ["ko"]
     assert chat.(%{messages: []}).status == 400
     assert chat.(%{messages: [%{role: "user", content: "hi"}], temperature: -1}).status == 400
     assert JSON.decode!(call.(conn(:get, "/v1/models")).resp_body)["data"] == []
