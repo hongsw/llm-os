@@ -15,3 +15,18 @@ Applied to Asterinas after upstream's `upstream/elixir_unikernel/builder/asterin
 | `9008-apic-periodic-timer-order.patch` | Program the APIC timer's divider and mode before the initial count. In the old order the AP's first countdown ran as a 30 µs one-shot and, under VirtualBox on Hyper-V, expired before periodic mode was set: the second CPU never got a timer interrupt and never preempted. |
 | `9009-sched-spare-last-cpu.patch` | `spare_cpu=last` keeps threads off the CPU with the highest APIC ID. VirtualBox serves guest timers from that vCPU's host thread; while it spins without VM exits (ggml's barrier) every guest timer stops. |
 | `9010-page-cache-readahead.patch` | A page-cache miss reads the following absent pages too, in one request (`read_pages_async`, which upstream has but does not use for reads). Without it every miss was a separate 4 KiB NVMe request. |
+
+## riscv64 (`scripts/build-riscv64.sh`)
+
+The riscv64 kernel uses the same Asterinas commit and the same list above, except
+`9004` (it calls the x86 IOAPIC GSI mapping and does not compile for riscv64; the
+`virt` machine's devices are virtio-mmio anyway) and `9007` (QEMU's virtio-mmio ignores
+register writes that are not 32 bits wide, so with the 16-bit notify virtio-net never
+transmits). The other x86-specific patches only touch `arch/x86` files or devices that
+`virt` does not have and are applied unchanged. See [docs/riscv.md](../../docs/riscv.md).
+Patches in `riscv64/` are applied to the riscv64 kernel only:
+
+| Patch | Why |
+|---|---|
+| `riscv64/9101-riscv-qemu-ramfb.patch` | Asterinas does not read a framebuffer from the device tree on RISC-V (a `TODO` up to `main` of 2026-12). With `-device ramfb` and a `-kernel` boot nothing sets one up, so the kernel does it: it finds fw_cfg's `etc/ramfb`, picks a 2 MiB block at the top of RAM, configures an 800x600 XRGB8888 scan-out by fw_cfg DMA and reports it as the boot framebuffer. Also maps `CachePolicy::WriteCombining` to Svpbmt `NC` (the framebuffer component asks for it; RISC-V panicked with "unsupported cache policy"). |
+| `riscv64/9102-clone-tls-order-riscv.patch` | `clone` read its 4th and 5th arguments in x86 order (`ctid`, `tls`); RISC-V passes `tls` first, so every musl thread got a wrong thread pointer and `beam.smp` died with SIGSEGV. Same change as upstream `7cdfd3df` (2026-12-05, after v0.19.0). |
