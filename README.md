@@ -41,6 +41,7 @@ A machine that only serves a model carries a lot it never uses: a shell, a packa
 
 - **Less to run.** No shell to log in to and no packages to update. To change the machine, you boot a new image.
 - **Control over the expensive parts.** In a CPU-only agent, the time goes into re-reading prompts and generating tokens, not into network hops. With the 7B model, re-reading 1,000 tokens takes about 28 seconds (calculated from measured speed). Owning the KV cache, the request queue and cancellation is what lets us work on that. [LAYERS.md](docs/LAYERS.md) has the reasoning, in Korean.
+- **The conversation speaks your language.** The chat is part of the OS, not of one web page, so its language follows what you say: write "안녕하세요" and the replies and the page's labels switch to Korean. No browser locale, no language menu. See [UX.md](docs/UX.md).
 - **The LLM as a resource, not as the kernel.** A model can be talked into things, so it must not enforce rules. In this design the model is like a CPU running untrusted code, and ordinary deterministic code decides what it may do.
 
 This is a research project. If you want the fastest local inference on a computer that already has an operating system, use llama.cpp or Ollama directly. [Our own measurements](#against-native-tools-on-the-same-computer) say so too.
