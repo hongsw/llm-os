@@ -36,19 +36,8 @@ defmodule LlmOs.Native do
   `{:llmos_done, job, :stop | :length | :cancelled, stats}` or
   `{:llmos_error, job, message}`.
   """
-  def generate(
-        _model,
-        _pid,
-        _job,
-        _prompt,
-        _max_tokens,
-        _temperature,
-        _top_p,
-        _top_k,
-        _seed,
-        _repeat_penalty
-      ),
-      do: :erlang.nif_error(:nif_not_loaded)
+  def generate(_model, _pid, _job, _prompt, _max_tokens, _temperature, _top_p, _top_k, _seed, _repeat_penalty),
+    do: :erlang.nif_error(:nif_not_loaded)
 
   def cancel(_model), do: :erlang.nif_error(:nif_not_loaded)
   def count_tokens(_model, _text), do: :erlang.nif_error(:nif_not_loaded)
@@ -58,23 +47,11 @@ defmodule LlmOs.Native do
   `load_mode`: 0 read into memory, 1 mmap, 4 direct I/O; `n_threads` 0 = one
   per CPU. Dirty I/O scheduler. `{:ok, {model, meta}} | {:error, msg}`.
   """
-  def llama_load(_gguf_path, _n_ctx, _n_threads, _load_mode),
-    do: :erlang.nif_error(:nif_not_loaded)
+  def llama_load(_gguf_path, _n_ctx, _n_threads, _load_mode), do: :erlang.nif_error(:nif_not_loaded)
 
   @doc "Same contract and messages as `generate/10`, for a `llama_load/4` model."
-  def llama_generate(
-        _model,
-        _pid,
-        _job,
-        _prompt,
-        _max_tokens,
-        _temperature,
-        _top_p,
-        _top_k,
-        _seed,
-        _repeat_penalty
-      ),
-      do: :erlang.nif_error(:nif_not_loaded)
+  def llama_generate(_model, _pid, _job, _prompt, _max_tokens, _temperature, _top_p, _top_k, _seed, _repeat_penalty),
+    do: :erlang.nif_error(:nif_not_loaded)
 
   def llama_cancel(_model), do: :erlang.nif_error(:nif_not_loaded)
   def llama_count_tokens(_model, _text), do: :erlang.nif_error(:nif_not_loaded)

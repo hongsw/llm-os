@@ -4,10 +4,7 @@ defmodule LlmOs.Application do
 
   @impl true
   def start(_type, _args) do
-    IO.puts(
-      "LLMOS starting uptime=#{LlmOs.System.uptime()} otp=#{System.otp_release()} elixir=#{System.version()}"
-    )
-
+    IO.puts("LLMOS starting uptime=#{LlmOs.System.uptime()} otp=#{System.otp_release()} elixir=#{System.version()}")
     LlmOs.SelfTest.nif()
 
     port = LlmOs.Cmdline.int("llmos.port", 8080)
@@ -16,24 +13,14 @@ defmodule LlmOs.Application do
     engine = if LlmOs.Upstream.backend() == :builtin, do: [LlmOs.Engine], else: []
     announce_backend()
 
-    children =
-      engine ++
-        [
-          {Bandit,
-           plug: LlmOs.Router, scheme: :http, ip: {0, 0, 0, 0}, port: port, startup_log: false},
-          {Task, &LlmOs.SelfTest.generation/0}
-        ]
+    children = engine ++ [
+      {Bandit, plug: LlmOs.Router, scheme: :http, ip: {0, 0, 0, 0}, port: port, startup_log: false},
+      {Task, &LlmOs.SelfTest.generation/0}
+    ]
 
     # A child that cannot start must not take the VM down with it: there is
     # nothing above beam.smp but /init, which would reboot the machine.
-    result =
-      Supervisor.start_link(children,
-        strategy: :one_for_one,
-        max_restarts: 1000,
-        max_seconds: 60,
-        name: LlmOs.Supervisor
-      )
-
+    result = Supervisor.start_link(children, strategy: :one_for_one, max_restarts: 1000, max_seconds: 60, name: LlmOs.Supervisor)
     IO.puts("LLMOS listening port=#{port} uptime=#{LlmOs.System.uptime()}")
     result
   end
@@ -44,9 +31,7 @@ defmodule LlmOs.Application do
         IO.puts("LLMOS backend=builtin")
 
       {_, {:ok, cfg}} ->
-        IO.puts(
-          "LLMOS backend=gateway upstream=#{cfg.url} model=#{cfg.model || "-"} upstream_key=#{if LlmOs.Upstream.api_key?(), do: "set", else: "none"}"
-        )
+        IO.puts("LLMOS backend=gateway upstream=#{cfg.url} model=#{cfg.model || "-"} upstream_key=#{if LlmOs.Upstream.api_key?(), do: "set", else: "none"}")
 
       {_, {:error, reason}} ->
         IO.puts("LLMOS backend_error #{reason}")
