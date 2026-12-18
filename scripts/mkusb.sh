@@ -25,6 +25,9 @@
 #   API_KEY=                                      llmos.api_key (empty: none)
 #   EXTRA=                                        more kernel command-line words
 #   TIMEOUT=5                                     GRUB menu timeout, seconds
+#   DEFAULT=0                                     entry booted on timeout (0 built-in,
+#                                                 1 built-in selftest, 2 gateway, 3 gateway
+#                                                 selftest; without MODEL: 0 gateway, 1 selftest)
 set -euo pipefail
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
 BUILD=${BUILD:-$ROOT/build}
@@ -37,6 +40,7 @@ UPSTREAM_MODEL=${UPSTREAM_MODEL:-decision}
 API_KEY=${API_KEY:-}
 EXTRA=${EXTRA:-}
 TIMEOUT=${TIMEOUT:-5}
+DEFAULT=${DEFAULT:-0}
 OUT=${1:-$BUILD/usb/llmos-usb.iso}
 
 for f in "$KERNEL" "$INITRAMFS"; do [ -s "$f" ] || { echo "missing $f: run scripts/build.sh" >&2; exit 1; }; done
@@ -64,35 +68,39 @@ serial --unit=0 --speed=115200
 terminal_input serial console
 terminal_output serial console
 set timeout=$TIMEOUT
-set default=0
+set default=$DEFAULT
 insmod all_video
 EOF
-  if [ -n "$MODEL" ]; then cat <<EOF
-menuentry 'llm-os built-in $(basename "$MODEL")' {
-    set gfxpayload=800x600x32,auto
-    echo 'Loading kernel and initramfs (model included)...'
-    multiboot2 /kernel $BASE uniapp.data=off llmos.models_dir=/models llmos.threads=$THREADS
-    module2 --nounzip /initramfs.cpio.gz
-    boot
-}
-EOF
-  fi
-  cat <<EOF
-menuentry 'llm-os gateway -> $UPSTREAM' {
+  # entry <title> <kernel arguments>
+  entry() { cat <<EOF
+menuentry '$1' {
     set gfxpayload=800x600x32,auto
     echo 'Loading kernel and initramfs...'
-    multiboot2 /kernel $BASE uniapp.data=off llmos.upstream=$UPSTREAM llmos.upstream_model=$UPSTREAM_MODEL
+    multiboot2 /kernel $BASE uniapp.data=off $2
     module2 --nounzip /initramfs.cpio.gz
     boot
 }
-menuentry 'Firmware setup (UEFI only)' { fwsetup }
 EOF
+  }
+  # The selftest entries run one generation right after start-up and print
+  # its timings with the guest uptime; patch 9006 mirrors that to the screen,
+  # which is how a machine with no serial port and no working NIC is timed.
+  B="llmos.models_dir=/models llmos.threads=$THREADS"
+  G="llmos.upstream=$UPSTREAM llmos.upstream_model=$UPSTREAM_MODEL"
+  if [ -n "$MODEL" ]; then
+    entry "llm-os built-in $(basename "$MODEL")" "$B"
+    entry "llm-os built-in, selftest on screen" "$B llmos.selftest=1 llmos.selftest_tokens=32"
+  fi
+  entry "llm-os gateway -> $UPSTREAM" "$G"
+  entry "llm-os gateway, selftest on screen" "$G llmos.selftest=1 llmos.selftest_tokens=32"
+  echo "menuentry 'Firmware setup (UEFI only)' { fwsetup }"
 } > "$STAGE/iso/boot/grub/grub.cfg"
 
 docker run --rm --platform linux/amd64 -v "$STAGE":/w alpine:3.22 sh -ec '
   apk add --no-cache grub grub-bios grub-efi xorriso mtools cpio gzip >/dev/null 2>&1
   if ls /w/models/*.gguf >/dev/null 2>&1; then
-    # Unpack, add /models, repack: the same newc + gzip -9n as upstream mkinitramfs.sh.
+    # Unpack, add /models, repack as newc like upstream mkinitramfs.sh, but with
+    # gzip -1: the GGUF barely compresses and -9 only costs time.
     mkdir /r && cd /r && gzip -dc /w/initramfs.in.cpio.gz | cpio -idm --quiet
     mkdir -p models && cp /w/models/*.gguf models/
     find . | sort | cpio --quiet -o -H newc -R 0:0 | gzip -1n > /w/iso/initramfs.cpio.gz
