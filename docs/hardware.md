@@ -23,6 +23,8 @@ GPU 티어(2, 4)에서 GPU를 쓰려면 넘어야 할 것:
 
 ARM 티어(1, 3)는 게스트를 AArch64로 포팅해야 한다. 필요한 것: Asterinas의 AArch64 지원(공식 문서의 지원 표에는 x86-64, RISC-V 64, LoongArch 64만 있고, 0.19에서 AArch64가 Tier 2로 추가됐다는 것은 블로그 글 하나뿐이라 미확인), 업스트림 Asterinas 패치 9개와 `/init`의 포팅, ERTS·OpenSSL의 aarch64-musl 크로스 빌드, llama.cpp의 NEON 빌드. x86-64 게스트를 ARM 호스트에서 에뮬레이션(QEMU TCG)으로 돌릴 수는 있지만 추론에는 쓸 수 없는 속도다(부팅만 해도 업스트림 문서의 TCG 수치가 우리가 잰 KVM 수치의 2~3배다).
 
+RISC-V 64는 QEMU `virt`(TCG)에서 게이트웨이 모드까지 동작을 확인했다(내장 추론 없음). 실물 보드에 필요한 드라이버와 RVV 보드 후보는 [riscv.md](riscv.md).
+
 ## 모델 후보와 크기
 
 조밀(dense) 모델은 Qwen2.5-Instruct의 GGUF Q4_K_M을 기준으로 삼았다. 파일 크기는 Hugging Face 저장소에서 읽은 값이다.

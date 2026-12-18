@@ -15,12 +15,18 @@ what the guest dials; with QEMU user networking the host is 10.0.2.2. The same
 environment variables as run.sh apply (MEM, SMP, HTTP_PORT, KERNEL, ...).
 Standard library only; needs to run on the KVM host. Exit status 0 only if every
 boot answered with a complete stream.
+
+LLMOS_RUN picks the boot script (default scripts/run.sh; scripts/run-riscv64.sh
+for the riscv64 image) and BOOT_TIMEOUT the seconds to wait for "listening"
+(default 90; TCG boots are slower).
 """
 import json, os, re, statistics, subprocess, sys, threading, time, urllib.request
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 PORT = os.environ.get("HTTP_PORT", "18080")
 NAME = "llmos-qemu-gateway-test"
+RUN = os.environ.get("LLMOS_RUN", ROOT + "/scripts/run.sh")
+BOOT_TIMEOUT = float(os.environ.get("BOOT_TIMEOUT", "90"))
 PROMPT = "What is a unikernel? Answer in one sentence."
 
 
@@ -53,7 +59,7 @@ def stream(base, model, t0):
 def boot(upstream, model, extra):
     env = dict(os.environ, MODEL_IMG="", LLMOS_QEMU_NAME=NAME)
     t0 = time.time()
-    vm = subprocess.Popen([ROOT + "/scripts/run.sh", "llmos.upstream=" + upstream, "llmos.upstream_model=" + model, *extra],
+    vm = subprocess.Popen([RUN, "llmos.upstream=" + upstream, "llmos.upstream_model=" + model, *extra],
                           env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
     log = []; up = threading.Event(); seen = {}
 
@@ -69,7 +75,7 @@ def boot(upstream, model, extra):
 
     threading.Thread(target=console, daemon=True).start()
     try:
-        up.wait(90)
+        up.wait(BOOT_TIMEOUT)
         if not seen:
             print("\n".join(log[-40:]))
             raise SystemExit("the guest never started listening")

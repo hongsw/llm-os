@@ -1,0 +1,201 @@
+diff --git a/ostd/src/arch/riscv/boot/mod.rs b/ostd/src/arch/riscv/boot/mod.rs
+index 68d26824..386990e3 100644
+--- a/ostd/src/arch/riscv/boot/mod.rs
++++ b/ostd/src/arch/riscv/boot/mod.rs
+@@ -49,10 +49,142 @@ fn parse_acpi_arg() -> BootloaderAcpiArg {
+ }
+ 
+ fn parse_framebuffer_info() -> Option<BootloaderFramebufferArg> {
+-    // TODO: Parse framebuffer info from device tree.
++    let base = *RAMFB_BASE.get()?;
++    Some(BootloaderFramebufferArg {
++        address: base,
++        width: RAMFB_WIDTH,
++        height: RAMFB_HEIGHT,
++        bpp: 32,
++    })
++}
++
++// QEMU `ramfb` (`-device ramfb`): a linear framebuffer in guest RAM that the
++// guest announces by writing a `RAMFBCfg` to the fw_cfg file "etc/ramfb".
++// No firmware does this for a `-kernel` boot on the `virt` machine, so do it
++// here, before the frame allocator exists: pick a 2 MiB-aligned block near the
++// top of RAM that does not overlap the kernel, the initramfs or the device
++// tree, configure ramfb to scan out from it, and report it as a 32 bpp
++// framebuffer (XRGB8888, i.e. `BgrReserved`). Without `-device ramfb` there is
++// no "etc/ramfb" file and nothing changes.
++const RAMFB_WIDTH: usize = 800;
++const RAMFB_HEIGHT: usize = 600;
++const RAMFB_BLOCK: usize = 2 * 1024 * 1024;
++static RAMFB_BASE: Once<usize> = Once::new();
++
++fn fw_cfg_find(regs: usize, name: &[u8]) -> Option<u16> {
++    use core::ptr::{read_volatile, write_volatile};
++    let data = regs as *const u8;
++    let select = (regs + 8) as *mut u16;
++    // SAFETY: `regs` is the fw_cfg MMIO block from the device tree, reached
++    // through the boot page table's identity/linear mapping of the low 128 GiB.
++    let read = |n: usize, buf: &mut [u8]| {
++        for b in buf.iter_mut().take(n) {
++            *b = unsafe { read_volatile(data) };
++        }
++    };
++    unsafe { write_volatile(select, 0x0019u16.to_be()) }; // FW_CFG_FILE_DIR
++    let mut w = [0u8; 4];
++    read(4, &mut w);
++    let count = u32::from_be_bytes(w);
++    for _ in 0..count.min(256) {
++        let mut ent = [0u8; 64];
++        read(64, &mut ent);
++        let sel = u16::from_be_bytes([ent[4], ent[5]]);
++        let fname = &ent[8..];
++        let len = fname.iter().position(|&c| c == 0).unwrap_or(fname.len());
++        if &fname[..len] == name {
++            return Some(sel);
++        }
++    }
+     None
+ }
+ 
++fn setup_ramfb(device_tree_paddr: usize) {
++    use core::{
++        ptr::{read_volatile, write_bytes, write_volatile},
++        sync::atomic::{Ordering, fence},
++    };
++    let fdt = DEVICE_TREE.get().unwrap();
++    let Some(node) = fdt.find_compatible(&["qemu,fw-cfg-mmio"]) else {
++        return;
++    };
++    let Some(regs) = node.reg().and_then(|mut r| r.next()) else {
++        return;
++    };
++    let regs = paddr_to_vaddr(regs.starting_address as usize);
++    let Some(select) = fw_cfg_find(regs, b"etc/ramfb") else {
++        return;
++    };
++
++    let size = RAMFB_WIDTH * RAMFB_HEIGHT * 4;
++    let blocks = size.div_ceil(RAMFB_BLOCK) * RAMFB_BLOCK;
++    let mut busy: [(usize, usize); 3] = [(0, 0); 3];
++    let kernel = MemoryRegion::kernel();
++    busy[0] = (kernel.base(), kernel.end());
++    busy[1] = (device_tree_paddr, device_tree_paddr + fdt.total_size());
++    busy[2] = parse_initramfs_range().unwrap_or((0, 0));
++    let overlaps = |a: usize, b: usize| {
++        busy.iter().any(|&(s, e)| a < e && s < b)
++            || fdt.memory_reservations().any(|r| {
++                let s = r.address() as usize;
++                a < s + r.size() && s < b
++            })
++    };
++    let Some((start, end)) = fdt
++        .memory()
++        .regions()
++        .filter_map(|r| Some((r.starting_address as usize, r.starting_address as usize + r.size?)))
++        .max_by_key(|&(_, e)| e)
++    else {
++        return;
++    };
++    let mut base = (end & !(RAMFB_BLOCK - 1)).saturating_sub(blocks);
++    while base >= start && overlaps(base, base + blocks) {
++        base -= RAMFB_BLOCK;
++    }
++    if base < start {
++        return;
++    }
++
++    // RAMFBCfg (big-endian) at the start of the block, the DMA descriptor
++    // after it; both are cleared once QEMU has read them.
++    let va = paddr_to_vaddr(base) as *mut u8;
++    let mut cfg = [0u8; 28];
++    cfg[0..8].copy_from_slice(&(base as u64).to_be_bytes());
++    cfg[8..12].copy_from_slice(&0x3432_5258u32.to_be_bytes()); // DRM_FORMAT_XRGB8888
++    cfg[16..20].copy_from_slice(&(RAMFB_WIDTH as u32).to_be_bytes());
++    cfg[20..24].copy_from_slice(&(RAMFB_HEIGHT as u32).to_be_bytes());
++    cfg[24..28].copy_from_slice(&((RAMFB_WIDTH * 4) as u32).to_be_bytes());
++    let mut dma = [0u8; 16];
++    // FW_CFG_DMA_CTL_SELECT | FW_CFG_DMA_CTL_WRITE
++    dma[0..4].copy_from_slice(&(((select as u32) << 16) | 0x08 | 0x10).to_be_bytes());
++    dma[4..8].copy_from_slice(&28u32.to_be_bytes());
++    dma[8..16].copy_from_slice(&(base as u64).to_be_bytes());
++    // SAFETY: the block is RAM that no one uses yet (the frame allocator does
++    // not exist yet and the block avoids the kernel, initramfs and device
++    // tree); it is reported as a framebuffer region so it stays reserved.
++    unsafe {
++        core::ptr::copy_nonoverlapping(cfg.as_ptr(), va, cfg.len());
++        core::ptr::copy_nonoverlapping(dma.as_ptr(), va.add(64), dma.len());
++        fence(Ordering::SeqCst);
++        write_volatile((regs + 16) as *mut u64, ((base + 64) as u64).to_be());
++        fence(Ordering::SeqCst);
++        let ctl = va.add(64) as *const u32;
++        let mut spins = 0u32;
++        while u32::from_be(read_volatile(ctl)) & !0x01 != 0 && spins < 1_000_000 {
++            spins += 1;
++            core::hint::spin_loop();
++        }
++        let ok = u32::from_be(read_volatile(ctl)) == 0;
++        write_bytes(va, 0, 128);
++        if !ok {
++            early_println!("ramfb: fw_cfg DMA failed");
++            return;
++        }
++    }
++    RAMFB_BASE.call_once(|| base);
++}
++
+ fn parse_memory_regions(device_tree_paddr: usize) -> MemoryRegionArray {
+     let mut regions = MemoryRegionArray::new();
+ 
+@@ -102,6 +234,16 @@ fn parse_memory_regions(device_tree_paddr: usize) -> MemoryRegionArray {
+     // Add the kernel region.
+     regions.push(MemoryRegion::kernel()).unwrap();
+ 
++    // Add the ramfb framebuffer, if `setup_ramfb` configured one.
++    // The whole 2 MiB-aligned block, so the page-rounded framebuffer stays
++    // inside the region that the I/O memory allocator hands out.
++    if let Some(&base) = RAMFB_BASE.get() {
++        let len = (RAMFB_WIDTH * RAMFB_HEIGHT * 4).div_ceil(RAMFB_BLOCK) * RAMFB_BLOCK;
++        regions
++            .push(MemoryRegion::new(base, len, MemoryRegionType::Framebuffer))
++            .unwrap();
++    }
++
+     // Add the initramfs region.
+     if let Some((start, end)) = parse_initramfs_range() {
+         regions
+@@ -157,6 +299,8 @@ unsafe extern "C" fn riscv_boot(hart_id: usize, device_tree_paddr: usize) -> ! {
+     let fdt = unsafe { Fdt::from_ptr(device_tree_ptr).unwrap() };
+     DEVICE_TREE.call_once(|| fdt);
+ 
++    setup_ramfb(device_tree_paddr);
++
+     use crate::boot::{EARLY_INFO, EarlyBootInfo, start_kernel};
+ 
+     EARLY_INFO.call_once(|| EarlyBootInfo {
+diff --git a/ostd/src/arch/riscv/mm/mod.rs b/ostd/src/arch/riscv/mm/mod.rs
+index 1e7d9a94..00d0365a 100644
+--- a/ostd/src/arch/riscv/mm/mod.rs
++++ b/ostd/src/arch/riscv/mm/mod.rs
+@@ -231,6 +231,8 @@ impl PageTableEntry {
+ 
+         let cache = if self.0 & PteFlags::PBMT_IO.bits() != 0 {
+             CachePolicy::Uncacheable
++        } else if self.0 & PteFlags::PBMT_NC.bits() != 0 {
++            CachePolicy::WriteCombining
+         } else {
+             CachePolicy::Writeback
+         };
+@@ -278,6 +280,13 @@ impl PageTableEntry {
+                     flags |= PteFlags::PBMT_IO.bits()
+                 }
+             }
++            // Framebuffers (e.g. QEMU ramfb in RAM): non-cacheable, weakly
++            // ordered main memory is the closest PBMT type.
++            CachePolicy::WriteCombining => {
++                if has_extensions(IsaExtensions::SVPBMT) {
++                    flags |= PteFlags::PBMT_NC.bits()
++                }
++            }
+             _ => panic!("unsupported cache policy"),
+         }
+ 
