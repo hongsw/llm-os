@@ -272,7 +272,7 @@ Three experiments come first because their results decide the rest. [EVAL.md](do
 | Experiment | Result so far |
 |---|---|
 | [1. Voice round trip](docs/gates/exp1-voice-roundtrip.md) | End of speech to first sound: 1.13 s (0.5B) and 0.94 s (gateway), median. The slowest step is deciding that the user has stopped talking, not the model |
-| [2. Interruption and cancellation](docs/gates/exp2-barge-in.md) | Speech stops 0.50 s after an interruption, median. With the 0.5B model, interrupting a long prompt delays the next answer by up to 5.4 s, because the guest does not notice the dropped connection until the prompt is processed. A rule that listens only for voice also stops for "uh-huh" and background talk |
+| [2. Interruption and cancellation](docs/gates/exp2-barge-in.md) | Speech stops 0.50 s after an interruption, median. With the 0.5B model, interrupting while a 2,048-token prompt is processed delays the next answer by 5.4 s (median), because the guest does not notice the dropped connection until the prompt is processed. A rule that listens only for voice also stops for "uh-huh" and background talk |
 | 3. One screenshot, as text or as an image | Not started |
 
 A separate research track looks at running the control plane on [seL4 Microkit](docs/architecture-m2.md) for stronger isolation. So far, [AtomVM restarts a failed child process](microkit/atomvm/README.md) there under QEMU. It does not serve a model.
