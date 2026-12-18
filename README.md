@@ -19,6 +19,7 @@ x86-64 seL4/Microkit QEMU에서 하나의 AtomVM `GlobalContext`를 부팅해, �
 - 레이어 개념(MCP·도구 호출·KV 캐시가 OS의 어디인지, 최적화 후보): [docs/LAYERS.md](docs/LAYERS.md)
 - 하드웨어 티어: [docs/hardware.md](docs/hardware.md)
 - 평가 기준(음성·화면·OS 운영): [docs/EVAL.md](docs/EVAL.md) · 근거 조사: [docs/research](docs/research/conversational-os-evaluation.md)
+- 에이전트 수준 A0–A5(위임 범위, 일정·생활정보·예약 과제 평가): [docs/AGENT-LEVELS.md](docs/AGENT-LEVELS.md) · [English](docs/AGENT-LEVELS.en.md)
 
 ## 성능
 
