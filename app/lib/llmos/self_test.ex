@@ -77,7 +77,7 @@ defmodule LlmOs.SelfTest do
 
   defp run_generation(messages, max) do
     {:ok, prompt} = LlmOs.ChatTemplate.render(messages)
-    {:ok, ref} = LlmOs.Engine.generate(prompt, %{max_tokens: max, temperature: 0.0})
+    {:ok, ref, _queue} = LlmOs.Engine.generate(prompt, %{max_tokens: max, temperature: 0.0})
 
     # Prove the schedulers are free while the NIF thread works.
     ticker = spawn_link(fn -> tick(0) end)
