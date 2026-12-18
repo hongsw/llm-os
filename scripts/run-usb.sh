@@ -6,6 +6,7 @@
 # no -kernel/-initrd. Serial console on stdio (Ctrl-a x quits).
 #   FIRMWARE=uefi|bios   default uefi (OVMF from the host or the llmos-qemu image)
 #   MEM=3G SMP=3 HTTP_PORT=18080 BUILD=build
+#   QEMU_EXTRA="..."     more QEMU arguments (e.g. a -monitor socket for screendump)
 set -euo pipefail
 cd "$(dirname "$0")/.."
 BUILD=${BUILD:-build}; IMG=${1:-$BUILD/usb/llmos-usb.iso}
@@ -35,4 +36,5 @@ exec scripts/qemu.sh \
   -netdev "user,id=n0,hostfwd=tcp:${HTTP_BIND:-127.0.0.1}:$HTTP_PORT-:8080" \
   -device virtio-net-pci,netdev=n0,disable-legacy=on,disable-modern=off,romfile= \
   -device virtio-rng-pci,disable-legacy=on,disable-modern=off \
-  -device isa-debug-exit,iobase=0xf4,iosize=0x04
+  -device isa-debug-exit,iobase=0xf4,iosize=0x04 \
+  ${QEMU_EXTRA:-}
