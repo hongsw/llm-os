@@ -135,6 +135,7 @@ The same `curl` command and chat page work unchanged. Gateway mode is newer than
 | `POST /v1/chat/completions` | OpenAI-compatible. Streams over SSE with `"stream": true` |
 | `GET /v1/models` | The loaded model, or the upstream's list |
 | `GET /v1/llmos/status` | Model state, memory and uptime |
+| `GET /v1/llmos/tools` | The built-in tools a request can name in `tools` |
 | `GET /healthz` | Is the server up? |
 | `GET /` | Built-in chat page |
 
@@ -143,7 +144,7 @@ The same `curl` command and chat page work unchanged. Gateway mode is newer than
 
 ## Architecture
 
-There are two kernels, and it helps to keep them apart. The **machine kernel** (Asterinas) manages CPU time, memory pages, disk and network, and knows nothing about tokens. The **agent kernel** runs inside the Erlang VM and manages the model: who generates next, what stays in context, and, later, which tools the model may use.
+There are two kernels, and it helps to keep them apart. The **machine kernel** (Asterinas) manages CPU time, memory pages, disk and network, and knows nothing about tokens. The **agent kernel** runs inside the Erlang VM and manages the model: who generates next, what stays in context, and which tools the model may call. So far that means three read-only tools.
 
 ```mermaid
 flowchart TB
@@ -153,8 +154,10 @@ flowchart TB
         subgraph AK["Agent kernel"]
             Q["Request queue"]
             KV["Context · KV cache"]
-            SYS["Tool calls · permissions"]
-            DRV["Built-in tools · MCP client"]
+            SYS["Tool calls"]
+            PERM["Permission checks"]
+            DRV["Built-in tools: 3, read-only"]
+            MCP["MCP client"]
         end
         ENG["llama.cpp · Rust NIF"]
         GW["Gateway"]
@@ -166,11 +169,13 @@ flowchart TB
     UI --> VM
     API -->|built-in| Q --> KV --> ENG
     API -->|gateway| GW -->|HTTP| UP
-    API -.-> SYS -.-> DRV
+    API --> SYS --> DRV
+    SYS -.-> PERM
+    SYS -.-> MCP
     VM --> MK --> HW
 
     classDef planned stroke-dasharray: 5 5
-    class SYS,DRV planned
+    class PERM,MCP planned
 ```
 
 Boxes with a dashed outline do not exist yet.
@@ -185,8 +190,8 @@ Boxes with a dashed outline do not exist yet.
 | Memory | Context window and KV cache | Partly: one 4,096-token context, shared prefixes reused |
 | File system | Model volume (ext2) | Partly: reads models and key files |
 | Processes and init | BEAM processes under a supervisor | Partly: no session processes |
-| System calls | Tool calls, with permission checks | Planned |
-| Device drivers | Built-in tools and MCP servers | Planned |
+| System calls | Tool calls, with permission checks | Partly: [three read-only tools](docs/gates/m4-tool-state.md), no permission checks yet |
+| Device drivers | Built-in tools and MCP servers | Partly: memory, uptime and model tools; no MCP servers |
 | Shell | The agent loop | Planned |
 
 Why MCP is a driver and not a system call, and where each comparison breaks down, is in [LAYERS.md](docs/LAYERS.md) (Korean).
@@ -215,7 +220,7 @@ Most sandboxes let you run arbitrary code and then fence it in. llm-os mostly wo
 | Kernel | Asterinas is written in Rust and [confines `unsafe` code to its framework](docs/architecture-m2.md) | Works |
 | User space | No shell and no other programs to start. No `dlopen`, so [native code is fixed at build time](docs/gates/gate2-static-nif.md) | Works |
 | API | Optional bearer key. In gateway mode, [client credentials are not passed upstream](docs/gates/gate5-gateway.md) | Works |
-| Tool calls | [An allowlist and signed admin tokens](docs/PLAN.md), checked in [one place the model cannot skip](docs/LAYERS.md) | **Planned** |
+| Tool calls | [An allowlist and signed admin tokens](docs/PLAN.md), checked in [one place the model cannot skip](docs/LAYERS.md) | **Planned**. Today's [built-in tools](docs/gates/m4-tool-state.md) only read state |
 | Components | seL4 Microkit protection domains that hold only the capabilities they are given | **Research**, not in the image |
 
 The Microkit track has shown [two domains exchanging only the signal they were allowed to](docs/gates/m2-microkit-environment.md) under QEMU. The repository also has [a test for a serial driver](microkit/poc/README.md) that alone owns the COM2 port and its interrupt. The test removes that capability and expects access to be refused. Its output log is not in the repository yet.
@@ -251,17 +256,17 @@ What to know before you try it:
 - **Needs a lot of memory.** The 4.68 GB model needs a 9 GB guest and crashes at 8 GB. The Linux reference kernel runs it in 6 GB.
 - **One answer at a time.** Built-in inference queues up to 8 requests, then returns `429`. Two alternating conversations push each other out of the KV cache.
 - **Context is 4,096 tokens by default.** Longer input gets an error. The client has to trim old turns.
-- **Text only, no tools.** Built-in inference ignores `tools`, and drops images sent along with text without an error.
-- **The chat page is in Korean** and has no field for an API key.
+- **Text only, and only read-only tools.** The machine runs [three tools itself](docs/gates/m4-tool-state.md): memory, uptime and model. None of them changes anything. Other tools in a request go back to the client as `tool_calls`. Requests with tools are not streamed token by token: the final answer is sent at once. Built-in inference drops images sent along with text without an error.
+- **The chat page is in Korean**, has no field for an API key and does not use tools. Tools work through the API only.
 - **The first network use after boot takes about 0.7 s.** We do not know why yet.
 
 ## Roadmap
 
-None of this exists yet. Items have exit criteria rather than dates.
+Of these, only the first step of M4 exists in the image so far. Items have exit criteria rather than dates.
 
 | | What | Done when |
 |---|---|---|
-| **Operate by talking** (M4) | The model reads its own machine's state through tool calls, then changes settings behind an allowlist and signed admin tokens | "How much memory are you using?" is answered with the measured value |
+| **Operate by talking** (M4) | The model reads its own machine's state through tool calls, then changes settings behind an allowlist and signed admin tokens | "How much memory are you using?" is answered with the measured value. **Step 1, reading state, works:** [23 of 24 state questions](docs/gates/m4-tool-state.md) answered with the measured value, both by the 0.5B model and in gateway mode with a 3B model upstream, with no false "done" reports. 7B not measured. Changing settings, the allowlist and admin tokens are not started |
 | **Voice** | Speak and listen through the browser first, and stop when interrupted | Every stage from end of speech to first sound is timed |
 | **Screen** | Reject images honestly, then answer questions about a screen | It never claims to have seen an image it did not get |
 | **Faster agents** | Share KV prefixes, decide without long outputs, schedule by turn | Measured against today's engine |
@@ -301,7 +306,7 @@ Nearby, but different: [Unikraft](https://github.com/unikraft/unikraft) builds u
 | [Plan and phase 1 results](docs/PLAN.md) | Korean |
 | [Layers](docs/LAYERS.md): what is the kernel, the driver and the shell | Korean |
 | [Evaluation criteria](docs/EVAL.md) and [the research behind them](docs/research/conversational-os-evaluation.md) | Korean |
-| Experiments: [voice round trip](docs/gates/exp1-voice-roundtrip.md), [interruption and cancellation](docs/gates/exp2-barge-in.md) | Korean |
+| Experiments: [voice round trip](docs/gates/exp1-voice-roundtrip.md), [interruption and cancellation](docs/gates/exp2-barge-in.md), [reading machine state through tool calls](docs/gates/m4-tool-state.md) | Korean |
 | [Agent levels A0–A5](docs/AGENT-LEVELS.en.md): how much an agent may do on its own, and how to test it | English, [Korean](docs/AGENT-LEVELS.md) |
 | [Hardware tiers](docs/hardware.md) and [Raspberry Pi Zero results](docs/pi-zero-benchmark.md) | Korean |
 | [Previous README](README.ko.md) | Korean |
