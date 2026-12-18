@@ -80,7 +80,7 @@ def boot(image):
                 time.sleep(0.1)
         while time.time() < deadline and "ready" not in r:
             try:
-                if json.loads(get("/v1/llmos/status")[1]).get("status") == "ready":
+                if json.loads(get("/v1/llmos/status")[1]).get("engine", {}).get("status") == "ready":
                     r["ready"] = time.time() - t0
                     break
             except Exception:
