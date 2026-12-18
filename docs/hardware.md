@@ -44,7 +44,7 @@ MoE: Magnitude 그림은 티어 1·2에 Qwen 3.8 Flash Next, 티어 3·4에 Deep
 |---|---|---|
 | CPU | AMD Ryzen 5 7600, x86-64, 6코어 12스레드, AVX2·AVX-512 | `lscpu`, `/proc/cpuinfo` 직접 확인. 코어 수는 AMD 제품 페이지와 일치 [1] |
 | 메모리 | 30 GB (다른 사용자와 공유) | `free` |
-| 가속기 | 없음 | |
+| 가속기 | GeForce RTX 4090 24 GB. 게스트는 쓰지 못하고 호스트의 다른 서비스와 나눠 씀 | `nvidia-smi` |
 | 저장 | 모델 볼륨은 호스트 파일 시스템 위의 raw 이미지 | 디스크 종류 미확인 |
 | 경로 | CPU 전용, KVM 게스트 | |
 
