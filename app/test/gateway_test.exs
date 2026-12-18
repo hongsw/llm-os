@@ -551,6 +551,12 @@ defmodule LlmOs.GatewayTest do
       refute_received {:round, %{"stream" => true}}
     end
 
+    test "messages must be an array", %{port: port} do
+      tool_gateway()
+      assert %{status: 400} = post(port, Map.put(@tool_chat, "messages", "hi"))
+      refute_received {:round, _}
+    end
+
     test "without a built-in tool, tools pass through untouched", %{port: port} do
       gateway(json_reply(200, %{"ok" => true}))
       client = [%{"type" => "function", "function" => %{"name" => "weather"}}]

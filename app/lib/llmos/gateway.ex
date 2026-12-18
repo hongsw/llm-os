@@ -37,9 +37,15 @@ defmodule LlmOs.Gateway do
     with_config(conn, fn cfg ->
       case put_model(req, cfg.model) do
         {:ok, req} ->
-          case LlmOs.Tools.split(req["tools"]) do
-            {:ok, [_ | _] = builtin, client} -> tool_chat(conn, cfg, req, builtin, client)
-            _ -> proxy(conn, cfg, "POST", "/chat/completions", JSON.encode!(req))
+          case {LlmOs.Tools.split(req["tools"]), is_list(req["messages"])} do
+            {{:ok, [_ | _] = builtin, client}, true} ->
+              tool_chat(conn, cfg, req, builtin, client)
+
+            {{:ok, [_ | _], _}, false} ->
+              Router.error(conn, 400, "messages must be an array", "invalid_request_error")
+
+            _ ->
+              proxy(conn, cfg, "POST", "/chat/completions", JSON.encode!(req))
           end
 
         :error ->
