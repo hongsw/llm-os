@@ -11,7 +11,7 @@ defmodule LlmOs.ToolsTest do
   describe "chat template with tools" do
     # Expected strings are what the chat template inside
     # qwen2.5-0.5b-instruct-q4_k_m.gguf renders (jinja2, tojson as json.dumps),
-    # including its literal double braces.
+    # except for the example call, which the template writes as {{...}}.
     test "renders Qwen2.5's tool format" do
       tool = %{
         "type" => "function",
@@ -29,7 +29,7 @@ defmodule LlmOs.ToolsTest do
       {:ok, p} = ChatTemplate.render([%{"role" => "user", "content" => "hi"}], [tool])
 
       assert p ==
-               "<|im_start|>system\nYou are Qwen, created by Alibaba Cloud. You are a helpful assistant.\n\n# Tools\n\nYou may call one or more functions to assist with the user query.\n\nYou are provided with function signatures within <tools></tools> XML tags:\n<tools>\n{\"type\": \"function\", \"function\": {\"name\": \"f\", \"description\": \"날씨\", \"parameters\": {\"type\": \"object\", \"properties\": {\"city\": {\"type\": \"string\"}}, \"required\": [\"city\"]}}}\n</tools>\n\nFor each function call, return a json object with function name and arguments within <tool_call></tool_call> XML tags:\n<tool_call>\n{{\"name\": <function-name>, \"arguments\": <args-json-object>}}\n</tool_call><|im_end|>\n<|im_start|>user\nhi<|im_end|>\n<|im_start|>assistant\n"
+               "<|im_start|>system\nYou are Qwen, created by Alibaba Cloud. You are a helpful assistant.\n\n# Tools\n\nYou may call one or more functions to assist with the user query.\n\nYou are provided with function signatures within <tools></tools> XML tags:\n<tools>\n{\"type\": \"function\", \"function\": {\"name\": \"f\", \"description\": \"날씨\", \"parameters\": {\"type\": \"object\", \"properties\": {\"city\": {\"type\": \"string\"}}, \"required\": [\"city\"]}}}\n</tools>\n\nFor each function call, return a json object with function name and arguments within <tool_call></tool_call> XML tags:\n<tool_call>\n{\"name\": <function-name>, \"arguments\": <args-json-object>}\n</tool_call><|im_end|>\n<|im_start|>user\nhi<|im_end|>\n<|im_start|>assistant\n"
     end
 
     test "without tools the prompt is unchanged" do

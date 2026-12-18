@@ -20,11 +20,15 @@ defmodule LlmOs.ChatTemplate do
   @default_system "You are Qwen, created by Alibaba Cloud. You are a helpful assistant."
   @roles ~w(system user assistant tool)
 
+  # Qwen2.5's own template writes the example call with literal double braces
+  # ({{"name": ...}}). Qwen2.5-0.5B then copies them, and its calls parse less
+  # often (docs/gates/m4-tool-state.md): this is the one place where the
+  # prompt differs from the template.
   @tools_head "\n\n# Tools\n\nYou may call one or more functions to assist with the user query.\n\n" <>
                 "You are provided with function signatures within <tools></tools> XML tags:\n<tools>"
   @tools_tail "\n</tools>\n\nFor each function call, return a json object with function name and " <>
                 "arguments within <tool_call></tool_call> XML tags:\n<tool_call>\n" <>
-                "{{\"name\": <function-name>, \"arguments\": <args-json-object>}}\n</tool_call>"
+                "{\"name\": <function-name>, \"arguments\": <args-json-object>}\n</tool_call>"
 
   @doc """
   Renders OpenAI-style messages, optionally with OpenAI-style tool
