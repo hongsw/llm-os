@@ -267,7 +267,13 @@ None of this exists yet. Items have exit criteria rather than dates.
 | **Faster agents** | Share KV prefixes, decide without long outputs, schedule by turn | Measured against today's engine |
 | **Cloud** (M5) | An EC2 image | Cold boot to first token, published |
 
-Three experiments come first because their results decide the rest: **a timed voice round trip**, **interruption and cancellation**, and **one screenshot, as text or as an image**. [EVAL.md](docs/EVAL.md) defines the metrics, targets and pass conditions for all of them (Korean).
+Three experiments come first because their results decide the rest. [EVAL.md](docs/EVAL.md) defines their metrics and pass conditions (Korean). The first two have run for the 0.5B model and gateway mode, with speech models on the host. The 7B model is deferred for lack of memory on the test machine.
+
+| Experiment | Result so far |
+|---|---|
+| [1. Voice round trip](docs/gates/exp1-voice-roundtrip.md) | End of speech to first sound: 1.13 s (0.5B) and 0.94 s (gateway), median. The slowest step is deciding that the user has stopped talking, not the model |
+| [2. Interruption and cancellation](docs/gates/exp2-barge-in.md) | Speech stops 0.50 s after an interruption, median. With the 0.5B model, interrupting a long prompt delays the next answer by up to 5.4 s, because the guest does not notice the dropped connection until the prompt is processed. A rule that listens only for voice also stops for "uh-huh" and background talk |
+| 3. One screenshot, as text or as an image | Not started |
 
 A separate research track looks at running the control plane on [seL4 Microkit](docs/architecture-m2.md) for stronger isolation. So far, [AtomVM restarts a failed child process](microkit/atomvm/README.md) there under QEMU. It does not serve a model.
 
@@ -295,6 +301,8 @@ Nearby, but different: [Unikraft](https://github.com/unikraft/unikraft) builds u
 | [Plan and phase 1 results](docs/PLAN.md) | Korean |
 | [Layers](docs/LAYERS.md): what is the kernel, the driver and the shell | Korean |
 | [Evaluation criteria](docs/EVAL.md) and [the research behind them](docs/research/conversational-os-evaluation.md) | Korean |
+| Experiments: [voice round trip](docs/gates/exp1-voice-roundtrip.md), [interruption and cancellation](docs/gates/exp2-barge-in.md) | Korean |
+| [Agent levels A0–A5](docs/AGENT-LEVELS.en.md): how much an agent may do on its own, and how to test it | English, [Korean](docs/AGENT-LEVELS.md) |
 | [Hardware tiers](docs/hardware.md) and [Raspberry Pi Zero results](docs/pi-zero-benchmark.md) | Korean |
 | [Previous README](README.ko.md) | Korean |
 
