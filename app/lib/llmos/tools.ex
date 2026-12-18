@@ -73,8 +73,8 @@ defmodule LlmOs.Tools do
 
   @doc """
   Runs a built-in tool. `arguments` is the JSON text the model produced.
-  Returns `{:ok, map}` or `{:error, message}`; either way the caller hands
-  the result back to the model as JSON.
+  Returns `{:ok, pairs}` or `{:error, message}`. `pairs` is a list of
+  `{key, value}` in the order the model should read them (see `encode/1`).
   """
   def run(name, arguments, ctx \\ %{}) do
     with :ok <- check_args(arguments) do
@@ -86,6 +86,16 @@ defmodule LlmOs.Tools do
       end
     end
   end
+
+  @doc """
+  A JSON object with the keys in the given order. Small models read the first
+  number as the answer, and a map would put `available_mib` before `used_mib`.
+  """
+  def encode(pairs),
+    do:
+      "{" <>
+        Enum.map_join(pairs, ", ", fn {k, v} -> JSON.encode!(k) <> ": " <> JSON.encode!(v) end) <>
+        "}"
 
   # The tools take no arguments; an empty object (or nothing) is fine, a
   # malformed or non-object value is reported to the model rather than ignored.
@@ -109,38 +119,43 @@ defmodule LlmOs.Tools do
     total = meminfo["MemTotal"]
     avail = meminfo["MemAvailable"] || meminfo["MemFree"]
 
-    base =
-      if total && avail do
-        used = total - avail
+    if total && avail do
+      used = total - avail
+      pct = Float.round(used * 100 / total, 1)
 
-        %{
-          "total_mib" => mib(total),
-          "used_mib" => mib(used),
-          "available_mib" => mib(avail),
-          "used_percent" => Float.round(used * 100 / total, 1),
-          "used_definition" => "MemTotal - MemAvailable of the whole machine"
-        }
-      else
-        %{"error" => "/proc/meminfo is not available"}
-      end
-
-    if rss_kb, do: Map.put(base, "server_process_rss_mib", mib(rss_kb)), else: base
+      [
+        {"summary", "#{mib(used)} MiB of #{mib(total)} MiB in use (#{pct} %)"},
+        {"used_mib", mib(used)},
+        {"total_mib", mib(total)},
+        {"used_percent", pct},
+        {"available_mib", mib(avail)}
+      ] ++
+        if(rss_kb, do: [{"server_process_rss_mib", mib(rss_kb)}], else: []) ++
+        [{"used_means", "MemTotal - MemAvailable of the whole machine"}]
+    else
+      [{"error", "/proc/meminfo is not available"}]
+    end
   end
 
   @doc false
   def uptime(raw \\ LlmOs.System.uptime()) do
     case Float.parse(raw) do
       {s, _} ->
-        total = trunc(s)
+        t = trunc(s)
+        {h, m, sec} = {div(t, 3600), rem(div(t, 60), 60), rem(t, 60)}
 
-        %{
-          "uptime_seconds" => Float.round(s, 1),
-          "uptime_text" =>
-            "#{div(total, 3600)} h #{rem(div(total, 60), 60)} min #{rem(total, 60)} s"
-        }
+        text =
+          [{h, "h"}, {m, "min"}, {sec, "s"}]
+          |> Enum.drop_while(fn {n, _} -> n == 0 end)
+          |> Enum.map_join(" ", fn {n, u} -> "#{n} #{u}" end)
+
+        [
+          {"summary", "up #{if text == "", do: "0 s", else: text} since boot"},
+          {"uptime_seconds", Float.round(s, 1)}
+        ]
 
       :error ->
-        %{"error" => "/proc/uptime is not available"}
+        [{"error", "/proc/uptime is not available"}]
     end
   end
 
@@ -150,29 +165,36 @@ defmodule LlmOs.Tools do
       :builtin ->
         st = LlmOs.Engine.status()
         m = st.model || %{}
+        ctx_len = int(m["context_length"])
 
-        %{
-          "served_by" => "built-in engine (inside this machine)",
-          "status" => st.status,
-          "name" => m["name"],
-          "engine" => m["engine"],
-          "context_length" => int(m["context_length"]),
-          "trained_context_length" => int(m["trained_context_length"]),
-          "file_type" => m["file_type"]
-        }
-        |> Map.reject(fn {_, v} -> v in [nil, ""] end)
+        [
+          {"summary",
+           "#{m["name"] || "no model"}, built-in engine inside this machine" <>
+             if(ctx_len, do: ", context window #{ctx_len} tokens", else: "")},
+          {"name", m["name"]},
+          {"served_by", "built-in engine (inside this machine)"},
+          {"status", st.status},
+          {"context_length", ctx_len},
+          {"engine", m["engine"]},
+          {"file_type", m["file_type"]},
+          {"trained_context_length", int(m["trained_context_length"])}
+        ]
+        |> Enum.reject(fn {_, v} -> v in [nil, ""] end)
 
       _ ->
         st = LlmOs.Gateway.status()
+        name = ctx[:model] || st.model["name"]
 
-        %{
-          "served_by" => "upstream server (gateway mode)",
-          "status" => st.status,
-          "name" => ctx[:model] || st.model["name"],
-          "upstream" => st.model["upstream"],
-          "context_length" => "not reported by the upstream"
-        }
-        |> Map.reject(fn {_, v} -> v in [nil, ""] end)
+        [
+          {"summary",
+           "#{name || "unnamed model"} on an upstream server (gateway mode); " <>
+             "its context window is not reported to this machine"},
+          {"name", name},
+          {"served_by", "upstream server (gateway mode)"},
+          {"status", st.status},
+          {"upstream", st.model["upstream"]}
+        ]
+        |> Enum.reject(fn {_, v} -> v in [nil, ""] end)
     end
   end
 

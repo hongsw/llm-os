@@ -57,10 +57,17 @@ defmodule LlmOs.ToolLoop do
             results =
               for {id, name, args} <- calls do
                 {status, value} = Tools.run(name, args, ctx)
-                result = if status == :ok, do: value, else: %{"error" => value}
+                pairs = if status == :ok, do: value, else: [{"error", value}]
 
                 {id,
-                 %{round: round, name: name, arguments: args, ok: status == :ok, result: result}}
+                 %{
+                   round: round,
+                   name: name,
+                   arguments: args,
+                   ok: status == :ok,
+                   result: Map.new(pairs),
+                   text: Tools.encode(pairs)
+                 }}
               end
 
             messages =
@@ -70,7 +77,7 @@ defmodule LlmOs.ToolLoop do
                     do: %{
                       "role" => "tool",
                       "tool_call_id" => id,
-                      "content" => JSON.encode!(rec.result)
+                      "content" => rec.text
                     }
 
             loop(
@@ -79,7 +86,7 @@ defmodule LlmOs.ToolLoop do
               backend,
               ctx,
               round + 1,
-              executed ++ Enum.map(results, &elem(&1, 1)),
+              executed ++ Enum.map(results, &(&1 |> elem(1) |> Map.delete(:text))),
               add_usage(usage, r.usage)
             )
         end

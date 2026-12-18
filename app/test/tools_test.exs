@@ -146,28 +146,35 @@ defmodule LlmOs.ToolsTest do
       refute d["function"]["description"] =~ "ignore"
     end
 
-    test "memory numbers come from meminfo" do
+    test "memory numbers come from meminfo, used first" do
       m =
         Tools.memory(
           %{"MemTotal" => 2_097_152, "MemFree" => 100, "MemAvailable" => 1_572_864},
           51_200
         )
 
-      assert m["total_mib"] == 2048.0
-      assert m["used_mib"] == 512.0
-      assert m["available_mib"] == 1536.0
-      assert m["used_percent"] == 25.0
-      assert m["server_process_rss_mib"] == 50.0
-      assert Tools.memory(%{}, nil) == %{"error" => "/proc/meminfo is not available"}
+      assert [{"summary", "512.0 MiB of 2048.0 MiB in use (25.0 %)"}, {"used_mib", 512.0} | _] = m
+      r = Map.new(m)
+      assert r["total_mib"] == 2048.0
+      assert r["available_mib"] == 1536.0
+      assert r["used_percent"] == 25.0
+      assert r["server_process_rss_mib"] == 50.0
+      assert Tools.memory(%{}, nil) == [{"error", "/proc/meminfo is not available"}]
+    end
+
+    test "encode keeps the order" do
+      assert Tools.encode([{"z", 1}, {"a", "x"}]) == ~s({"z": 1, "a": "x"})
     end
 
     test "uptime" do
-      assert Tools.uptime("3725.42 100.0") == %{
-               "uptime_seconds" => 3725.4,
-               "uptime_text" => "1 h 2 min 5 s"
-             }
+      assert Tools.uptime("3725.42 100.0") == [
+               {"summary", "up 1 h 2 min 5 s since boot"},
+               {"uptime_seconds", 3725.4}
+             ]
 
-      assert Tools.uptime("?") == %{"error" => "/proc/uptime is not available"}
+      assert [{"summary", "up 12 s since boot"} | _] = Tools.uptime("12.3 1.0")
+      assert [{"summary", "up 0 s since boot"} | _] = Tools.uptime("0.4 0")
+      assert Tools.uptime("?") == [{"error", "/proc/uptime is not available"}]
     end
 
     test "arguments must be an object; unknown names fail" do
@@ -186,8 +193,10 @@ defmodule LlmOs.ToolsTest do
 
       on_exit(fn -> System.delete_env("KERNEL_CMDLINE") end)
 
-      assert %{"served_by" => "upstream server (gateway mode)", "name" => "m"} = Tools.model()
-      assert %{"name" => "other"} = Tools.model(%{model: "other"})
+      assert %{"served_by" => "upstream server (gateway mode)", "name" => "m"} =
+               Map.new(Tools.model())
+
+      assert %{"name" => "other"} = Map.new(Tools.model(%{model: "other"}))
     end
   end
 
