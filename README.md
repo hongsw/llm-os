@@ -13,7 +13,7 @@ A machine image with no shell and no package manager. Its only interface is an L
 
 [Quick start](#quick-start) · [Numbers](#measured-numbers) · [Architecture](#architecture) · [Isolation](#isolation-and-sandboxing) · [Limitations](#status-and-limitations) · [Roadmap](#roadmap) · [한국어](README.ko.md)
 
-<p><img src="docs/images/virtualbox-v020-chat.png" width="720" alt="The chat page built into llm-os v0.2.0, answering one question in Korean and one in English with Qwen2.5-0.5B. Token speed and time to first token are shown under each answer."></p>
+<p><img src="docs/images/virtualbox-v020-chat-en.png" width="720" alt="The chat page built into llm-os v0.2.0 in VirtualBox, answering two questions in English with Qwen2.5-0.5B. The page's own labels are in Korean. Token speed and time to first token are shown under each answer."></p>
 
 <sub>The built-in chat page, served by the guest itself. llm-os v0.2.0, Qwen2.5-0.5B, two CPU threads in VirtualBox on an Intel N100.</sub>
 
