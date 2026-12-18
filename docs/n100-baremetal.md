@@ -127,7 +127,22 @@ QEMU 시작부터 초, GRUB 메뉴 대기 5초 포함:
 - 게이트웨이 업스트림은 4090의 vLLM이 아니다. 게이트 5에서 쓴 vLLM(`127.0.0.1:8282`)이 이날 떠 있지 않아서, 고정 문장을 SSE로 보내는 가짜 OpenAI 호환 서버(Python 표준 라이브러리)를 호스트에 띄웠다. 그래서 게이트웨이 열은 **USB 부팅 → 게이트웨이 경로가 동작한다는 확인**이지 4090 첫 토큰 측정이 아니다.
 - 0.5B 답은 세 번 모두 같은 영어 문장이었다(temperature 0).
 
-화면: QEMU 모니터 `screendump`로 GRUB 메뉴(OVMF GOP 1280x800)와 모델 준비 뒤 화면(커널이 요청한 800x600)을 캡처했다. 이미지 파일은 linux-builder에서 아직 가져오지 못해 이 문서에 넣지 않았다.
+### selftest 항목과 화면 (2026-12-19, **확인**)
+
+같은 장비와 설정에서 `DEFAULT=1`(built-in, selftest on screen)로 만든 이미지를 UEFI로 한 번 부팅했다. 이 확인을 하다가 앱 버그를 찾아 이 PR에서 고쳤다: 서빙 큐가 들어온 뒤 `LlmOs.Engine.generate/2`는 `{:ok, ref, queue}`를 돌려주는데 `LlmOs.SelfTest`는 `{:ok, ref}`로 받아서, built-in selftest가 `MatchError`로 죽고 아무것도 찍지 않았다(`app/lib/llmos/self_test.ex`, `mix test` 57개 통과).
+
+고친 뒤 시리얼과 화면에 찍힌 값(QEMU 시작부터 초 / 게스트 uptime 초):
+
+| 줄 | QEMU 시작부터 | 게스트 uptime |
+|---|---:|---:|
+| `LLMOS model_ready … load_ms=648` | 16.57 | 4.80 |
+| `LLMOS first_token` | 16.85 | 5.07 |
+| `LLMOS selftest done … prompt_ms=265.3 gen_ms=624.1 gen_tps=44.86`(29토큰) | 17.50 | 5.73 |
+
+화면 캡처는 QEMU 모니터 `screendump`다. 아래 GRUB 메뉴(OVMF GOP 1280x800)는 2026-12-18 빌드로, selftest 항목을 넣기 전의 메뉴다. 지금 메뉴는 위 GRUB 메뉴 표처럼 5개 항목이다. selftest 화면은 커널이 요청한 800x600 프레임버퍼에 미러된 콘솔이고, 실물에서 휴대폰으로 찍을 화면이 이것이다. 화면 글꼴에는 한글 글리프가 없어서 `echo="rust echo: 안녕 unikernel"`의 한글이 빈칸으로 나온다.
+
+![QEMU+OVMF GRUB 메뉴(selftest 항목 추가 전)](images/n100-qemu-ovmf-grub.png)
+![QEMU+OVMF built-in selftest 화면](images/n100-qemu-ovmf-selftest.png)
 
 ## 4. 실물 부팅 시간 측정 방법
 
@@ -136,7 +151,7 @@ QEMU 시작부터 초, GRUB 메뉴 대기 5초 포함:
 | 상황 | 방법 |
 |---|---|
 | 랜이 될 때(실물 NIC 드라이버가 생긴 뒤) | 같은 망의 다른 기계에서 `scripts/usb-boot-test.py`와 같은 방식으로 `/healthz`를 100 ms마다 폴링. 시작 시각은 전원 버튼을 누른 순간을 사람이 신호(또는 영상)로 기록 |
-| 랜이 안 될 때(**지금**) | GRUB 메뉴 1번(built-in, selftest on screen). 부팅 직후 한 번 생성하고 `LLMOS model_ready uptime=…`, `LLMOS selftest done … prompt_ms=… gen_ms=… uptime=…`을 찍는다. 패치 `9006`이 이것을 화면에 미러한다. 화면을 휴대폰으로 **영상** 촬영하면, 전원 버튼부터 커널 첫 줄까지(펌웨어+GRUB+USB 읽기)는 영상 시간으로, 그 뒤는 화면의 게스트 uptime으로 잰다 |
+| 랜이 안 될 때(**지금**) | GRUB 메뉴 1번(built-in, selftest on screen). 부팅 직후 한 번 생성하고 `LLMOS model_ready uptime=…`, `LLMOS first_token uptime=…`, `LLMOS selftest done … prompt_ms=… gen_ms=… uptime=…`을 찍는다(QEMU에서 **확인**, 위 화면). 패치 `9006`이 이것을 화면에 미러한다. 화면을 휴대폰으로 **영상** 촬영하면, 전원 버튼부터 커널 첫 줄까지(펌웨어+GRUB+USB 읽기)는 영상 시간으로, 그 뒤는 화면의 게스트 uptime으로 잰다 |
 
 ## 5. 2단계 준비: 실물 부팅
 
