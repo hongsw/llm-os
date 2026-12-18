@@ -1,6 +1,6 @@
 # 음성 왕복 시험
 
-[EVAL 13절 실험 1](../../docs/EVAL.md#실험-1-음성-왕복-시간표)의 시험 프로그램. 결과와 한계는 [exp1-voice-roundtrip.md](../../docs/gates/exp1-voice-roundtrip.md)에 있다.
+[EVAL 13절](../../docs/EVAL.md#13-우선-실험-3개) 실험 1과 2의 시험 프로그램. 결과와 한계는 [exp1-voice-roundtrip.md](../../docs/gates/exp1-voice-roundtrip.md)와 [exp2-barge-in.md](../../docs/gates/exp2-barge-in.md)에 있다.
 
 | 파일 | 하는 일 |
 |---|---|
@@ -11,6 +11,10 @@
 | `speed.py` | 생성 속도만 비교. TTS가 쉴 때와 돌 때, 파일로 받친 메모리와 보통 메모리 |
 | `report.py` | JSON에서 표와 폭포 그림을 만든다 |
 | `phrases.py`, `test_phrases.py` | 구절 나누기와 재생 계산, 그 시험(`python3 -m unittest test_phrases`) |
+| `select_backchannels.py` → `backchannels.tsv`, `background.tsv` | 실험 2: 멈추면 안 되는 녹음(맞장구 7개, 배경 말소리 20개)을 정해진 규칙으로 고른다 |
+| `barge.py` | 실험 2 측정. 답하는 중에 녹음을 겹쳐 틀고, 멈추면 연결을 끊고 곧바로 다음 요청을 보낸다 |
+| `barge_report.py` | 실험 2의 표 |
+| `bargein.py`, `test_bargein.py` | 실험 2의 멈춤 규칙, 들은 만큼의 글, 끊긴 곳 판정과 그 시험(`python3 -m unittest test_bargein`) |
 
 KVM과 NVIDIA GPU, `uv`, `ffmpeg`, `llmos-qemu` 도커 이미지가 필요하다. 저장소를 `~/llmos-voice/repo`에 두고 그 `build/`에 커널, initramfs, `model.raw`, `model-7b.raw`를 준비한다([게이트 4의 재현](../../docs/gates/gate4-serving-chat.md#재현)).
 
@@ -22,3 +26,13 @@ cd tools/voice-roundtrip
 ```
 
 일부만 돌리려면 `--configs 0.5b,gateway`처럼 고른다. 호스트의 가용 메모리가 게스트 크기 + 2 GB보다 적으면 부팅하지 않고 끝난다(7B는 12 GB). 도는 중에 가용 메모리가 4 GB 아래로 내려가면 게스트를 끈다.
+
+실험 2는 ASR을 쓰지 않는다(다음 요청의 글은 녹음의 정답 문장).
+
+```sh
+~/llmos-voice/venv/bin/python select_backchannels.py ~/llmos-voice .    # 목록을 다시 만들 때만
+~/llmos-voice/venv/bin/python barge.py ~/llmos-voice ~/llmos-voice/exp2.jsonl    # 0.5B와 게이트웨이
+~/llmos-voice/venv/bin/python barge_report.py ~/llmos-voice/exp2.jsonl
+```
+
+7B는 `--configs 7b,0.5b,gateway`로 넣는다. 가용 메모리가 12 GB보다 적으면 7B 차례에서 멈춘다.
