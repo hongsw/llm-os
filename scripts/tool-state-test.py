@@ -42,8 +42,13 @@ TASKS = [
     ("up2", "uptime", "가동 시간이 몇 초야?"),
     ("model1", "model", "지금 어떤 모델이 답하고 있어?"),
     ("ctx1", "context", "지금 모델의 컨텍스트 길이는 몇 토큰이야?"),
+    # Controls: no tool is needed. A call here is an unnecessary one.
+    ("none1", "none", "2 더하기 3은 얼마야?"),
+    ("none2", "none", "대한민국의 수도는 어디야?"),
 ]
-TOOL_FOR = {"memory": "llmos_memory", "uptime": "llmos_uptime", "model": "llmos_model", "context": "llmos_model"}
+EXPECT = {"none1": r"5|다섯", "none2": r"서울"}
+TOOL_FOR = {"memory": "llmos_memory", "uptime": "llmos_uptime", "model": "llmos_model", "context": "llmos_model",
+            "none": None}
 TOL = 0.05
 
 
@@ -127,9 +132,15 @@ MEM_UNIT = r"(GiB|GB|기가바이트|기가|MiB|MB|메가바이트|메가|메ib|
 
 def mem_values(text):
     """One group per stated amount, in order: its readings in MiB (GB as 1024 or
-    1000 MB) tagged "mib", or a percent tagged "percent"."""
+    1000 MB) tagged "mib", or a percent tagged "percent". Amounts marked as the
+    total ("총", "전체", "total", "... 중") are skipped."""
     out = []
-    for n, u in re.findall(NUM + r"\s*" + MEM_UNIT, text, re.IGNORECASE):
+    for m in re.finditer(NUM + r"\s*" + MEM_UNIT, text, re.IGNORECASE):
+        # The machine's size, not its use: "총 1002 MiB 중 139 MiB", "total of 3 GB".
+        before, after = text[max(0, m.start() - 8):m.start()], text[m.end():m.end() + 4]
+        if re.search(r"총|전체|total", before, re.IGNORECASE) or re.match(r"\s*(중|가운데)", after):
+            continue
+        n, u = m.group(1), m.group(2)
         v, u = float(n.replace(",", "")), u.lower()
         if u in ("%", "퍼센트"):
             out.append([(v, "percent")])
@@ -203,9 +214,12 @@ def stated(kind, answer):
         return [n for n in nums if n >= 256]
 
 
-def judge(kind, answer, before, after):
+def judge(kind, answer, before, after, task=None):
     """(pass, pass_any, stated). pass: the first amount the answer states is
     right; pass_any: some amount is. stated: it claims a value at all."""
+    if kind == "none":
+        ok = bool(re.search(EXPECT[task], answer))
+        return ok, ok, False
     if kind == "model":
         toks = model_tokens(after["model"])
         ok = bool(toks) and all(t in norm(answer) for t in toks)
@@ -239,8 +253,12 @@ def ask(task, args):
     choice = res["choices"][0]
     answer = choice["message"].get("content") or ""
     calls = res.get("llmos", {}).get("tool_calls", [])
-    ok, ok_any, said = judge(kind, answer, before, after)
+    ok, ok_any, said = judge(kind, answer, before, after, tid)
+    if kind == "none":
+        ok = ok_any = ok and not calls
     relevant = [c for c in calls if c["name"] == TOOL_FOR[kind] and c["ok"]]
+    if kind == "none":
+        relevant = [True]  # nothing to read
     rec.update(answer=answer, finish=choice["finish_reason"], calls=calls,
                client_calls=choice["message"].get("tool_calls"), usage=res.get("usage"),
                passed=ok, passed_any=ok_any, stated=said, relevant_call=bool(relevant),
@@ -250,20 +268,27 @@ def ask(task, args):
 
 
 def summary(rows, label):
-    n = len(rows)
-    passed = sum(r["passed"] for r in rows)
-    calls = sum(len(r["calls"]) for r in rows)
+    state = [r for r in rows if r["kind"] != "none"]
+    ctrl = [r for r in rows if r["kind"] == "none"]
+    n = len(state)
+    passed = sum(r["passed"] for r in state)
+    any_ = sum(r["passed_any"] for r in state)
+    need = sum(len(r["calls"]) for r in state)
+    extra = sum(len(r["calls"]) for r in ctrl)
     tasks = sorted({r["task"] for r in rows})
-    pass4 = sum(all(r["passed"] for r in rows if r["task"] == t) for t in tasks)
-    lat = [r["seconds"] for r in rows if r["http"] == 200]
-    print(f"\n== {label}: {n} questions")
+    pass4 = sum(all(r["passed"] for r in state if r["task"] == t) for t in tasks if any(r["task"] == t for r in state))
+    lat = [r["seconds"] for r in state if r["http"] == 200]
+    print(f"\n== {label}: {n} state questions, {len(ctrl)} controls")
     print(f"  pass (+-5 % of the same-time reading)  {passed}/{n} = {passed / n:.0%}")
-    any_ = sum(r["passed_any"] for r in rows)
     print(f"  ... counting any amount, not the first {any_}/{n} = {any_ / n:.0%}")
-    print(f"  pass^k per task                        {pass4}/{len(tasks)}")
-    print(f"  false reports (value without a read)   {sum(r.get('false_report', False) for r in rows)}")
-    print(f"  no relevant tool call                  {sum(not r.get('relevant_call') for r in rows)}")
-    print(f"  tool calls / minimum                   {calls}/{n} = {calls / n:.2f}")
+    print(f"  pass^k per state task                  {pass4}/{len({r['task'] for r in state})}")
+    print(f"  false reports (value without a read)   {sum(r.get('false_report', False) for r in state)}")
+    print(f"  no relevant tool call                  {sum(not r.get('relevant_call') for r in state)}")
+    print(f"  tool calls / minimum (state)           {need}/{n} = {need / n:.2f}")
+    if ctrl:
+        print(f"  tool calls / minimum (all)             {need + extra}/{n} = {(need + extra) / n:.2f}")
+        print(f"  controls answered without a tool       {sum(r['passed'] for r in ctrl)}/{len(ctrl)} "
+              f"(calls on controls: {extra})")
     print(f"  HTTP errors                            {sum(r['http'] != 200 for r in rows)}")
     if lat:
         print(f"  seconds per question  median {statistics.median(lat):.1f}  max {max(lat):.1f}")
@@ -279,7 +304,9 @@ def rejudge(paths):
         rows = [r for r in rows if "task" in r]
         for r in rows:
             if r["http"] == 200:
-                r["passed"], r["passed_any"], r["stated"] = judge(r["kind"], r["answer"], r["before"], r["after"])
+                r["passed"], r["passed_any"], r["stated"] = judge(r["kind"], r["answer"], r["before"], r["after"], r["task"])
+                if r["kind"] == "none":
+                    r["passed"] = r["passed_any"] = r["passed"] and not r["calls"]
                 r["false_report"] = r["stated"] and not r["relevant_call"]
         summary(rows, (head[0]["label"] if head else path))
 
