@@ -1,13 +1,15 @@
 #!/usr/bin/env bash
-# build.sh [images|release|initramfs|kernel-linux|kernel-asterinas|all]
+# build.sh [images|release|initramfs|kernel-linux-min|kernel-asterinas|kernel-linux|all]
 #
 # Builds the llm-os image on an x86-64 Linux host with Docker (buildx).
 #   images            the two upstream base stages (slow once: ~15 min cold)
 #   release           NIF + relinked beam.smp + mix release  -> build/out, build/rootfs
 #   initramfs         build/initramfs.cpio.gz
-#   kernel-linux      stock Linux reference kernel            -> build/vmlinux-m0
-#   kernel-asterinas  Asterinas + upstream patches            -> build/asterinas/aster-nix-osdk-bin
-#   all               everything above (default)
+#   kernel-linux-min  default kernel: minimal Linux LTS        -> build/vmlinuz-min
+#                     (scripts/build-linux-min.sh, docs/no-asterinas.md)
+#   kernel-asterinas  optional: Asterinas + upstream patches  -> build/asterinas/aster-nix-osdk-bin
+#   kernel-linux      stock Linux reference kernel (comparison) -> build/vmlinux-m0
+#   all               release, initramfs and the default kernel (linux-min)
 #
 # Environment: NIF_FEATURES (default "llm llama"; "" builds the add/echo NIF only),
 # NIF_TARGET_CPU (default x86-64-v3), JOBS (default 8), BUILD (default build),
@@ -60,6 +62,8 @@ initramfs() {
 
 kernel_linux() { "$UP/scripts/fetch-m0-kernel.sh" "$BUILD"; }
 
+kernel_linux_min() { JOBS=$JOBS scripts/build-linux-min.sh "$BUILD"; }
+
 kernel_asterinas() {
   [ -s "$BUILD/initramfs.cpio.gz" ] || initramfs
   mkdir -p "$BUILD"
@@ -70,8 +74,9 @@ case "${1:-all}" in
   images) images ;;
   release) release ;;
   initramfs) release; initramfs ;;
-  kernel-linux) kernel_linux ;;
+  kernel-linux-min) kernel_linux_min ;;
   kernel-asterinas) kernel_asterinas ;;
-  all) release; initramfs; kernel_linux; kernel_asterinas ;;
-  *) sed -n '2,13p' "$0"; exit 2 ;;
+  kernel-linux) kernel_linux ;;
+  all) release; initramfs; kernel_linux_min ;;
+  *) sed -n '2,15p' "$0"; exit 2 ;;
 esac
