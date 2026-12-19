@@ -229,10 +229,11 @@ QEMU(Asterinas, 데이터 볼륨에 hello와 Qwen2.5 0.5B)에서 찍은 화면�
 |---|---|---|
 | ![home](../images/apps-qemu-home.png) | ![hello](../images/apps-qemu-hello.png) | ![answer](../images/apps-qemu-hello-answer.png) |
 
+`exec` 경로는 외부 비공개 앱(Go 정적 실행 파일 하나, `kind=exec`)으로 같은 QEMU 구성에서 확인했다. 데이터 볼륨의 `apps/`에 넣고 부팅하면, 바이너리가 Asterinas에서 그대로 돈다. 앱은 `LLMOS_APP_SOCKET`에서 리슨하고 `127.0.0.1:8081`의 `/v1/models`와 `/v1/chat/completions`를 부른다. 화면을 붙인 상태에서는 홈 → 앱 화면 → 대화와 후속 질문 칩 → Esc 홈 순서로 동작했다. 비공개 앱이라 그 화면은 여기 싣지 않는다. 그 앱처럼 HTML 화면만 있는 앱은 홈에서 열 수 없다. 이미지에 브라우저가 없으므로, 기기 화면에 나오려면 Flutter `screen`을 함께 넣어야 한다.
+
 ## 7. 남은 일
 
 1. **앱별 권한.** 앱마다 토큰을 주고(`LLMOS_APP_TOKEN`), 로컬 API가 홈 화면과 앱을 구별해 `setup`·`approvals`를 홈 화면에만 허락한다. 매니페스트에 `permissions`(예: `chat`, `network`, `screen`)를 선언하게 한다.
 2. **앱 설치·삭제 API.** 지금은 데이터 볼륨에 파일을 넣고 다시 부팅한다.
 3. **exec 앱 격리.** Asterinas의 네임스페이스·사용자 지원을 보고 앱마다 다른 사용자·파일 시스템 뷰를 준다.
 4. **음성 입출력 API**(3.4), 마우스·터치 입력.
-5. **Go 정적 실행 파일**을 Asterinas에서 실제로 돌려 `exec` 경로를 확인한다.
