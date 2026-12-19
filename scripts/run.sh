@@ -3,7 +3,8 @@
 #
 # Boots build/initramfs.cpio.gz under QEMU. Serial console on stdio
 # (Ctrl-a x quits). Environment:
-#   KERNEL=asterinas|linux|linux-min  default asterinas (linux-min: scripts/build-linux-min.sh)
+#   KERNEL=asterinas|linux|linux-min|tyn  default asterinas (linux-min: scripts/build-linux-min.sh;
+#                            tyn: scripts/run-tyn.sh, its own image and defaults, docs/base-tyn.md)
 #   MODE=app|iex             default app
 #   MEM=2G  SMP=2            guest memory and vCPUs
 #   CPU=host                 QEMU -cpu model (KVM); with TCG a fixed model is used
@@ -17,6 +18,7 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 BUILD=${BUILD:-build}; KERNEL=${KERNEL:-asterinas}; MODE=${MODE:-app}
+[ "$KERNEL" = tyn ] && exec scripts/run-tyn.sh "$@"
 MEM=${MEM:-2G}; SMP=${SMP:-2}; HTTP_PORT=${HTTP_PORT:-18080}
 MODEL_IMG=${MODEL_IMG-$BUILD/model.raw}
 ACCEL=${ACCEL:-$([ -w /dev/kvm ] && echo kvm || echo tcg)}
