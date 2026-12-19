@@ -107,6 +107,7 @@ MODEL_IMG= MEM=1G scripts/run.sh llmos.upstream=http://10.0.2.2:11434/v1 llmos.u
 | `native/llama_shim` | llama.cpp C API를 감싼 얇은 C++ 계층 |
 | `app` | Elixir 앱: `LlmOs.Engine`(모델·요청 큐), `LlmOs.Router`(OpenAI 호환 API), `LlmOs.Gateway`(업스트림 프록시), 채팅 페이지 |
 | `builder`, `scripts` | Docker 빌드 단계, 빌드·부팅·테스트 스크립트 |
+| `examples/apps` | 앱 확장 지점의 예제 앱. llm-os 위에서 도는 앱의 계약은 [docs/apps/README.md](docs/apps/README.md) |
 | `models/SHA256SUMS` | 모델 체크섬. 가중치는 저장소에 없고 `scripts/fetch-model.sh`가 받는다 |
 
-llm-os 자체 코드는 [Apache-2.0](LICENSE) 라이선스이며, 구성 요소별 라이선스와 출처 표기는 [NOTICE](NOTICE)를 본다.
+llm-os 자체 코드는 [Apache-2.0](LICENSE) 라이선스이며, 구성 요소별 라이선스와 출처 표기는 [NOTICE](NOTICE)를 본다. 버전·출처·배포 의무(GPL/LGPL/MPL 소스 제공, llm-os 위에서 도는 앱의 라이선스 경계)는 [THIRD_PARTY_LICENSES.md](THIRD_PARTY_LICENSES.md)에 있다.

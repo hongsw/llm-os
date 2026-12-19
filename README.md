@@ -151,6 +151,8 @@ The same `curl` command and chat page work unchanged. Gateway mode is newer than
 
 Diagrams of the layers, the boot sequence, the modules, the backend choice and what runs on each architecture: [docs/architecture.md](docs/architecture.md) (Mermaid, in Korean).
 
+Apps built elsewhere run on top of llm-os as packages on the data disk or in the image: an OTP app inside the BEAM, an executable, and/or a Flutter screen listed on the home screen. They use the same OpenAI-compatible API. The contract for app developers: [docs/apps/README.md](docs/apps/README.md) (Korean), with the example [`examples/apps/hello`](examples/apps/hello).
+
 There are two kernels, and it helps to keep them apart. The **machine kernel** (Asterinas) manages CPU time, memory pages, disk and network, and knows nothing about tokens. The **agent kernel** runs inside the Erlang VM and manages the model: who generates next, what stays in context, and which tools the model may call. So far that means three read-only tools.
 
 ```mermaid
@@ -211,6 +213,7 @@ Why MCP is a driver and not a system call, and where each comparison breaks down
 | [`native/`](native) | Rust NIF and a thin C++ layer over llama.cpp |
 | [`builder/`](builder) | Docker build stages and [kernel patches](builder/asterinas-patches/README.md) |
 | [`scripts/`](scripts) | Build, boot, test and measurement scripts |
+| [`examples/apps/`](examples/apps) | Example app for the [app extension point](docs/apps/README.md) (Korean) |
 | [`microkit/`](microkit) | Separate seL4 Microkit experiment |
 | `upstream/elixir_unikernel` | Unmodified submodule: static Erlang build, `/init`, kernel patches |
 
@@ -364,4 +367,4 @@ llm-os is a thin layer on top of other people's work.
 
 ## License
 
-llm-os's own code is under the [Apache License 2.0](LICENSE). The kernel patches in `builder/asterinas-patches/` are under MPL-2.0, like the kernel they change. Built images contain other components under their own licenses, listed in [NOTICE](NOTICE). Model weights are not included.
+llm-os's own code is under the [Apache License 2.0](LICENSE). The kernel patches in `builder/asterinas-patches/` are under MPL-2.0, like the kernel they change. Built images contain other components under their own licenses, listed in [NOTICE](NOTICE) and, with versions, sources and what distribution requires (including the GPL/LGPL/MPL source obligations and the boundary for apps that run on llm-os), in [THIRD_PARTY_LICENSES.md](THIRD_PARTY_LICENSES.md) (Korean). Model weights are not included.

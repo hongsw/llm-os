@@ -12,7 +12,9 @@
 //                the Hangul key, Right Alt or Shift+Space)
 //
 // Lines on stdin are injected the same way ("c:..." / "k:..."), so a parent
-// process (BEAM, a test) can type without a keyboard.
+// process (BEAM, a test) can type without a keyboard. The line "q:" makes the
+// embedder shut the engine down and exit 0 (LlmOs.Display uses it to switch
+// between the home screen and an app's screen, docs/apps/README.md).
 //
 // Without a framebuffer (--headless, or /dev/fb0 missing) frames go to a PPM
 // file (--snapshot), which is how the app is checked on a build host.
@@ -450,6 +452,7 @@ static void read_input(int fd) {
 static char stdin_buf[4096];
 static size_t stdin_len;
 static bool stdin_open = true;
+static bool quit_asked;
 
 // One message per line; "\n" inside a "c:" line is not possible, use k:Enter.
 static void read_stdin(void) {
@@ -464,6 +467,7 @@ static void read_stdin(void) {
     *nl = 0;
     if (nl > start && nl[-1] == '\r') nl[-1] = 0;
     if (strncmp(start, "c:", 2) == 0 || strncmp(start, "k:", 2) == 0) send_key(start);
+    else if (strcmp(start, "q:") == 0) quit_asked = true;
     start = nl + 1;
   }
   stdin_len = stdin_buf + stdin_len - start;
@@ -634,6 +638,11 @@ int main(int argc, char **argv) {
       last_stats = now;
     }
     long elapsed = (now.tv_sec - t0.tv_sec) * 1000 + (now.tv_nsec - t0.tv_nsec) / 1000000;
+    if (quit_asked) {
+      logf_("quit asked after %ld ms, %llu frames", elapsed, (unsigned long long)frames);
+      FlutterEngineShutdown(engine);
+      return 0;
+    }
     if (exit_after_ms && elapsed >= exit_after_ms) {
       write_ppm();
       logf_("exit after %ld ms, %llu frames", elapsed, (unsigned long long)frames);

@@ -28,6 +28,11 @@ defmodule LlmOs.Application do
     # they cover the model load.
     memlog = if LlmOs.MemLog.enabled?(), do: [LlmOs.MemLog], else: []
 
+    # Apps that run on top of llm-os (docs/apps/README.md), started last so
+    # that the API they use is already listening.
+    apps? = LlmOs.Apps.any?()
+    apps = if apps?, do: [LlmOs.Apps], else: []
+
     children =
       [LlmOs.Control] ++
         memlog ++
@@ -36,7 +41,7 @@ defmodule LlmOs.Application do
           {Bandit,
            plug: LlmOs.Router, scheme: :http, ip: {0, 0, 0, 0}, port: port, startup_log: false},
           {Task, &LlmOs.SelfTest.generation/0}
-        ] ++ console() ++ LlmOs.Display.children()
+        ] ++ console() ++ LlmOs.Display.children(apps?) ++ apps
 
     # A child that cannot start must not take the VM down with it: there is
     # nothing above beam.smp but /init, which would reboot the machine.
