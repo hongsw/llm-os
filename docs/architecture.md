@@ -1,6 +1,6 @@
 # llm-os 아키텍처 그림
 
-llm-os의 구조를 Mermaid 그림으로 모은 문서다. 그림은 코드와 기존 문서를 읽고 지금 `main`에 있는 것대로 그렸다. 아직 `main`에 없는 것은 **(PR #33 머지 후)** 라고 적었다. 각 부분을 자세히 설명하는 문서는 그림 아래에 링크했다.
+llm-os의 구조를 Mermaid 그림으로 모은 문서다. 그림은 코드와 기존 문서를 읽고 지금 `main`에 있는 것대로 그렸다. 각 부분을 자세히 설명하는 문서는 그림 아래에 링크했다.
 
 - [1. 전체 계층](#1-전체-계층)
 - [2. 부팅 순서](#2-부팅-순서)
@@ -8,7 +8,7 @@ llm-os의 구조를 Mermaid 그림으로 모은 문서다. 그림은 코드와 �
 - [4. 백엔드 선택](#4-백엔드-선택)
 - [5. 아키텍처별 지원](#5-아키텍처별-지원)
 
-**화면에 대한 결정(2026-12-19).** llm-os의 GUI는 Flutter가 맡는다. 프레임버퍼가 있으면 Flutter가 첫 화면, 백엔드 선택, 채팅을 그리고, Flutter가 뜨지 못하거나 프레임버퍼가 없을 때만 텍스트 콘솔(`LlmOs.Console`)이 화면을 맡는다. 부팅 로그와 로고는 Flutter의 첫 프레임 전까지 콘솔에 그대로 나온다. `llmos.ui=console`을 주면 콘솔로 고정된다. 이 결정은 PR #33에서 구현되므로 아래 그림의 Flutter 부분은 모두 **(PR #33 머지 후)** 다. 지금 `main`의 화면은 텍스트 콘솔이다.
+**화면에 대한 결정(2026-12-19).** llm-os의 GUI는 Flutter가 맡는다. 프레임버퍼가 있으면 Flutter가 첫 화면, 백엔드 선택, 채팅을 그리고, Flutter가 뜨지 못하거나 프레임버퍼가 없을 때만 텍스트 콘솔(`LlmOs.Console`)이 화면을 맡는다. 부팅 로그와 로고는 Flutter의 첫 프레임 전까지 콘솔에 그대로 나온다. `llmos.ui=console`을 주면 콘솔로 고정된다. 이 결정은 PR #33으로 구현되어 `main`에 머지됐다(0a9ab6e). 그래서 지금 `main`의 기본 화면은 Flutter GUI이고, 텍스트 콘솔은 대체 화면이자 시리얼 콘솔로 남는다.
 
 ## 1. 전체 계층
 
@@ -32,7 +32,7 @@ flowchart BT
     subgraph IR["initramfs (GRUB이 메모리에 올림)"]
       INIT["/init (elixir_unikernel, 패치 0001 부팅 화면)"]
       REL["Elixir 릴리스 /rel"]
-      OPT["/opt/flutter: 임베더, release 엔진, AOT 앱 (PR #33 머지 후)"]
+      OPT["/opt/flutter: 임베더, release 엔진, AOT 앱"]
     end
 
     subgraph APP["beam.smp (정적 링크) + Elixir 앱 LlmOs"]
@@ -48,7 +48,7 @@ flowchart BT
     subgraph UI["화면과 입력"]
       CON["텍스트 콘솔 (LlmOs.Console)"]
       WEB["웹 채팅 페이지 GET /"]
-      FL["Flutter GUI (PR #33 머지 후, 기본 화면)"]
+      FL["Flutter GUI (기본 화면)"]
     end
 
     HW --> K --> IR --> APP
@@ -58,7 +58,7 @@ flowchart BT
 
 - 커널 패치 목록과 이유: [builder/asterinas-patches/README.md](../builder/asterinas-patches/README.md)
 - 무엇이 운영체제의 어느 층에 해당하는가: [LAYERS.md](LAYERS.md)
-- 화면 경로 비교와 Flutter 임베더: [flutter-ui.md](flutter-ui.md) (PR #33 머지 후)
+- 화면 경로 비교와 Flutter 임베더: [flutter-ui.md](flutter-ui.md)
 
 ## 2. 부팅 순서
 
@@ -74,7 +74,7 @@ sequenceDiagram
     participant B as beam.smp (LlmOs)
     participant E as LlmOs.Engine (llama.cpp)
     participant C as 텍스트 콘솔
-    participant F as Flutter GUI (PR #33 머지 후)
+    participant F as Flutter GUI
 
     FW->>G: 광 디스크 / USB에서 GRUB
     G->>K: multiboot2 커널 + module2 initramfs, 800x600 프레임버퍼
@@ -121,7 +121,7 @@ flowchart LR
 
     subgraph BEAM["beam.smp"]
       ROUTER["LlmOs.Router<br/>/v1/chat/completions · /v1/models<br/>/v1/llmos/status · tools · approvals"]
-      SETUPAPI["LlmOs.SetupApi<br/>GET/POST /v1/llmos/setup<br/>(PR #33 머지 후)"]
+      SETUPAPI["LlmOs.SetupApi<br/>GET/POST /v1/llmos/setup"]
       SETUP["LlmOs.Setup<br/>setup.json, upstream_api_key"]
       ENGINE["LlmOs.Engine"]
       NATIVE["LlmOs.Native (Rust NIF)<br/>llama.cpp, tty"]
@@ -129,12 +129,12 @@ flowchart LR
       CTRL["LlmOs.Control · ToolLoop · Tools"]
       CONSOLE["LlmOs.Console + LineEditor"]
       CHAT["LlmOs.Chat"]
-      DISPLAY["LlmOs.Display (PR #33 머지 후)"]
-      SOCK["Bandit on /tmp/llmos.sock<br/>(LlmOs.Display.Local, PR #33 머지 후)"]
+      DISPLAY["LlmOs.Display"]
+      SOCK["Bandit on /tmp/llmos.sock<br/>(LlmOs.Display.Local)"]
       BANDIT["Bandit :8080"]
     end
 
-    subgraph FLUTTER["Flutter 프로세스 (PR #33 머지 후)"]
+    subgraph FLUTTER["Flutter 프로세스"]
       FLFB["flutter_fb (C 임베더)<br/>소프트웨어 렌더러"]
       DART["llmos_ui (Dart)<br/>첫 화면 · 채팅 · 한글 조합"]
     end
@@ -160,8 +160,8 @@ flowchart LR
 |---|---|
 | 웹 페이지·외부 클라이언트 → `:8080` | OpenAI 호환 JSON/SSE. `llmos.api_key`가 있으면 Bearer 필요 |
 | 콘솔 → `LlmOs.Chat` | 같은 BEAM 안의 함수 호출 |
-| Flutter → `/tmp/llmos.sock` (PR #33 머지 후) | 같은 HTTP API. 소켓은 이미지 안의 프로세스만 닿으므로 API 키를 묻지 않는다 |
-| `LlmOs.Display` → `flutter_fb` (PR #33 머지 후) | 프로세스 시작·재시작, 로그 줄. 채팅 데이터는 지나지 않는다 |
+| Flutter → `/tmp/llmos.sock` | 같은 HTTP API. 소켓은 이미지 안의 프로세스만 닿으므로 API 키를 묻지 않는다 |
+| `LlmOs.Display` → `flutter_fb` | 프로세스 시작·재시작, 로그 줄. 채팅 데이터는 지나지 않는다 |
 | `flutter_fb` → 커널 | `/dev/fb0` mmap, evdev 읽기, VT `KDSETMODE`/`KDSKBMODE` |
 
 ## 4. 백엔드 선택
@@ -177,7 +177,7 @@ flowchart TD
     SAVED -->|"없다 (또는 llmos.setup=1)"| FIRST["첫 화면"]
 
     FIRST --> WHO{"어느 화면?"}
-    WHO -->|"Flutter (PR #33 머지 후)"| FPOST["POST /v1/llmos/setup<br/>Unix 소켓이라 토큰 없이 허가"]
+    WHO -->|"Flutter"| FPOST["POST /v1/llmos/setup<br/>Unix 소켓이라 토큰 없이 허가"]
     WHO -->|"콘솔"| CPICK["1 API: URL, 키, 모델 선택<br/>2 내장: 데이터 디스크의 .gguf"]
     FPOST --> SAVE
     CPICK --> SAVE
@@ -195,7 +195,7 @@ flowchart TD
     APPLY -->|gateway| REMOTE["엔진 정지, 요청마다<br/>LlmOs.Upstream이 업스트림으로 전달"]
 ```
 
-네트워크에서 오는 `POST /v1/llmos/setup`은 admin token(`x-llmos-admin-token`, 도구 변경 승인과 같은 것)이 있어야 한다(PR #33 머지 후). 열린 포트로 업스트림 주소와 키를 바꾸지 못하게 하기 위해서다.
+네트워크에서 오는 `POST /v1/llmos/setup`은 admin token(`x-llmos-admin-token`, 도구 변경 승인과 같은 것)이 있어야 한다. 열린 포트로 업스트림 주소와 키를 바꾸지 못하게 하기 위해서다.
 
 - 첫 화면, 저장 형식, `/setup`: [console.md](console.md#first-screen-and-the-saved-choice)
 - 게이트웨이 설정: `LlmOs.Upstream` 모듈 문서, [gates/gate5-gateway.md](gates/gate5-gateway.md)
@@ -225,7 +225,7 @@ flowchart LR
 | 키보드 | i8042, virtio-input | i8042 | 미확인 | **없음** (xHCI·USB HID 없음. 펌웨어 USB 레거시 흉내는 미확인) |
 | 내장 모델 | 있음 | 있음 (검증은 0.5B) | 없음 (NIF에 llama.cpp 없음) | 0.5B (initramfs 안) |
 | 게이트웨이 | 있음 | 있음 | 있음 | 랜이 없어 안 됨 |
-| Flutter GUI (PR #33 머지 후) | 확인 | 확인 | 없음 (x86-64 엔진만) | 미확인 (입력 장치가 없음) |
+| Flutter GUI | 확인 | 확인 | 없음 (x86-64 엔진만) | 미확인 (입력 장치가 없음) |
 
 - riscv64: [riscv.md](riscv.md)
 - N100 실물: [n100-baremetal.md](n100-baremetal.md)
