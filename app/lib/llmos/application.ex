@@ -13,7 +13,7 @@ defmodule LlmOs.Application do
     engine = if LlmOs.Upstream.backend() == :builtin, do: [LlmOs.Engine], else: []
     announce_backend()
 
-    children = engine ++ [
+    children = [LlmOs.Control] ++ engine ++ [
       {Bandit, plug: LlmOs.Router, scheme: :http, ip: {0, 0, 0, 0}, port: port, startup_log: false},
       {Task, &LlmOs.SelfTest.generation/0}
     ]

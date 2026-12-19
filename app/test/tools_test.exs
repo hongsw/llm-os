@@ -301,4 +301,113 @@ defmodule LlmOs.ToolsTest do
       assert {:error, 503, "no model", _} = ToolLoop.run(@q, ["llmos_uptime"], [], backend)
     end
   end
+
+  describe "change tools" do
+    setup do
+      LlmOs.Control.reset()
+      :ok
+    end
+
+    test "never run through run/3" do
+      assert {:error, msg} = Tools.run("llmos_set_generation", ~s({"temperature": 0.1}))
+      assert msg =~ "approves"
+      assert LlmOs.Control.overrides()["temperature"] == nil
+    end
+
+    test "prepare normalizes what small models write, and rejects the rest" do
+      assert {:ok, %{"temperature" => 0.2, "max_tokens" => 300}, summary} =
+               Tools.prepare(
+                 "llmos_set_generation",
+                 ~s({"temperature": "0.2", "max_tokens": 300.0})
+               )
+
+      assert summary =~ "-> 0.2" and summary =~ "-> 300"
+
+      assert {:ok, %{"max_tokens" => 64}, _} =
+               Tools.prepare("llmos_set_generation", ~s({"max_tokens": 64, "temperature": null}))
+
+      for bad <- [
+            ~s({}),
+            ~s({"temperature": 2.5}),
+            ~s({"temperature": -1}),
+            ~s({"max_tokens": 0}),
+            ~s({"max_tokens": 10.5}),
+            ~s({"max_tokens": 5000}),
+            ~s({"top_p": 0.5}),
+            ~s([1]),
+            "not json"
+          ],
+          do: assert({:error, _} = Tools.prepare("llmos_set_generation", bad), bad)
+
+      assert {:error, "nothing to revert" <> _} = Tools.prepare("llmos_revert_generation", "{}")
+    end
+
+    test "apply and revert keep an undo stack" do
+      {:ok, _} = Tools.apply_change("llmos_set_generation", %{"temperature" => 0.3})
+      {:ok, _} = Tools.apply_change("llmos_set_generation", %{"max_tokens" => 100})
+      assert LlmOs.Control.overrides() == %{"temperature" => 0.3, "max_tokens" => 100}
+      {:ok, r} = Tools.apply_change("llmos_revert_generation", %{})
+      assert {"done", true} in r
+      assert LlmOs.Control.overrides() == %{"temperature" => 0.3, "max_tokens" => nil}
+      {:ok, _} = Tools.apply_change("llmos_revert_generation", %{})
+      assert {:error, _} = Tools.apply_change("llmos_revert_generation", %{})
+    end
+
+    test "fill: request values win, overrides fill the gaps" do
+      assert LlmOs.Control.fill(%{"a" => 1}) == %{"a" => 1}
+      LlmOs.Control.set(%{"temperature" => 0.1, "max_tokens" => 50})
+      assert LlmOs.Control.fill(%{}) == %{"temperature" => 0.1, "max_tokens" => 50}
+
+      assert LlmOs.Control.fill(%{"temperature" => 1, "max_completion_tokens" => 9}) ==
+               %{"temperature" => 1, "max_completion_tokens" => 9}
+    end
+
+    test "a turn with a change tool parks whole; approve runs it and continues" do
+      {backend, seen} =
+        scripted([
+          reply("", [
+            {"a", "llmos_memory", "{}"},
+            {"b", "llmos_set_generation", ~s({"temperature": 0.4})}
+          ]),
+          reply("Done: temperature is 0.4.")
+        ])
+
+      tools = ["llmos_memory", "llmos_set_generation"]
+      assert {:approval, parked} = ToolLoop.run(@q, tools, [], backend)
+      assert [%{name: "llmos_set_generation", summary: summary}] = ToolLoop.asks(parked)
+      assert summary =~ "temperature 0.7 -> 0.4" or summary =~ "upstream default -> 0.4"
+      # Nothing ran, nothing changed, the model was asked once.
+      assert ToolLoop.executed(parked) == []
+      assert LlmOs.Control.overrides()["temperature"] == nil
+      assert length(seen.()) == 1
+
+      assert {:ok, r} = ToolLoop.resume(parked, :approve)
+      assert r.message["content"] == "Done: temperature is 0.4."
+
+      assert [
+               %{name: "llmos_memory"},
+               %{name: "llmos_set_generation", approval: "approved", ok: true}
+             ] =
+               r.executed
+
+      assert LlmOs.Control.overrides()["temperature"] == 0.4
+      assert r.usage["prompt_tokens"] == 20
+    end
+
+    test "deny: the model reads that nothing changed" do
+      {backend, seen} =
+        scripted([
+          reply("", [{"b", "llmos_set_generation", ~s({"max_tokens": 10})}]),
+          reply("It was not changed.")
+        ])
+
+      {:approval, parked} = ToolLoop.run(@q, ["llmos_set_generation"], [], backend)
+      {:ok, r} = ToolLoop.resume(parked, :deny)
+      assert [%{approval: "denied", ok: false, result: %{"error" => err}}] = r.executed
+      assert err =~ "nothing was changed"
+      assert LlmOs.Control.overrides()["max_tokens"] == nil
+      [_, {m2, _}] = seen.()
+      assert List.last(m2)["content"] =~ "denied"
+    end
+  end
 end

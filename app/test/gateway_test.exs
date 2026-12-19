@@ -27,6 +27,7 @@ defmodule LlmOs.GatewayTest do
   setup do
     old = System.get_env("KERNEL_CMDLINE")
     cmdline("")
+    LlmOs.Control.reset()
 
     on_exit(fn ->
       if old, do: System.put_env("KERNEL_CMDLINE", old), else: System.delete_env("KERNEL_CMDLINE")
@@ -189,6 +190,10 @@ defmodule LlmOs.GatewayTest do
         "llmos.port=0 llmos.upstream=http://127.0.0.1:#{up}/v1 llmos.upstream_api_key=s3cret"
       )
 
+      # The application starts its own LlmOs.Control; put the tests' one back after.
+      :ok = GenServer.stop(LlmOs.Control)
+      on_exit(fn -> {:ok, _} = GenServer.start(LlmOs.Control, [], name: LlmOs.Control) end)
+
       out =
         capture_io(fn ->
           {:ok, sup} = LlmOs.Application.start(:normal, [])
@@ -199,6 +204,7 @@ defmodule LlmOs.GatewayTest do
 
       assert_received {:children, ids}
       refute LlmOs.Engine in ids
+      assert LlmOs.Control in ids
 
       assert out =~
                "LLMOS backend=gateway upstream=http://127.0.0.1:#{up}/v1 model=- upstream_key=set"
@@ -586,6 +592,231 @@ defmodule LlmOs.GatewayTest do
             do: t["function"]["name"]
 
       assert names == LlmOs.Tools.names()
+    end
+  end
+
+  describe "change tools and approvals" do
+    # Calls llmos_set_generation (or llmos_revert_generation when asked to
+    # revert), then answers with the tool result it got.
+    defmodule ChangeUpstream do
+      @moduledoc false
+      import Plug.Conn
+
+      def init(test), do: test
+
+      def call(conn, test) do
+        {:ok, body, conn} = read_body(conn)
+        req = JSON.decode!(body)
+        send(test, {:round, req})
+        last = List.last(req["messages"])
+        first = hd(req["messages"])["content"]
+
+        call = fn name, args ->
+          %{
+            "role" => "assistant",
+            "content" => nil,
+            "tool_calls" => [
+              %{
+                "id" => "c1",
+                "type" => "function",
+                "function" => %{"name" => name, "arguments" => args}
+              }
+            ]
+          }
+        end
+
+        msg =
+          cond do
+            last["role"] == "tool" ->
+              %{"role" => "assistant", "content" => "got " <> last["content"]}
+
+            first =~ "plain" ->
+              %{"role" => "assistant", "content" => "plain answer"}
+
+            first =~ "revert" ->
+              call.("llmos_revert_generation", "{}")
+
+            first =~ "bad" ->
+              call.("llmos_set_generation", ~s({"temperature": 9}))
+
+            true ->
+              call.("llmos_set_generation", ~s({"temperature": 0.2, "max_tokens": 300}))
+          end
+
+        conn
+        |> put_resp_content_type("application/json")
+        |> send_resp(
+          200,
+          JSON.encode!(%{
+            "id" => "x",
+            "model" => "up-model",
+            "choices" => [%{"index" => 0, "message" => msg, "finish_reason" => "stop"}],
+            "usage" => %{"prompt_tokens" => 7, "completion_tokens" => 3, "total_tokens" => 10}
+          })
+        )
+      end
+    end
+
+    @tools for n <- ~w(llmos_memory llmos_set_generation llmos_revert_generation),
+               do: %{"type" => "function", "function" => %{"name" => n}}
+
+    defp change_gateway(extra \\ "llmos.admin_token=s3cret") do
+      LlmOs.Control.reset()
+      up = serve({ChangeUpstream, self()})
+      cmdline("llmos.upstream=http://127.0.0.1:#{up}/v1 llmos.upstream_model=m " <> extra)
+    end
+
+    defp ask(port, text),
+      do:
+        post(port, %{
+          "messages" => [%{"role" => "user", "content" => text}],
+          "tools" => @tools
+        })
+
+    defp decide(port, id, decision, token \\ nil) do
+      headers = if token, do: [{"x-llmos-admin-token", token}], else: []
+      request(port, "POST", "/v1/llmos/approvals/#{id}", %{"decision" => decision}, headers)
+    end
+
+    defp settings(port),
+      do: JSON.decode!(request(port, "GET", "/v1/llmos/status").body)["settings"]
+
+    test "a change stops for approval; nothing changes until the admin approves", %{port: port} do
+      change_gateway()
+      before = settings(port)
+      assert before["temperature"] == nil and before["changes_applied"] == 0
+
+      res = ask(port, "set it")
+      assert res.status == 200
+      body = JSON.decode!(res.body)
+      [choice] = body["choices"]
+      assert choice["finish_reason"] == "approval_required"
+      refute Map.has_key?(choice["message"], "tool_calls")
+      assert choice["message"]["content"] =~ "temperature upstream default -> 0.2"
+      %{"id" => id, "calls" => [call]} = body["llmos"]["approval"]
+      assert call["name"] == "llmos_set_generation"
+      assert call["arguments"] =~ "0.2"
+
+      # Parked, not applied; one upstream round so far.
+      assert_received {:round, _}
+      refute_received {:round, _}
+      assert %{"temperature" => nil, "pending_approvals" => 1} = settings(port)
+
+      # No token, a wrong token: refused, still parked, still unchanged.
+      assert %{status: 403} = decide(port, id, "approve")
+      assert %{status: 403} = decide(port, id, "approve", "nope")
+
+      assert %{"temperature" => nil, "changes_applied" => 0, "pending_approvals" => 1} =
+               settings(port)
+
+      res = decide(port, id, "approve", "s3cret")
+      assert res.status == 200
+      body = JSON.decode!(res.body)
+      [choice] = body["choices"]
+      assert choice["finish_reason"] == "stop"
+      assert choice["message"]["content"] =~ "changed after approval"
+
+      assert [%{"name" => "llmos_set_generation", "approval" => "approved", "ok" => true}] =
+               body["llmos"]["tool_calls"]
+
+      assert %{
+               "temperature" => 0.2,
+               "max_tokens" => 300,
+               "changes_applied" => 1,
+               "pending_approvals" => 0
+             } = settings(port)
+
+      # Once only.
+      assert %{status: 404} = decide(port, id, "approve", "s3cret")
+    end
+
+    test "approved defaults go into later requests that leave them out", %{port: port} do
+      change_gateway()
+      id = JSON.decode!(ask(port, "set it").body)["llmos"]["approval"]["id"]
+      assert %{status: 200} = decide(port, id, "approve", "s3cret")
+      flush_rounds()
+
+      ask(port, "plain")
+      assert_received {:round, r}
+      assert r["temperature"] == 0.2 and r["max_tokens"] == 300
+
+      # The request's own value wins; the plain proxy path gets the defaults too.
+      post(port, %{"messages" => [%{"role" => "user", "content" => "plain"}], "temperature" => 1})
+      assert_received {:round, r}
+      assert r["temperature"] == 1 and r["max_tokens"] == 300
+    end
+
+    test "deny needs no token, changes nothing, and the model is told", %{port: port} do
+      change_gateway()
+      id = JSON.decode!(ask(port, "set it").body)["llmos"]["approval"]["id"]
+      res = decide(port, id, "deny")
+      assert res.status == 200
+      body = JSON.decode!(res.body)
+      assert hd(body["choices"])["message"]["content"] =~ "denied"
+      assert [%{"approval" => "denied", "ok" => false}] = body["llmos"]["tool_calls"]
+      assert %{"temperature" => nil, "changes_applied" => 0} = settings(port)
+    end
+
+    test "without an admin token nothing can be approved", %{port: port} do
+      change_gateway("")
+      id = JSON.decode!(ask(port, "set it").body)["llmos"]["approval"]["id"]
+      res = decide(port, id, "approve", "anything")
+      assert res.status == 403
+      assert error_of(res)["message"] =~ "no admin token"
+      assert %{"temperature" => nil} = settings(port)
+    end
+
+    test "revert undoes the last approved change, also after approval", %{port: port} do
+      change_gateway()
+      id = JSON.decode!(ask(port, "set it").body)["llmos"]["approval"]["id"]
+      decide(port, id, "approve", "s3cret")
+      assert %{"temperature" => 0.2, "undo_depth" => 1} = settings(port)
+
+      body = JSON.decode!(ask(port, "revert it").body)
+      %{"id" => id, "calls" => [%{"summary" => summary}]} = body["llmos"]["approval"]
+      assert summary =~ "temperature 0.2 -> upstream default"
+      assert %{"temperature" => 0.2} = settings(port)
+
+      assert %{status: 200} = decide(port, id, "approve", "s3cret")
+      assert %{"temperature" => nil, "max_tokens" => nil, "undo_depth" => 0} = settings(port)
+    end
+
+    test "invalid arguments go back to the model; nothing to approve", %{port: port} do
+      change_gateway()
+      body = JSON.decode!(ask(port, "bad").body)
+      [choice] = body["choices"]
+      assert choice["finish_reason"] == "stop"
+      assert choice["message"]["content"] =~ "temperature must be"
+      refute body["llmos"]["approval"]
+      assert %{"pending_approvals" => 0, "changes_applied" => 0} = settings(port)
+    end
+
+    test "nothing to revert is an error for the model, not an approval", %{port: port} do
+      change_gateway()
+      body = JSON.decode!(ask(port, "revert it").body)
+      assert hd(body["choices"])["message"]["content"] =~ "nothing to revert"
+      refute body["llmos"]["approval"]
+    end
+
+    test "decisions are checked", %{port: port} do
+      change_gateway()
+      assert %{status: 404} = decide(port, "apr_nope", "approve", "s3cret")
+      assert %{status: 400} = decide(port, "apr_nope", "maybe")
+    end
+
+    test "the tools route marks the change tools", %{port: port} do
+      data = JSON.decode!(request(port, "GET", "/v1/llmos/tools").body)["data"]
+
+      assert for(d <- data, d["llmos"]["changes_state"], do: d["function"]["name"]) ==
+               ~w(llmos_set_generation llmos_revert_generation)
+    end
+
+    defp flush_rounds do
+      receive do
+        {:round, _} -> flush_rounds()
+      after
+        0 -> :ok
+      end
     end
   end
 end

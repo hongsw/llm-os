@@ -38,6 +38,9 @@ defmodule LlmOs.Engine do
 
   def start_link(opts), do: GenServer.start_link(__MODULE__, opts, name: __MODULE__)
 
+  @doc "Sampling defaults for options a request leaves out (`LlmOs.Control` can override some)."
+  def default_opts, do: @default_opts
+
   @doc """
   Queues a generation for `prompt`.
 

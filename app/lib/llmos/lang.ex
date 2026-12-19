@@ -191,7 +191,15 @@ defmodule LlmOs.Lang do
       "tokens" => "{n} tokens",
       "tokens_per_s" => "{n} tokens/s",
       "prompt" => "prompt {n} tokens (cache reused {r})",
-      "first_token" => "first token {ms} ms"
+      "first_token" => "first token {ms} ms",
+      "approval_needed" => "This change needs an administrator's approval. Nothing has changed yet:",
+      "tools_on" => "Tools",
+      "tool_call" => "tool",
+      "approve" => "Approve",
+      "deny" => "Deny",
+      "admin_token" => "admin token",
+      "approved" => "approved",
+      "denied" => "denied"
     },
     "ko" => %{
       "subtitle" => "이 머신에는 셸이 없습니다. 말을 거는 방법은 이것뿐입니다.",
@@ -209,7 +217,15 @@ defmodule LlmOs.Lang do
       "tokens" => "{n} 토큰",
       "tokens_per_s" => "{n} 토큰/초",
       "prompt" => "프롬프트 {n} 토큰 (캐시 재사용 {r})",
-      "first_token" => "첫 토큰 {ms} ms"
+      "first_token" => "첫 토큰 {ms} ms",
+      "approval_needed" => "이 변경은 관리자 승인이 필요합니다. 아직 아무것도 바뀌지 않았습니다:",
+      "tools_on" => "도구",
+      "tool_call" => "도구",
+      "approve" => "승인",
+      "deny" => "거절",
+      "admin_token" => "관리 토큰",
+      "approved" => "승인됨",
+      "denied" => "거절됨"
     }
   }
 
