@@ -3,7 +3,7 @@
 #
 # Boots build/initramfs.cpio.gz under QEMU. Serial console on stdio
 # (Ctrl-a x quits). Environment:
-#   KERNEL=asterinas|linux   default asterinas
+#   KERNEL=asterinas|linux|linux-min  default asterinas (linux-min: scripts/build-linux-min.sh)
 #   MODE=app|iex             default app
 #   MEM=2G  SMP=2            guest memory and vCPUs
 #   CPU=host                 QEMU -cpu model (KVM); with TCG a fixed model is used
@@ -12,7 +12,7 @@
 #                            mounted on /data when the file exists
 #   DISK=nvme|virtio         how the volume is attached (default: nvme on
 #                            Asterinas, virtio on Linux: the reference Linux
-#                            kernel has no NVMe driver)
+#                            kernel has no NVMe driver; linux-min has both)
 #   BUILD=build
 set -euo pipefail
 cd "$(dirname "$0")/.."
@@ -27,14 +27,15 @@ CPU=${CPU:-$([ "$ACCEL" = kvm ] && echo host,+x2apic || echo Haswell-v4,+x2apic)
 case "$KERNEL" in
   asterinas) KIMG=$BUILD/asterinas/aster-nix-osdk-bin; CMD="console=ttyS0 earlycon loglevel=error ip=dhcp" ;;
   linux)     KIMG=$BUILD/vmlinux-m0;                   CMD="console=ttyS0 quiet loglevel=3 rdinit=/init" ;;
-  *) echo "KERNEL must be asterinas or linux" >&2; exit 2 ;;
+  linux-min) KIMG=$BUILD/vmlinuz-min;                  CMD="console=ttyS0 quiet loglevel=3 rdinit=/init" ;;
+  *) echo "KERNEL must be asterinas, linux or linux-min" >&2; exit 2 ;;
 esac
 [ -s "$KIMG" ] || { echo "missing $KIMG: run scripts/build.sh" >&2; exit 1; }
 [ -s "$BUILD/initramfs.cpio.gz" ] || { echo "missing $BUILD/initramfs.cpio.gz: run scripts/build.sh" >&2; exit 1; }
 
 DATA=()
 if [ -n "$MODEL_IMG" ] && [ -s "$MODEL_IMG" ]; then
-  DISK=${DISK:-$([ "$KERNEL" = linux ] && echo virtio || echo nvme)}
+  DISK=${DISK:-$([ "$KERNEL" = asterinas ] && echo nvme || echo virtio)}
   case "$DISK" in
     nvme)   DEV=(-device nvme,drive=d1,serial=llmos0001) ;;
     virtio) DEV=(-device virtio-blk-pci,drive=d1,disable-legacy=on,disable-modern=off) ;;
