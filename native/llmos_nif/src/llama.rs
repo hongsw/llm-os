@@ -96,7 +96,8 @@ fn meta(h: *const c_void, key: &str) -> String {
     if n < 0 { String::new() } else { err_string(&buf) }
 }
 
-/// `load_mode`: 0 = read into anonymous memory, 1 = mmap, 4 = direct I/O.
+/// `load_mode`: 0 = read into anonymous memory, 1 = mmap, 4 = direct I/O;
+/// OR 0x100 to turn off weight repacking.
 /// `n_threads` 0 = one per online CPU.
 #[rustler::nif(schedule = "DirtyIo")]
 fn llama_load(

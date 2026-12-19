@@ -17,6 +17,12 @@ docker run --rm --platform linux/amd64 -v "$SRC":/src:ro -v "$OUTDIR":/out alpin
   # below is part of the safety contract, so install the extra package too.
   apk add --no-cache e2fsprogs e2fsprogs-extra >/dev/null 2>&1
   mkdir -p /stage/models && cp /src/*.gguf /stage/models/
+  # Pad each GGUF to a multiple of 4096 bytes. Asterinas ext2 rejects an
+  # O_DIRECT read whose length is not block-aligned even at end of file, and
+  # llama.cpp then falls back to buffered reads, which fill a page cache that
+  # Asterinas never reclaims (docs/asterinas-memory.md). llama.cpp ignores
+  # trailing bytes.
+  for f in /stage/models/*.gguf; do s=$(stat -c %s "$f"); truncate -s $(( (s + 4095) / 4096 * 4096 )) "$f"; done
   [ ! -f /src/tokenizer.json ] || cp /src/tokenizer.json /stage/models/
   rm -f "/out/'"$NAME"'"; truncate -s '"$MB"'M "/out/'"$NAME"'"
   mkfs.ext2 -q -F -b 4096 -L '"$LABEL"' -O ^dir_index,^resize_inode,^ext_attr -d /stage "/out/'"$NAME"'"

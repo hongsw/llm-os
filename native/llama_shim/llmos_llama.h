@@ -35,7 +35,10 @@ typedef struct {
 
 /* load_mode: 1 = mmap the GGUF (one copy of the weights, shared with the page
  * cache), 0 = read it into anonymous memory, 4 = llama.cpp direct I/O.
+ * OR LLMOS_LOAD_NO_REPACK to turn off llama.cpp's weight repacking (no
+ * second, anonymous copy of the repackable weights).
  * Returns NULL and fills err. */
+#define LLMOS_LOAD_NO_REPACK 0x100
 llmos_llama *llmos_llama_load(const char *gguf_path, int32_t n_ctx, int32_t n_threads,
                               int32_t load_mode, char *err, int32_t err_len);
 void llmos_llama_free(llmos_llama *m);

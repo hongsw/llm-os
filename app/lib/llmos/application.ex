@@ -13,7 +13,11 @@ defmodule LlmOs.Application do
     engine = if LlmOs.Upstream.backend() == :builtin, do: [LlmOs.Engine], else: []
     announce_backend()
 
-    children = engine ++ [
+    # llmos.memlog=MS: periodic memory lines, started before the engine so
+    # they cover the model load.
+    memlog = if LlmOs.MemLog.enabled?(), do: [LlmOs.MemLog], else: []
+
+    children = memlog ++ engine ++ [
       {Bandit, plug: LlmOs.Router, scheme: :http, ip: {0, 0, 0, 0}, port: port, startup_log: false},
       {Task, &LlmOs.SelfTest.generation/0}
     ]
