@@ -277,6 +277,24 @@ defmodule LlmOs.AppsTest do
     assert conn.status == 502
   end
 
+  test "an exec app runs as its own process and its memory is reported", %{root: root} do
+    dir = Path.join(root, "proc")
+    File.mkdir_p!(Path.join(dir, "bin"))
+    bin = Path.join(dir, "bin/app")
+    # Ends when its stdin closes, as the contract asks.
+    File.write!(bin, "#!/bin/sh\nexec cat > /dev/null\n")
+    File.chmod!(bin, 0o755)
+
+    File.write!(
+      Path.join(dir, "llmos-app.json"),
+      ~s({"llmos_app": 1, "id": "proc", "kind": "exec", "exec": {"path": "bin/app"}})
+    )
+
+    assert [%{id: "proc", state: :running, rss_kb: kb}] = start_apps()
+    if File.exists?("/proc/self/status"), do: assert(is_integer(kb) and kb > 0), else: assert(kb == nil)
+    assert LlmOs.System.rss_kb("no-such-pid") == nil
+  end
+
   test "screens: only local callers may switch, and only to an app with a screen", %{root: root} do
     package(root, "eps", :t_eps, router_source("TEps"))
     start_apps()

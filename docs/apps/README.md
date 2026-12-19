@@ -158,7 +158,7 @@ Go, Rust 같은 다른 언어의 앱은 실행 파일 하나로 낸다.
 | `GET /v1/models` | 지금 답하는 모델 |
 | `GET /v1/llmos/status` | 엔진 상태(`loading`/`ready`/`error`), 메모리, 마지막 생성 속도 |
 | `GET /v1/llmos/tools` | 내장 도구 목록 |
-| `GET /v1/llmos/apps` | 앱 목록과 상태(`running`/`failed`/`restarting`), 화면 유무, 마운트 경로 |
+| `GET /v1/llmos/apps` | 앱 목록과 상태(`running`/`failed`/`restarting`), 화면 유무, 마운트 경로, exec 앱 프로세스의 `rss_kb`(OTP 앱은 `null`: beam.smp를 같이 쓴다) |
 | `POST /v1/llmos/apps/<id>/open` | 그 앱의 화면을 띄운다. 로컬(소켓·루프백)만 |
 | `POST /v1/llmos/screen/home` | 홈 화면으로 돌아간다. 로컬만 |
 | `/apps/<id>/...` | 그 앱의 서버 쪽 |

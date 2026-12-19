@@ -217,7 +217,7 @@ defmodule LlmOs.Apps do
   defp find_port(s, port), do: Enum.find_value(s.apps, fn {id, a} -> a.port == port && id end)
   defp put_app(s, id, a), do: %{s | apps: Map.put(s.apps, id, a)}
 
-  defp public(%{manifest: m, state: st, error: err}) do
+  defp public(%{manifest: m, state: st, error: err} = a) do
     %{
       id: m.id,
       name: m.name,
@@ -228,9 +228,20 @@ defmodule LlmOs.Apps do
       screen: m.screen != nil,
       mount: if((m.kind == :otp and m.otp.plug) || m.kind == :exec, do: "/apps/#{m.id}/"),
       expose: m.expose,
-      license: m.license
+      license: m.license,
+      rss_kb: exec_rss_kb(a[:port])
     }
   end
+
+  # Memory of a running exec app's process; OTP apps share beam.smp's.
+  defp exec_rss_kb(port) when is_port(port) do
+    case Port.info(port, :os_pid) do
+      {:os_pid, pid} -> LlmOs.System.rss_kb(pid)
+      _ -> nil
+    end
+  end
+
+  defp exec_rss_kb(_), do: nil
 
   # --------------------------------------------------------------- starting
 
