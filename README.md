@@ -35,7 +35,7 @@ LLMOS listening port=8080 uptime=4.74
 LLMOS model_ready uptime=16.24 load_ms=11606
 ```
 
-On a machine with a screen and a keyboard, the console now goes further: an `llm-os` logo and aligned stage lines, then, on the first boot, a question (an OpenAI-compatible API, or the model on the data disk), and after that a text chat right on the console. The choice is saved on the data disk, so later boots go straight to the chat. See [docs/console.md](docs/console.md).
+On a machine with a screen and a keyboard, the console now goes further: an `llm-os` logo and aligned stage lines, then, on the first boot, a question (an OpenAI-compatible API, or the model on the data disk), and after that a text chat right on the console. The choice is saved on the data disk, so later boots go straight to the chat. See [docs/console.md](docs/console.md). When the image carries the Flutter screen (the default build) and there is a framebuffer, that screen is drawn by Flutter instead, and the text console is the fallback (`llmos.ui=console` forces it): [docs/flutter-ui.md](docs/flutter-ui.md).
 
 <p align="center"><img src="docs/images/console-vbox-chat-api.png" width="60%" alt="The llm-os console in VirtualBox: logo, boot lines, the first-screen choice, a local answer and an API answer typed on the PS/2 keyboard."></p>
 
@@ -307,7 +307,8 @@ Nearby, but different: [Unikraft](https://github.com/unikraft/unikraft) builds u
 |---|---|
 | [Performance on an Intel N100](docs/perf-nucboxg3.md): llm-os, llama.cpp, Ollama, llamafile | English |
 | [VirtualBox on Windows](docs/virtualbox.md) | English |
-| [The console](docs/console.md): boot screen, first screen, chat, keyboard input | English, Korean summary |
+| [The Flutter screen](docs/flutter-ui.md): the GUI drawn straight on the framebuffer, release AOT engine, VirtualBox captures | Korean |
+| [The console](docs/console.md): boot screen, first screen, chat, keyboard input (the fallback screen) | English, Korean summary |
 | [Kernel patches](builder/asterinas-patches/README.md) and [Asterinas upstream notes](docs/asterinas-upstream-validation.md) | English |
 | [Plan and phase 1 results](docs/PLAN.md) | Korean |
 | [Layers](docs/LAYERS.md): what is the kernel, the driver and the shell | Korean |

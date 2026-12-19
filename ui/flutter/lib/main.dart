@@ -34,6 +34,7 @@ const _strings = {
     'offline': 'API not answering yet',
     'in_use': 'in use on this boot',
     'cannot_switch': 'This boot is set to %s (llmos.backend=). Starting the chat with it.',
+    'needs_upstream': 'No gateway address yet: enter it once on the console (/setup). Starting the chat with %s.',
     'thinking': '…',
   },
   'ko': {
@@ -49,6 +50,7 @@ const _strings = {
     'offline': 'API 응답 대기 중',
     'in_use': '이번 부팅에서 사용 중',
     'cannot_switch': '이번 부팅은 %s 로 설정되어 있습니다 (llmos.backend=). 그대로 대화를 시작합니다.',
+    'needs_upstream': '게이트웨이 주소가 아직 없습니다. 콘솔의 /setup에서 한 번 입력하세요. %s 로 대화를 시작합니다.',
     'thinking': '…',
   },
 };
@@ -137,10 +139,13 @@ class _LlmOsAppState extends State<LlmOsApp> {
   Future<void> _start() async {
     final want = choice == 0 ? 'builtin' : 'gateway';
     note = null;
-    if (status.state != 'offline' && want != status.backend) {
+    // Saved even when it is already the running backend, so that the console
+    // and the next boot see the choice too (LlmOs.Setup).
+    if (status.state != 'offline') {
       final err = await widget.api.chooseBackend(want);
-      if (err != null) {
-        note = t('cannot_switch').replaceFirst('%s', t(status.backend));
+      if (err != null && !(err == 'fixed' && want == status.backend)) {
+        final key = err == 'no_upstream' ? 'needs_upstream' : 'cannot_switch';
+        note = t(key).replaceFirst('%s', t(status.backend));
       }
       await _refresh();
     }

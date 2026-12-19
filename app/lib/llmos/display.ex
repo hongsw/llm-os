@@ -1,9 +1,16 @@
 defmodule LlmOs.Display do
   @moduledoc """
-  Starts the Flutter screen (`native/flutter_fb`, docs/flutter-ui.md) when the
-  boot asks for it with `llmos.ui=flutter` and the image carries it under
-  `/opt/flutter`. Otherwise this is not started at all, and the console and
-  the web chat are what they were.
+  Starts the Flutter screen (`native/flutter_fb`, docs/flutter-ui.md), the
+  machine's GUI: when the image carries it under `/opt/flutter` and there is
+  a framebuffer, Flutter draws the first screen, the backend choice and the
+  chat. The boot log and logo stay on the text console until its first frame.
+
+  The text console (`LlmOs.Console`) is the fallback. It is what the screen
+  shows when there is no framebuffer or no `/opt/flutter`, with
+  `llmos.ui=console` on the kernel command line, and when the screen fails
+  to start three times in a row without drawing a frame (it then gives the VT
+  back in text mode on exit). The console keeps running on the serial port
+  either way.
 
   The screen is a separate OS process. It is a client of the same HTTP API as
   everything else (`LlmOs.Router`), so nothing here passes chat data; this
@@ -26,6 +33,7 @@ defmodule LlmOs.Display do
   @root "/opt/flutter"
   @socket "/tmp/llmos.sock"
   @restart_ms 3_000
+  @max_failures 3
 
   def child_spec(_), do: %{id: __MODULE__, start: {__MODULE__, :start_link, []}}
 
@@ -54,9 +62,16 @@ defmodule LlmOs.Display do
     end
   end
 
+  @doc """
+  Does this boot get the Flutter screen? `llmos.ui=console` (or `off`) says
+  no; otherwise yes when `/opt/flutter` and the framebuffer are there.
+  """
   def enabled? do
-    LlmOs.Cmdline.get("llmos.ui") == "flutter" and File.exists?(Path.join(@root, "flutter_fb"))
+    LlmOs.Cmdline.get("llmos.ui", "flutter") not in ["console", "off"] and
+      File.exists?(Path.join(@root, "flutter_fb")) and File.exists?(fb())
   end
+
+  defp fb, do: LlmOs.Cmdline.get("llmos.ui_fb", "/dev/fb0")
 
   def start_link, do: GenServer.start_link(__MODULE__, nil, name: __MODULE__)
 
@@ -66,7 +81,7 @@ defmodule LlmOs.Display do
   @impl true
   def init(nil) do
     send(self(), :start)
-    {:ok, %{port: nil, starts: 0}}
+    {:ok, %{port: nil, starts: 0, drawn: false, failures: 0}}
   end
 
   @impl true
@@ -83,8 +98,9 @@ defmodule LlmOs.Display do
         "--icu",
         Path.join(@root, "icudtl.dat"),
         "--fb",
-        LlmOs.Cmdline.get("llmos.ui_fb", "/dev/fb0")
+        fb()
       ] ++
+        aot() ++
         if(LlmOs.Cmdline.get("llmos.ui_stats") == "1", do: ["--stats"], else: []) ++
         engine_switches()
 
@@ -101,7 +117,7 @@ defmodule LlmOs.Display do
 
     IO.puts("LLMOS ui=flutter started uptime=#{LlmOs.System.uptime()}")
     Process.send_after(self(), {:memory, port}, 20_000)
-    {:noreply, %{state | port: port, starts: state.starts + 1}}
+    {:noreply, %{state | port: port, starts: state.starts + 1, drawn: false}}
   end
 
   # One line with the screen's memory, once it has settled (docs/flutter-ui.md).
@@ -125,13 +141,24 @@ defmodule LlmOs.Display do
 
   def handle_info({port, {:data, {_, line}}}, %{port: port} = state) do
     IO.puts("LLMOS ui | " <> line)
-    {:noreply, state}
+    drawn = state.drawn or String.contains?(line, "] first frame ")
+    {:noreply, %{state | drawn: drawn, failures: if(drawn, do: 0, else: state.failures)}}
   end
 
   def handle_info({port, {:exit_status, code}}, %{port: port} = state) do
-    IO.puts("LLMOS ui=flutter exited status=#{code}; again in #{@restart_ms} ms")
-    Process.send_after(self(), :start, @restart_ms)
-    {:noreply, %{state | port: nil}}
+    failures = if state.drawn, do: 0, else: state.failures + 1
+
+    if failures >= @max_failures do
+      IO.puts(
+        "LLMOS ui=flutter exited status=#{code}; #{failures} starts without a frame, the console keeps the screen"
+      )
+
+      {:noreply, %{state | port: nil, failures: failures}}
+    else
+      IO.puts("LLMOS ui=flutter exited status=#{code}; again in #{@restart_ms} ms")
+      Process.send_after(self(), :start, @restart_ms)
+      {:noreply, %{state | port: nil, failures: failures}}
+    end
   end
 
   def handle_info(_, state), do: {:noreply, state}
@@ -143,6 +170,13 @@ defmodule LlmOs.Display do
   def handle_call({:key, msg}, _from, %{port: port} = state) do
     Port.command(port, msg <> "\n")
     {:reply, :ok, state}
+  end
+
+  # A release image carries the app compiled ahead of time (app.so) and a
+  # release engine; a debug image runs kernel_blob.bin from the assets.
+  defp aot do
+    app = Path.join(@root, "app.so")
+    if File.exists?(app), do: ["--aot", app], else: []
   end
 
   # The debug (JIT) engine would otherwise open a Dart VM service port.

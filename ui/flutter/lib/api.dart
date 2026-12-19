@@ -65,21 +65,47 @@ class Api {
     }
   }
 
-  /// Asks the OS to switch who answers. The route is the one agreed with the
-  /// console first screen (docs/flutter-ui.md); a 404 means this image cannot
-  /// switch at run time and the boot setting (llmos.backend=) decides.
+  /// Asks the OS to switch who answers, through the backend choice the
+  /// console first screen also uses (`GET`/`POST /v1/llmos/setup`,
+  /// LlmOs.SetupApi). Returns null on success, else why not:
+  /// `fixed` (the kernel command line chooses, or this image has no run-time
+  /// choice), `no_upstream` (gateway wanted but no address is known; the
+  /// console's /setup asks for it), or an error text.
   Future<String?> chooseBackend(String backend) async {
     try {
-      final req = await _http.postUrl(base.resolve('/v1/llmos/backend'));
-      req.headers.contentType = ContentType.json;
-      req.write(jsonEncode({'backend': backend}));
-      final res = await req.close();
-      await res.drain<void>();
-      if (res.statusCode >= 200 && res.statusCode < 300) return null;
-      return 'HTTP ${res.statusCode}';
+      final (code, setup) = await _json('GET', '/v1/llmos/setup');
+      if (code == 404 || code == 501) return 'fixed';
+      if (code != 200 || setup is! Map) return 'HTTP $code';
+      if (setup['configured_by'] == 'cmdline') return 'fixed';
+      final cur = setup['current'] is Map ? setup['current'] as Map : const {};
+      final body = <String, Object?>{'backend': backend};
+      if (cur['lang'] != null) body['lang'] = cur['lang'];
+      if (backend == 'gateway') {
+        if (cur['backend'] != 'gateway' || cur['upstream'] == null) return 'no_upstream';
+        body['upstream'] = cur['upstream'];
+        if (cur['model'] != null) body['model'] = cur['model'];
+      }
+      final (post, _) = await _json('POST', '/v1/llmos/setup', body);
+      if (post == 409) return 'fixed';
+      return post == 200 ? null : 'HTTP $post';
     } catch (e) {
       return '$e';
     }
+  }
+
+  Future<(int, Object?)> _json(String method, String path, [Object? body]) async {
+    final req = await _http.openUrl(method, base.resolve(path));
+    if (body != null) {
+      req.headers.contentType = ContentType.json;
+      req.add(utf8.encode(jsonEncode(body)));
+    }
+    final res = await req.close();
+    final text = await res.transform(utf8.decoder).join();
+    Object? data;
+    try {
+      data = jsonDecode(text);
+    } catch (_) {}
+    return (res.statusCode, data);
   }
 
   /// Streams one answer. Cancel with [cancel]; the server stops generating

@@ -2,9 +2,16 @@ defmodule LlmOs.DisplayTest do
   use ExUnit.Case, async: false
   import Plug.Test
 
-  test "no screen unless the boot asks for it" do
+  test "no screen without /opt/flutter, or when the boot asks for the console" do
     refute LlmOs.Display.enabled?()
     assert LlmOs.Display.children() == []
+    System.put_env("KERNEL_CMDLINE", "llmos.ui=console")
+
+    try do
+      refute LlmOs.Display.enabled?()
+    after
+      System.delete_env("KERNEL_CMDLINE")
+    end
   end
 
   test "the API socket's router skips the network API key" do

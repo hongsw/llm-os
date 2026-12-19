@@ -18,14 +18,19 @@
 // file (--snapshot), which is how the app is checked on a build host.
 //
 // The text console shares the framebuffer. Like an X server, flutter_fb puts
-// the active virtual terminal into graphics mode (KDSETMODE KD_GRAPHICS) so the
-// kernel stops drawing text over the app, and turns the VT's own keyboard
+// the active virtual terminal into graphics mode (KDSETMODE KD_GRAPHICS) so
+// the kernel stops drawing text over the app, and turns the VT's own keyboard
 // handling off (KDSKBMODE K_OFF) so typing is not also echoed by the tty. Both
-// are restored on exit. --keep-console skips this.
+// are restored on exit. This happens at the first frame, so the boot log and
+// logo stay on screen until the app can replace them. --keep-console skips it.
 //
-// Usage: flutter_fb --assets DIR --icu FILE [--fb /dev/fb0] [--snapshot F.ppm]
+// Usage: flutter_fb --assets DIR --icu FILE [--aot APP.so] [--fb /dev/fb0] [--snapshot F.ppm]
 //                   [--size WxH] [--ratio R] [--headless] [--exit-after-ms N]
 //                   [--keep-console] [--stats] [-- engine switches...]
+//
+// --aot loads the app compiled ahead of time (gen_snapshot ELF); it needs a
+// release or profile libflutter_engine.so. Without it the engine must be a
+// debug (JIT) build that runs kernel_blob.bin from the assets.
 //
 // Threads: every engine call that is not explicitly thread-safe happens on the
 // main thread, which is also the platform task runner (a small timed queue).
@@ -138,11 +143,16 @@ static void write_ppm(void) {
 }
 
 static uint64_t frames;
+static bool want_graphics;  // take the VT at the first frame (not --keep-console)
+static void console_graphics(void);
 
 // Engine raster thread. The buffer is kN32 (B,G,R,A in memory on x86).
 static bool present(void *user, const void *alloc, size_t row_bytes, size_t height) {
   (void)user;
   const uint8_t *src = alloc;
+  // The boot log and logo stay on the text console until there is a frame
+  // to replace them; only then is the VT put into graphics mode.
+  if (frames == 0 && want_graphics) console_graphics();
   size_t w = row_bytes / 4;
   if (w > fb.width) w = fb.width;
   if (height > fb.height) height = fb.height;
@@ -469,7 +479,8 @@ static void on_log(const char *tag, const char *message, void *user) {
 }
 
 static void usage(void) {
-  fputs("usage: flutter_fb --assets DIR --icu FILE [--fb DEV] [--headless] [--snapshot F.ppm]\n"
+  fputs("usage: flutter_fb --assets DIR --icu FILE [--aot APP.so] [--fb DEV] [--headless]\n"
+        "                  [--snapshot F.ppm]\n"
         "                  [--size WxH] [--ratio R] [--exit-after-ms N] [--keep-console]\n"
         "                  [--stats] [-- engine switches]\n",
         stderr);
@@ -477,7 +488,7 @@ static void usage(void) {
 }
 
 int main(int argc, char **argv) {
-  const char *assets = NULL, *icu = NULL, *fbdev = "/dev/fb0";
+  const char *assets = NULL, *icu = NULL, *aot = NULL, *fbdev = "/dev/fb0";
   bool headless = false, keep_console = false, stats = false;
   uint32_t w = 800, h = 600;
   double ratio = 1.0;
@@ -490,6 +501,7 @@ int main(int argc, char **argv) {
     const char *v = i + 1 < argc ? argv[i + 1] : NULL;
     if (!strcmp(a, "--assets") && v) assets = argv[++i];
     else if (!strcmp(a, "--icu") && v) icu = argv[++i];
+    else if (!strcmp(a, "--aot") && v) aot = argv[++i];
     else if (!strcmp(a, "--fb") && v) fbdev = argv[++i];
     else if (!strcmp(a, "--snapshot") && v) fb.snapshot = argv[++i];
     else if (!strcmp(a, "--size") && v) { sscanf(argv[++i], "%ux%u", &w, &h); }
@@ -511,7 +523,7 @@ int main(int argc, char **argv) {
   }
   if (fb.snapshot) fb.shadow = calloc((size_t)fb.width * fb.height, 4);
   if (!headless) open_keyboards();
-  if (fb.mem && !keep_console) console_graphics();
+  want_graphics = fb.mem && !keep_console;
 
   runner.main = pthread_self();
   runner.wake = eventfd(0, EFD_NONBLOCK | EFD_CLOEXEC);
@@ -544,6 +556,24 @@ int main(int argc, char **argv) {
       .log_tag = "llmos_ui",
       .channel_update_callback = on_channel_update,
   };
+
+  // A release (AOT) engine runs compiled code from an ELF made by
+  // gen_snapshot (docs/flutter-ui.md, "release AOT"); a debug engine ignores
+  // this and runs kernel_blob.bin from the assets.
+  FlutterEngineAOTData aot_data = NULL;
+  if (aot) {
+    if (!FlutterEngineRunsAOTCompiledDartCode()) {
+      logf_("--aot given but this engine is not a release/profile build");
+      return 1;
+    }
+    FlutterEngineAOTDataSource src = {.type = kFlutterEngineAOTDataSourceTypeElfPath,
+                                      .elf_path = aot};
+    if (FlutterEngineCreateAOTData(&src, &aot_data) != kSuccess) {
+      logf_("cannot load AOT ELF %s", aot);
+      return 1;
+    }
+    args.aot_data = aot_data;
+  }
 
   FlutterEngineResult r = FlutterEngineRun(FLUTTER_ENGINE_VERSION, &rc, &args, NULL, &engine);
   if (r != kSuccess || !engine) {
