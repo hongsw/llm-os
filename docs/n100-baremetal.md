@@ -8,32 +8,38 @@
 
 | 장치 | Asterinas 지원(고정 `ec5bb9e` + 패치, 최신 main `5fecf53`) | 실물에서 쓰려면 |
 |---|---|---|
-| 부팅(UEFI, USB) | GRUB EFI → Multiboot2로 커널 진입. QEMU+OVMF에서 USB 장치로 부팅 **확인** | 펌웨어에서 Secure Boot 끄기(서명 없는 GRUB). 아래 [Secure Boot와 BitLocker](#secure-boot와-bitlocker) |
+| 부팅(UEFI, USB) | GRUB EFI → Multiboot2로 커널 진입. QEMU+OVMF에서 USB 장치로 부팅 **확인** | NucBox G3는 Secure Boot가 이미 꺼져 있고 BitLocker도 꺼져 있다(**확인**). 펌웨어 설정을 바꿀 필요 없이 일회성 부팅 메뉴에서 USB를 고르면 된다. 아래 [Secure Boot와 BitLocker](#secure-boot와-bitlocker) |
 | 화면 | 펌웨어(GOP) 프레임버퍼 + 콘솔 미러(`9006`). QEMU+OVMF 화면 **확인** | 실물 GOP 해상도에서 되는지 **추정**(될 것) |
-| 유선 랜 | **없음.** 네트워크 드라이버는 virtio-net과 ENA(AWS, 업스트림 패치)뿐. 최신 main도 같다 | 실물 NIC 드라이버를 새로 써야 함. 2~3주 추정 |
-| Wi-Fi | **없음** | 범위 밖(펌웨어 로딩·802.11 스택). 키오스크는 유선으로 |
-| USB 키보드·터치 | **없음.** xHCI·USB 코어·HID 모두 없다. 입력은 i8042(PS/2)와 virtio-input뿐 | xHCI + USB HID 드라이버. 3~6주 추정. 펌웨어의 USB 레거시(i8042 흉내)로 키보드가 될 가능성은 있음(**추정**, 실물 확인) |
+| 유선 랜(Intel I226-V, `8086:125C`) | **없음.** 네트워크 드라이버는 virtio-net과 ENA(AWS, 업스트림 패치)뿐. 최신 main도 같다 | `igc` 계열 드라이버를 새로 써야 함. 2~3주 추정 |
+| Wi-Fi | 장치 자체가 없다(**확인**) | 해당 없음. 키오스크는 유선으로 |
+| USB 키보드·터치(xHCI `8086:54ED`, `8086:464E`) | **없음.** xHCI·USB 코어·HID 모두 없다. 입력은 i8042(PS/2)와 virtio-input뿐 | xHCI + USB HID 드라이버. 3~6주 추정. 지금 붙은 입력은 Logitech 무선 수신기(키보드+터치패드) 하나이고 터치스크린은 없다(**확인**). 펌웨어의 USB 레거시(i8042 흉내)로 키보드가 될 가능성은 있음(**추정**, 실물 확인) |
 | USB 저장장치 | **없음** | 그래서 모델을 initramfs에 넣는다(아래) |
-| 오디오 | **없음.** HDA 컨트롤러·코덱 드라이버 없음 | HDA + 코덱 + 출력 경로. 2~4주 추정 |
-| NVMe(내장 SSD) | 있음 | **쓰지 않는다.** 내장 SSD는 Windows다 |
+| 오디오(HDA `8086:54C8` + HDMI/DP 코덱, USB 오디오) | **없음.** HDA 컨트롤러·코덱·USB 오디오 드라이버 없음 | 아날로그 코덱이 없어 HDA 경로는 모니터 스피커(HDMI/DP 오디오)뿐이다(**확인**). 지금 쓰는 스피커·마이크는 USB 오디오 장치다. 어느 쪽이든 2~4주 추정, USB 오디오는 xHCI가 먼저 |
+| NVMe(내장 SSD, BIWIN AP443 512GB) | 있음 | **쓰지 않는다.** 내장 SSD는 Windows다 |
 
 결론: **지금 상태로 실물에서 되는 것은 부팅, 화면, 0.5B 내장 추론까지다.** 랜 드라이버가 없어서 게이트웨이 모드도, 다른 기계에서 `/healthz`로 재는 것도, 채팅 페이지도 안 된다. USB 입력이 없어서 화면 앞의 사람도 입력할 수 없다. 실물에서 볼 수 있는 것은 화면에 찍히는 부팅 로그와 selftest(부팅 직후 한 번 생성) 결과다. 키오스크로 쓰려면 최소 **실물 랜 드라이버**와 **xHCI + USB HID**가 필요하다.
 
 ## 1. NucBox G3 장치 목록
 
-**미수집.** Windows에서 읽기 전용으로 모으는 PowerShell(`Get-PnpDevice`, `Get-NetAdapter`, 펌웨어 모드, Secure Boot, BitLocker, TPM, 디스크)을 DureClaw `builder@ci-win` 앞으로 큐에 넣었지만, 2026-12-18 작업 시간 동안 NucBoxG3 노드가 서버에 접속하지 않아 실행되지 않았다(태스크 `n100-inv-1`, `n100-inv-2`). 노드가 붙으면 결과로 아래 표를 채운다.
+2026-12-19 07:55(KST)에 DureClaw `builder@ci-win`(NucBoxG3)에서 PowerShell로 읽기만 해서 모았다(태스크 `n100-inv-1`, `n100-inv-2`, `n100-inv-3`). 데몬은 관리자 권한이 없다(`IsInRole(Administrator)` False). 그래서 `Confirm-SecureBootUEFI`, `manage-bde -status`, `Get-Tpm`은 "접근 거부"였고, 같은 정보를 관리자 없이 읽히는 곳(레지스트리, 셸 속성, `tpmtool`)에서 다시 읽었다. 아래는 모두 **확인**이다.
 
-| 항목 | 값 | 출처 |
+| 항목 | 값 | 어디서 읽었나 |
 |---|---|---|
-| 모델, CPU, RAM | GMKtec NucBox G3, Intel N100 4코어 4스레드, 15.7 GiB | [virtualbox.md](virtualbox.md) 2026-12-18 WMI(**확인**, 이전 측정) |
-| GPU | Intel UHD Graphics | 같음 |
-| 유선 랜 칩 | 미수집 | |
-| Wi-Fi | 미수집 | |
-| 오디오 코덱 | 미수집 | |
-| USB 컨트롤러 | 미수집(N100 PCH의 xHCI로 **추정**) | |
-| 저장장치 | 미수집(내장 NVMe SSD 1개로 **추정**) | |
-| 펌웨어 모드, Secure Boot | 미수집(Windows 11이므로 UEFI, Secure Boot 켜짐으로 **추정**) | |
-| BitLocker | 미수집 | |
+| 모델, 펌웨어 | GMKtec NucBox G3, AMI BIOS `GMK_G3`(2024-10-10) | `Win32_ComputerSystem`, `Win32_BIOS` |
+| CPU, RAM | Intel N100 4코어 4스레드, 16,906,801,152바이트(15.7 GiB) | `Win32_Processor`, `Win32_ComputerSystem` |
+| 부팅 모드 | UEFI | `$env:firmware_type` |
+| Secure Boot | **꺼짐** | `HKLM\SYSTEM\CurrentControlSet\Control\SecureBoot\State` `UEFISecureBootEnabled=0` |
+| BitLocker(C:) | **꺼짐** | 셸 속성 `System.Volume.BitLockerProtection=2`(2 = 꺼짐) |
+| TPM | TPM 2.0, Intel(펌웨어 TPM), 초기화됨. `Bitlocker PCR7 Binding State: Binding Not Possible` | `tpmtool getdeviceinformation`, PnP `ACPI\MSFT0101` |
+| 유선 랜 | Intel Ethernet Controller I226-V, `PCI\VEN_8086&DEV_125C`, 1 Gbps 링크 연결됨. 하나뿐 | `Get-NetAdapter`, `Get-PnpDevice` |
+| Wi-Fi, 블루투스 | 장치 없음. 소프트웨어 `Bluetooth` 라디오 항목만 상태 Unknown으로 남아 있음 | `Get-PnpDevice` |
+| GPU | Intel UHD Graphics, `8086:46D1`. Windows에서 1920x1080 | `Win32_VideoController` |
+| 모니터 | LG HDR WFHD(`GSM7714`) | `WmiMonitorID` |
+| 오디오 | HDA 컨트롤러 `8086:54C8`, 코덱은 HDMI/DP 디스플레이 오디오(`HDAUDIO …VEN_8086&DEV_281C`)뿐. USB 오디오+HID 장치 `0573:1573`(스피커·마이크) | `Get-PnpDevice`, `Win32_SoundDevice` |
+| USB 컨트롤러 | xHCI 두 개: `8086:54ED`(PCH, USB 3.1), `8086:464E`(CPU 쪽 Type-C, USB 3.2) | `Get-PnpDevice` |
+| 입력 | Logitech 무선 수신기 `046D:C548`(키보드, 마우스, 터치패드). 터치스크린 없음. ACPI `INTC1070`(Intel HID 이벤트 필터, 전원 등 버튼) | `Get-PnpDevice` |
+| 저장장치 | 디스크 0: BIWIN AP443 512GB SSD, NVMe(`1DEE:5216`), GPT, 부팅·시스템 디스크. SATA AHCI 컨트롤러(`8086:54D3`)는 있지만 붙은 디스크 없음. USB 메모리 없음 | `Get-Disk`, `Get-PnpDevice` |
+| 그 밖 | Hyper-V(WSL), VirtualBox Host-Only 어댑터, Tailscale | `Get-NetAdapter` |
 
 부팅 이미지 쪽에서도 장치를 볼 수 있다. ENA 드라이버(업스트림 패치 `0005`)는 자기가 차지하지 못한 PCI 장치를 `ena:   00:1f.3 8086:2930 class 0c/05/00`처럼 전부 찍는다. 이 줄이 화면에 미러되므로, 실물 첫 부팅 사진에서 실물 랜·xHCI·HDA의 PCI ID를 그대로 읽을 수 있다.
 
@@ -63,7 +69,7 @@
 
 | 작업 | 규모 추정 | 기간 추정 | 개발 환경 |
 |---|---|---|---|
-| 실물 랜(Intel I226 `igc` 또는 Realtek RTL8125 계열 중 실제 칩) | 1.5k~2.5k줄. 큐 한 쌍, MSI-X 또는 INTx, PHY 링크 대기 | 2~3주 | QEMU에 같은 칩 에뮬레이션이 없다(`igb`, `e1000e`, `rtl8139`만). **실물이 있어야 개발할 수 있다**. 실물 디버깅은 화면 로그뿐이라 더 느리다 |
+| 실물 랜(Intel I226-V, Linux의 `igc`에 해당) | 1.5k~2.5k줄. 큐 한 쌍, MSI-X 또는 INTx, PHY 링크 대기 | 2~3주 | QEMU에 같은 칩 에뮬레이션이 없다(`igb`, `e1000e`, `rtl8139`만). **실물이 있어야 개발할 수 있다**. 실물 디버깅은 화면 로그뿐이라 더 느리다 |
 | xHCI + USB 코어 + HID 키보드(부트 프로토콜) | 3k~5k줄 | 3~6주 | QEMU `qemu-xhci` + `usb-kbd`로 먼저 개발 가능 |
 | HID 터치(멀티터치 리포트 디스크립터 파싱) | +1k줄 | +1~2주 | QEMU `usb-tablet`(절대 좌표) 일부 |
 | USB 저장장치(BOT/SCSI) | +1k줄 | +1주 | QEMU `usb-storage`. 있으면 모델을 USB 파티션에 둘 수 있다 |
@@ -157,27 +163,27 @@ QEMU 시작부터 초, GRUB 메뉴 대기 5초 포함:
 
 ### Secure Boot와 BitLocker
 
-`grub-mkrescue`의 EFI GRUB은 서명이 없어서 Secure Boot가 켜져 있으면 펌웨어가 거부한다. 배포판의 서명된 shim+GRUB은 Secure Boot에서 `multiboot2`를 막으므로 대안이 아니다. 따라서 **Secure Boot를 잠시 꺼야 한다.**
+`grub-mkrescue`의 EFI GRUB은 서명이 없어서 Secure Boot가 켜져 있으면 펌웨어가 거부한다. 배포판의 서명된 shim+GRUB은 Secure Boot에서 `multiboot2`를 막으므로 대안이 아니다.
 
-Windows가 BitLocker(TPM)를 쓰면, Secure Boot 상태가 바뀐 채로 Windows를 부팅할 때 **BitLocker 복구 키를 요구한다.** 그래서 순서가 중요하다.
+NucBox G3는 **Secure Boot가 이미 꺼져 있고 BitLocker도 꺼져 있다**(1절, **확인**). 그래서 이번 시험에서는 펌웨어 설정을 바꾸지 않는다. BitLocker 복구 키를 요구받을 걱정도 없다. 둘 중 하나라도 나중에 켜지면 아래가 다시 필요하다.
 
-1. 장치 목록 수집 결과로 BitLocker 보호 상태를 먼저 확인한다(`manage-bde -status C:`, 읽기 전용).
-2. BitLocker가 켜져 있으면 주인이 **복구 키를 손에 들고 있어야** 하고, 시험 전에 주인이 `manage-bde -protectors -disable C: -RebootCount 2`(보호 일시 중지)를 할지 결정한다. 이 문서의 작업자는 하지 않는다.
-3. 시험 뒤 Secure Boot를 다시 켜고 Windows가 복구 키 없이 부팅되는지 확인한다.
+- Secure Boot가 켜져 있으면 시험 동안 꺼야 한다.
+- BitLocker(TPM)가 켜진 채로 Secure Boot 상태가 바뀌면 다음 Windows 부팅에서 복구 키를 요구한다. 주인이 복구 키를 들고 있거나 시험 전에 보호를 일시 중지(`manage-bde -protectors -disable C: -RebootCount 2`)해야 한다. 이 문서의 작업자는 하지 않는다.
+
+시험 직전에 두 값을 한 번 더 읽어 그대로인지 확인한다(관리자 없이: 레지스트리 `UEFISecureBootEnabled`, 셸 속성 `System.Volume.BitLockerProtection`).
 
 ### 사람이 기계 앞에서 할 일(안)
 
-1. Windows에서 USB 메모리(8 GB 이상, 지워도 되는 것)를 꽂는다. 쓰기 전에 `Get-Disk`로 **USB 버스(`BusType USB`)이고 크기가 맞는 디스크 번호**인지 확인한다. 내장 SSD(`BusType NVMe`, `IsBoot True`)는 절대 고르지 않는다.
+1. Windows에서 USB 메모리(8 GB 이상, 지워도 되는 것)를 꽂는다. 쓰기 전에 `Get-Disk`로 **USB 버스(`BusType USB`)이고 크기가 맞는 디스크 번호**인지 확인한다. 지금 이 기계의 디스크는 0번 하나(BIWIN AP443 512GB, NVMe, 부팅 디스크)뿐이므로, USB를 꽂은 뒤 새로 생긴 번호가 그 USB다. **0번은 절대 고르지 않는다.**
 2. `llmos-usb.iso`를 그 USB에 통째로 쓴다(Rufus "DD 이미지 모드" 또는 `dd`). 파티션 쓰기 아님.
-3. 재부팅하며 펌웨어 설정(GMKtec AMI는 보통 `Del`)에서 Secure Boot를 끈다. 부팅 순서는 **바꾸지 않고**, 일회성 부팅 메뉴(보통 `F7`)에서 USB를 고른다(**추정**, 키는 실물에서 확인).
+3. 재부팅하며 일회성 부팅 메뉴(GMKtec AMI는 보통 `F7`, **추정**, 키는 실물에서 확인)에서 USB를 고른다. Secure Boot는 이미 꺼져 있으므로 펌웨어 설정과 부팅 순서는 **바꾸지 않는다.**
 4. GRUB 메뉴에서 1번(built-in, selftest on screen)을 고르고 화면을 영상으로 찍는다. 이어서 0번으로도 한 번.
-5. 점검: 화면(로그가 보이는지, 해상도), PCI 목록 줄(랜·xHCI·HDA ID), USB 키보드 입력(레거시 흉내로 되는지), 랜(현재 드라이버가 없어 DHCP 실패가 정상).
-6. 전원 버튼으로 끄고(ACPI S5, 업스트림 패치 `0008`), USB를 뺀 뒤 펌웨어에서 Secure Boot를 다시 켜고 Windows로 돌아오는지 확인한다.
+5. 점검: 화면(LG 모니터에 로그가 보이는지, 해상도), PCI 목록 줄(1절의 `8086:125C`, `8086:54ED`, `8086:464E`, `8086:54C8`이 미할당으로 찍히는지), Logitech 수신기 키보드 입력(레거시 흉내로 되는지), 랜(현재 드라이버가 없어 DHCP 실패가 정상).
+6. 전원 버튼으로 끄고(ACPI S5, 업스트림 패치 `0008`), USB를 뺀 뒤 다시 켜서 Windows로 돌아오는지, `builder@ci-win`이 DureClaw에 다시 붙는지 확인한다.
 
 랜과 USB 입력 드라이버가 없으므로 게이트웨이 첫 토큰(4090 vLLM), 다른 기계에서의 `/healthz`, 오디오는 이번 실물 시험에서 **측정할 수 없다.** 실물에서 잴 수 있는 것은 0.5B 내장 모드의 selftest(화면)뿐이다.
 
 ## 확인하지 못한 것
 
-- NucBox G3의 실제 장치 목록(노드 미접속).
 - 실물 GOP에서 화면 출력, 실물 USB 컨트롤러에서 GRUB이 500 MB를 읽는 시간, 펌웨어 USB 레거시의 i8042 흉내.
 - 4090 vLLM을 업스트림으로 한 게이트웨이 첫 토큰(vLLM 미가동).
