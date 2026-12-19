@@ -32,7 +32,7 @@ flowchart BT
     subgraph IR["initramfs (GRUB이 메모리에 올림)"]
       INIT["/init (elixir_unikernel, 패치 0001 부팅 화면)"]
       REL["Elixir 릴리스 /rel"]
-      OPT["/opt/flutter: 임베더, 엔진, 앱 (PR #33 머지 후)"]
+      OPT["/opt/flutter: 임베더, release 엔진, AOT 앱 (PR #33 머지 후)"]
     end
 
     subgraph APP["beam.smp (정적 링크) + Elixir 앱 LlmOs"]
@@ -88,7 +88,7 @@ sequenceDiagram
     B->>E: 내장 백엔드면 모델 로드 시작
     B->>B: Bandit :8080 (약 14.1 s)
     B->>F: /opt/flutter와 /dev/fb0가 있으면 flutter_fb 실행
-    F->>F: 첫 프레임 (VirtualBox uptime 8.6~8.9 s), VT를 graphics 모드로
+    F->>F: 첫 프레임 (VirtualBox uptime 4.4~4.9 s, release 엔진), VT를 graphics 모드로
     Note over C,F: 첫 프레임 전까지 부팅 로그와 로고는 콘솔에 보인다
     E-->>B: 모델 준비 (약 27.4 s, 0.5B)
     alt 저장된 선택이 없다
