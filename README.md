@@ -21,7 +21,7 @@ A machine image with no shell and no package manager. Its only interface is an L
 
 ## What it is
 
-- **An image, not an app.** A Rust kernel ([Asterinas](https://github.com/asterinas/asterinas)), a small `/init` and one statically linked Erlang VM. Power on, and it serves an OpenAI-compatible API and a chat page.
+- **An image, not an app.** A kernel, a small `/init` and one statically linked Erlang VM. Power on, and it serves an OpenAI-compatible API and a chat page. The kernel can be a minimal Linux LTS build (`linux-min`, the default build since 2026-12-19, [why](docs/no-asterinas.md)) or the Rust kernel [Asterinas](https://github.com/asterinas/asterinas) (`make kernel-asterinas`), with the same image.
 - **Inference is inside.** llama.cpp is linked into the Erlang VM, so there is no separate model server and no Python. It runs on the CPU.
 - **Or a gateway.** One boot setting sends the same API to another OpenAI-compatible server instead. That mode needs no model on the machine.
 
@@ -97,7 +97,8 @@ On Windows, follow the [VirtualBox guide](docs/virtualbox.md) instead.
 ```sh
 git clone --recurse-submodules https://github.com/hongsw/llm-os.git
 cd llm-os
-make all        # the image and both kernels, about 20 minutes the first time
+make all        # the image and the default kernel (linux-min), about 20 minutes the first time
+make kernel-asterinas   # optional: the Asterinas kernel; boot it with make run-asterinas
 ```
 
 ### 2a. Run with built-in inference

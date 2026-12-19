@@ -4,8 +4,9 @@
 # Builds a minimal Linux kernel for the llm-os initramfs (no modules, no
 # userland): `make tinyconfig` + builder/linux-min/llmos.config. Output is a
 # bzImage that QEMU boots with -kernel (KERNEL=linux-min in scripts/run.sh) and
-# GRUB/UEFI can load directly. This is a comparison candidate only; the default
-# kernel stays Asterinas (docs/no-asterinas.md).
+# GRUB/UEFI can load directly. This is the default kernel (scripts/build.sh
+# kernel-linux-min, part of `all`); Asterinas is the optional one
+# (docs/no-asterinas.md).
 #
 # Environment: LINUX_VERSION (default 6.18.68, longterm), JOBS (default 6).
 # Needs Docker and network access to cdn.kernel.org.
