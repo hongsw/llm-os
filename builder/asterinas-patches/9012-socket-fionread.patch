@@ -1,0 +1,82 @@
+diff --git a/kernel/core/src/net/socket/ip/stream/mod.rs b/kernel/core/src/net/socket/ip/stream/mod.rs
+--- a/kernel/core/src/net/socket/ip/stream/mod.rs
++++ b/kernel/core/src/net/socket/ip/stream/mod.rs
+@@ -459,6 +459,24 @@
+     }
+ 
+     fn protocol_ioctl(&self, raw_ioctl: RawIoctl) -> Result<i32> {
++        use crate::{dispatch_ioctl, util::ioctl::common_defs::GetNumBytesToRead};
++
++        // `FIONREAD` (`SIOCINQ`): bytes that a read would return now.
++        dispatch_ioctl!(match raw_ioctl {
++            cmd @ GetNumBytesToRead => {
++                let len = match self.read_updated_state().as_ref() {
++                    State::Connected(connected) => connected.raw_with(|socket| socket.recv_queue()),
++                    State::Listen(_) => {
++                        return_errno_with_message!(Errno::EINVAL, "the socket is listening")
++                    }
++                    _ => 0,
++                };
++                cmd.write(&(len.min(i32::MAX as usize) as i32))?;
++                return Ok(0);
++            }
++            _ => {}
++        });
++
+         // Handle common IPv4/IPv6 ioctl commands.
+         match self.family {
+             IpAddressFamily::IPv4 => ipv4_ioctl(raw_ioctl),
+diff --git a/kernel/core/src/net/socket/unix/stream/connected.rs b/kernel/core/src/net/socket/unix/stream/connected.rs
+--- a/kernel/core/src/net/socket/unix/stream/connected.rs
++++ b/kernel/core/src/net/socket/unix/stream/connected.rs
+@@ -113,6 +113,11 @@
+         Ok(())
+     }
+ 
++    /// Bytes waiting in this end's receive buffer (`FIONREAD`).
++    pub(super) fn bytes_to_read(&self) -> usize {
++        self.inner.this_end().reader.lock().len()
++    }
++
+     pub(super) fn try_read(
+         &self,
+         writer: &mut dyn MultiWrite,
+diff --git a/kernel/core/src/net/socket/unix/stream/socket.rs b/kernel/core/src/net/socket/unix/stream/socket.rs
+--- a/kernel/core/src/net/socket/unix/stream/socket.rs
++++ b/kernel/core/src/net/socket/unix/stream/socket.rs
+@@ -34,7 +34,7 @@
+         Gid,
+         signal::{PollHandle, Pollable, Pollee},
+     },
+-    util::{MultiRead, MultiWrite, net::SockType},
++    util::{MultiRead, MultiWrite, ioctl::RawIoctl, net::SockType},
+ };
+ 
+ pub(crate) struct UnixStreamSocket {
+@@ -316,6 +316,26 @@
+ }
+ 
+ impl SocketPrivate for UnixStreamSocket {
++    fn protocol_ioctl(&self, raw_ioctl: RawIoctl) -> Result<i32> {
++        use crate::{dispatch_ioctl, util::ioctl::common_defs::GetNumBytesToRead};
++
++        dispatch_ioctl!(match raw_ioctl {
++            // `FIONREAD` (`SIOCINQ`): bytes that a read would return now.
++            cmd @ GetNumBytesToRead => {
++                let len = match self.state.read().as_ref() {
++                    State::Connected(connected) => connected.bytes_to_read(),
++                    State::Init(_) => 0,
++                    State::Listen(_) => {
++                        return_errno_with_message!(Errno::EINVAL, "the socket is listening")
++                    }
++                };
++                cmd.write(&(len.min(i32::MAX as usize) as i32))?;
++                Ok(0)
++            }
++            _ => return_errno_with_message!(Errno::ENOTTY, "the socket ioctl command is unknown"),
++        })
++    }
++
+     fn is_nonblocking(&self) -> bool {
+         self.common.is_nonblocking()
+     }

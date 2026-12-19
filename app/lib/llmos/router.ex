@@ -542,6 +542,9 @@ defmodule LlmOs.Router do
   # without either, so local QEMU use remains open by default.  A one-line
   # `/data/llmos/api_key` file is convenient when the cmdline is visible in
   # QEMU logs or process listings.
+  # The screen's Unix socket (LlmOs.Display.Local) is not the network.
+  defp api_key(%{private: %{llmos_local: true}} = conn, _opts), do: conn
+
   defp api_key(conn, _opts) do
     case {String.starts_with?(conn.request_path, "/v1/"), configured_api_key()} do
       {true, key} when is_binary(key) ->

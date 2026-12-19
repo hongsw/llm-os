@@ -1,0 +1,2 @@
+NanumGothic (SIL OFL 1.1) is fetched here by builder/flutter.Dockerfile, checksums pinned there.
+For a local `flutter run`/`flutter build bundle`, put NanumGothic-Regular.ttf and NanumGothic-Bold.ttf here.

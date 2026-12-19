@@ -10,7 +10,9 @@
 #   all               everything above (default)
 #
 # Environment: NIF_FEATURES (default "llm llama"; "" builds the add/echo NIF only),
-# NIF_TARGET_CPU (default x86-64-v3), JOBS (default 8), BUILD (default build).
+# NIF_TARGET_CPU (default x86-64-v3), JOBS (default 8), BUILD (default build),
+# UI=flutter (add the Flutter screen under /opt/flutter, docs/flutter-ui.md;
+# it runs only when the kernel command line also says llmos.ui=flutter).
 set -euo pipefail
 cd "$(dirname "$0")/.."
 UP=upstream/elixir_unikernel
@@ -41,6 +43,12 @@ release() {
     --build-arg NIF_FEATURES="$NIF_FEATURES" --build-arg NIF_TARGET_CPU="$NIF_TARGET_CPU" \
     --build-arg JOBS="$JOBS" -f builder/Dockerfile .
   "$UP/scripts/assemble-rootfs.sh" "$BUILD/out" "$BUILD/rootfs"
+  # Added after upstream's check, which allows no ELF files but its own.
+  if [ "${UI:-}" = flutter ]; then
+    [ -x "$BUILD/flutter-ui/opt/flutter/flutter_fb" ] || scripts/build-flutter-ui.sh
+    cp -a "$BUILD/flutter-ui/opt" "$BUILD/rootfs/"
+    echo "rootfs: + /opt/flutter $(du -sh "$BUILD/rootfs/opt/flutter" | cut -f1)"
+  fi
 }
 
 initramfs() {
