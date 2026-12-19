@@ -153,7 +153,11 @@ defmodule LlmOs.Lang do
   def apply_hints(messages), do: {messages, @default}
 
   @doc "The hint text for a language."
-  def hint_text(lang), do: "\n\n(Reply in #{Map.get(@names, lang, "the user's language")}.)"
+  # On the same line, after a space. With a blank line before it, Qwen2.5-3B
+  # offered tools answered nothing at all (one end-of-turn token) to
+  # "메모리 얼마나 쓰고 있어?" and to revert requests, 6/6 and 10/10; with a
+  # space, 6/6 and 10/10 tool calls (docs/gates/m4-tool-change.md).
+  def hint_text(lang), do: " (Reply in #{Map.get(@names, lang, "the user's language")}.)"
 
   defp hint(%{"content" => c} = m, lang) when is_binary(c),
     do: %{m | "content" => c <> hint_text(lang)}

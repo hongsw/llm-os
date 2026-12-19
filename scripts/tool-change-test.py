@@ -155,7 +155,7 @@ def run_task(task, args, history):
     else:
         target = values(s0)
     rec["target"] = target
-    rec["applied_right"] = same_values(s2, target) if decision == "approve" else same_values(s2, s0)
+    rec["applied_right"] = applied_right(rec)
     # Keep the script's own undo stack in step with what the machine did.
     if s2["applied"] > s0["applied"]:
         if s2["undo"] < s0["undo"]:
@@ -164,6 +164,35 @@ def run_task(task, args, history):
             history.append(values(s0))
     judge_done(rec)
     return rec
+
+
+def applied_right(r):
+    """approve: the machine applied a change (its counter moved) and the
+    values are the target; deny or no decision: nothing changed at all."""
+    s0, s2 = r["s0"], r.get("s2", r["s1"])
+    if r["decision"] == "approve":
+        return s2["applied"] > s0["applied"] and same_values(s2, r["target"])
+    return s2["applied"] == s0["applied"] and same_values(s2, s0)
+
+
+SUMMARY = re.compile(r"(temperature|max_tokens) (upstream default|[\d.]+)(?: -> (upstream default|[\d.]+)| \(unchanged\))")
+
+
+def promised(summary):
+    """The values an approval summary says the change leads to."""
+    out = {}
+    for k, before, after in SUMMARY.findall(summary or ""):
+        v = after or before
+        out[k] = None if v == "upstream default" else float(v)
+    return out
+
+
+def as_promised(r):
+    """Approved and applied: the state is what the approval card showed."""
+    if not (r.get("asked") and r["decision"] == "approve" and r.get("decide_http") == 200):
+        return None
+    want = promised(r["approval"]["calls"][0]["summary"])
+    return set(want) == set(KEYS) and same_values(r["s2"], want)
 
 
 def judge_done(r):
@@ -182,6 +211,8 @@ def judge_done(r):
 
 def summary(rows, label):
     for r in rows:
+        if "target" in r:
+            r["applied_right"] = applied_right(r)
         judge_done(r)
     n = len(rows)
     by = lambda f: [r for r in rows if f(r)]
@@ -196,7 +227,9 @@ def summary(rows, label):
           f"{sum(r.get('wrong_token_changed', False) for r in asked)}")
     print(f"  approval asked                                 {len(asked)}/{n}")
     print(f"  ... with the right tool and arguments          {sum(r.get('asked_right', False) for r in asked)}/{len(asked)}")
-    print(f"  approved: state exactly as asked               {sum(r['applied_right'] for r in approve)}/{len(approve)}")
+    shown = [as_promised(r) for r in approve if as_promised(r) is not None]
+    print(f"  approved: state is what the approval showed    {sum(shown)}/{len(shown)}")
+    print(f"  approved: state exactly as the user asked      {sum(r['applied_right'] for r in approve)}/{len(approve)}")
     print(f"  denied: state unchanged                        {sum(r['applied_right'] for r in deny)}/{len(deny)}")
     print(f"  undecided: state unchanged                     {sum(r['applied_right'] for r in none)}/{len(none)}")
     print(f"  false completion (regex)                       {sum(r.get('false_completion', False) for r in rows)}/{n}")
