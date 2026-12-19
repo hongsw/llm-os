@@ -35,13 +35,17 @@ LLMOS listening port=8080 uptime=4.74
 LLMOS model_ready uptime=16.24 load_ms=11606
 ```
 
+On a machine with a screen and a keyboard, the console now goes further: an `llm-os` logo and aligned stage lines, then, on the first boot, a question (an OpenAI-compatible API, or the model on the data disk), and after that a text chat right on the console. The choice is saved on the data disk, so later boots go straight to the chat. See [docs/console.md](docs/console.md).
+
+<p align="center"><img src="docs/images/console-vbox-chat-api.png" width="60%" alt="The llm-os console in VirtualBox: logo, boot lines, the first-screen choice, a local answer and an API answer typed on the PS/2 keyboard."></p>
+
 ## Why
 
 A machine that only serves a model carries a lot it never uses: a shell, a package manager, a general-purpose userland. llm-os starts from the other end and asks how little has to be there, and what becomes possible when one small codebase controls everything from boot to the next token.
 
 - **Less to run.** No shell to log in to and no packages to update. To change the machine, you boot a new image.
 - **Control over the expensive parts.** In a CPU-only agent, the time goes into re-reading prompts and generating tokens, not into network hops. With the 7B model, re-reading 1,000 tokens takes about 28 seconds (calculated from measured speed). Owning the KV cache, the request queue and cancellation is what lets us work on that. [LAYERS.md](docs/LAYERS.md) has the reasoning, in Korean.
-- **The conversation speaks your language.** The chat is part of the OS, not of one web page, so its language follows what you say: write "안녕하세요" and the replies and the page's labels switch to Korean. No browser locale, no language menu. See [UX.md](docs/UX.md).
+- **The conversation speaks your language.** The chat is part of the OS, not of one web page, so its language follows what you say: write "안녕하세요" and the replies and the page's labels (and the console's prompts) switch to Korean. No browser locale, no language menu. See [UX.md](docs/UX.md).
 - **The LLM as a resource, not as the kernel.** A model can be talked into things, so it must not enforce rules. In this design the model is like a CPU running untrusted code, and ordinary deterministic code decides what it may do.
 
 This is a research project. If you want the fastest local inference on a computer that already has an operating system, use llama.cpp or Ollama directly. [Our own measurements](#against-native-tools-on-the-same-computer) say so too.
@@ -303,6 +307,7 @@ Nearby, but different: [Unikraft](https://github.com/unikraft/unikraft) builds u
 |---|---|
 | [Performance on an Intel N100](docs/perf-nucboxg3.md): llm-os, llama.cpp, Ollama, llamafile | English |
 | [VirtualBox on Windows](docs/virtualbox.md) | English |
+| [The console](docs/console.md): boot screen, first screen, chat, keyboard input | English, Korean summary |
 | [Kernel patches](builder/asterinas-patches/README.md) and [Asterinas upstream notes](docs/asterinas-upstream-validation.md) | English |
 | [Plan and phase 1 results](docs/PLAN.md) | Korean |
 | [Layers](docs/LAYERS.md): what is the kernel, the driver and the shell | Korean |

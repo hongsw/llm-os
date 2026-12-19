@@ -1,4 +1,6 @@
 defmodule LlmOs.SelfTest do
+  require Logger
+
   @moduledoc """
   Boot-time probes printed on the serial console as `LLMOS ...` lines, which
   is what the gate scripts assert on.
@@ -8,11 +10,23 @@ defmodule LlmOs.SelfTest do
   def nif do
     case LlmOs.Native.load_result() do
       :ok ->
-        IO.puts("LLMOS nif loaded add(40,2)=#{LlmOs.Native.add(40, 2)} echo=#{inspect(LlmOs.Native.echo("안녕 unikernel"))}")
-        IO.puts("LLMOS nif info #{inspect(LlmOs.Native.info())}")
+        # The full build/CPU table is a long line: summary on the console,
+        # detail at debug level (and in /v1/llmos/status via the engine).
+        info = Map.new(LlmOs.Native.info())
+        echo = LlmOs.Native.echo("안녕 unikernel")
+        Logger.debug("nif info #{inspect(LlmOs.Native.info())} echo=#{inspect(echo)}")
+
+        LlmOs.System.say("nif", [
+          "loaded",
+          {"add(40,2)", LlmOs.Native.add(40, 2)},
+          {"echo", if(echo == "rust echo: 안녕 unikernel", do: "ok", else: "MISMATCH")},
+          {"llama", info["llama"]},
+          {"avx2", info["cpu_avx2"]},
+          {"threads", info["threads"]}
+        ])
 
       other ->
-        IO.puts("LLMOS nif NOT loaded: #{inspect(other)}")
+        LlmOs.System.say("nif", ["NOT loaded:", inspect(other)])
     end
   end
 
@@ -31,12 +45,12 @@ defmodule LlmOs.SelfTest do
       if LlmOs.Upstream.backend() == :builtin do
         case LlmOs.Engine.await_ready() do
           :ready -> run_generation(messages, max)
-          {:error, reason} -> IO.puts("LLMOS selftest skipped: #{reason}")
+          {:error, reason} -> LlmOs.System.say("selftest", ["skipped:", reason])
         end
       else
         case LlmOs.Upstream.config() do
           {:ok, cfg} -> run_gateway(cfg, messages, max)
-          {:error, reason} -> IO.puts("LLMOS selftest skipped: #{reason}")
+          {:error, reason} -> LlmOs.System.say("selftest", ["skipped:", reason])
         end
       end
     end
@@ -48,7 +62,7 @@ defmodule LlmOs.SelfTest do
 
   defp run_gateway(cfg, messages, max) do
     body = JSON.encode!(%{model: cfg.model, messages: messages, max_tokens: max, temperature: 0, stream: true})
-    IO.puts("LLMOS upstream_request uptime=#{LlmOs.System.uptime()}")
+    LlmOs.System.say("upstream_request", uptime: LlmOs.System.uptime())
 
     on_event = fn
       {:data, data}, acc ->
@@ -56,7 +70,7 @@ defmodule LlmOs.SelfTest do
 
         # The first delta usually carries only the role.
         first? = not acc.first? and out =~ ~r/"content":\s*"[^"]/
-        if first?, do: IO.puts("LLMOS first_token uptime=#{LlmOs.System.uptime()}")
+        if first?, do: LlmOs.System.say("first_token", uptime: LlmOs.System.uptime())
         {:cont, %{acc | out: out, first?: acc.first? or first?}}
 
       {:status, status}, acc ->
@@ -69,10 +83,15 @@ defmodule LlmOs.SelfTest do
     result = LlmOs.Upstream.request(cfg, "POST", "/chat/completions", body, %{out: "", status: nil, first?: false}, on_event)
     acc = elem(result, tuple_size(result) - 1)
 
-    IO.puts(
-      "LLMOS selftest done result=#{elem(result, 0)} status=#{inspect(acc.status)} complete=#{acc.out =~ "data: [DONE]"} " <>
-        "bytes=#{byte_size(acc.out)} rss_kb=#{inspect(LlmOs.System.rss_kb())} uptime=#{LlmOs.System.uptime()}"
-    )
+    LlmOs.System.say("selftest", [
+      "done",
+      result: elem(result, 0),
+      status: inspect(acc.status),
+      complete: acc.out =~ "data: [DONE]",
+      bytes: byte_size(acc.out),
+      rss_kb: inspect(LlmOs.System.rss_kb()),
+      uptime: LlmOs.System.uptime()
+    ])
   end
 
   defp run_generation(messages, max) do
@@ -85,27 +104,39 @@ defmodule LlmOs.SelfTest do
     send(ticker, {:stop, self()})
     ticks = receive do {:ticks, n} -> n after 1000 -> -1 end
 
-    IO.puts("LLMOS selftest output #{inspect(text)}")
+    LlmOs.System.say("selftest", ["output", inspect(text)])
 
     case result do
       {:done, reason, s} ->
-        IO.puts(
-          "LLMOS selftest done reason=#{reason} prompt_tokens=#{trunc(s["prompt_tokens"])} completion_tokens=#{trunc(s["completion_tokens"])} " <>
-            "prompt_ms=#{Float.round(s["prompt_ms"], 1)} gen_ms=#{Float.round(s["gen_ms"], 1)} " <>
-            "prompt_tps=#{s["prompt_tokens_per_s"]} gen_tps=#{s["completion_tokens_per_s"]} " <>
-            "beam_ticks_10ms=#{ticks} rss_kb=#{inspect(LlmOs.System.rss_kb())} peak_rss_kb=#{inspect(LlmOs.System.peak_rss_kb())} " <>
-            "erlang_total_kb=#{div(:erlang.memory(:total), 1024)} meminfo=#{inspect(LlmOs.System.meminfo())} uptime=#{LlmOs.System.uptime()}"
-        )
+        mem = LlmOs.System.meminfo()
+
+        LlmOs.System.say("selftest", [
+          "done",
+          reason: reason,
+          prompt_tokens: trunc(s["prompt_tokens"]),
+          completion_tokens: trunc(s["completion_tokens"]),
+          prompt_ms: Float.round(s["prompt_ms"], 1),
+          gen_ms: Float.round(s["gen_ms"], 1),
+          prompt_tps: s["prompt_tokens_per_s"],
+          gen_tps: s["completion_tokens_per_s"],
+          beam_ticks_10ms: ticks,
+          rss_kb: inspect(LlmOs.System.rss_kb()),
+          peak_rss_kb: inspect(LlmOs.System.peak_rss_kb()),
+          erlang_total_kb: div(:erlang.memory(:total), 1024),
+          mem_total_kb: mem["MemTotal"],
+          mem_available_kb: mem["MemAvailable"],
+          uptime: LlmOs.System.uptime()
+        ])
 
       {:error, msg} ->
-        IO.puts("LLMOS selftest error #{msg}")
+        LlmOs.System.say("selftest", ["error", msg])
     end
   end
 
   defp collect(ref, acc, first?) do
     receive do
       {:llmos, ^ref, {:token, t}} ->
-        if first?, do: IO.puts("LLMOS first_token uptime=#{LlmOs.System.uptime()}")
+        if first?, do: LlmOs.System.say("first_token", uptime: LlmOs.System.uptime())
         collect(ref, [t | acc], false)
 
       {:llmos, ^ref, other} ->

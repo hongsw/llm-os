@@ -19,6 +19,7 @@ mod atoms {
 mod llama;
 #[cfg(feature = "llm")]
 mod llm;
+mod tty;
 
 /// Gate 2 probe: integer arithmetic through the NIF boundary.
 #[rustler::nif]

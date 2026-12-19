@@ -93,7 +93,7 @@ defmodule LlmOs.Engine do
              {:ok, gguf, tok} <- model_paths(backend),
              {:ok, load} <- loader(backend, gguf, tok) do
           me = self()
-          Logger.info("engine: loading #{gguf} with #{backend}")
+          Logger.debug("engine: loading #{gguf} (#{backend})")
           t0 = System.monotonic_time(:millisecond)
 
           spawn_link(fn ->
@@ -149,6 +149,7 @@ defmodule LlmOs.Engine do
       status: status_name(state.status),
       error: error_reason(state.status),
       model: state.meta,
+      model_path: state.paths && elem(state.paths, 0),
       busy: state.current != nil,
       queued: :queue.len(state.queue),
       queue_limit: queue_limit(),
@@ -175,8 +176,14 @@ defmodule LlmOs.Engine do
       |> Map.put("load_call_ms", Integer.to_string(ms))
       |> Map.put_new("engine", "candle")
 
-    Logger.info("engine: model ready in #{ms} ms (#{meta["name"]}, #{meta["engine"]})")
-    IO.puts("LLMOS model_ready uptime=#{LlmOs.System.uptime()} load_ms=#{ms}")
+    Logger.debug("engine: model ready in #{ms} ms (#{meta["name"]}, #{meta["engine"]})")
+
+    LlmOs.System.say("model_ready",
+      uptime: LlmOs.System.uptime(),
+      load_ms: ms,
+      name: meta["name"]
+    )
+
     state = %{state | status: :ready, model: model, meta: meta}
     for w <- state.waiters, do: GenServer.reply(w, :ready)
     {:noreply, maybe_start(%{state | waiters: []})}
@@ -304,7 +311,7 @@ defmodule LlmOs.Engine do
 
   defp failed(state, reason) do
     Logger.error("engine: no model: #{reason}")
-    IO.puts("LLMOS model_error #{reason}")
+    LlmOs.System.say("model_error", [reason])
     for w <- state.waiters, do: GenServer.reply(w, {:error, reason})
     %{state | status: {:error, reason}, waiters: []}
   end
@@ -378,15 +385,24 @@ defmodule LlmOs.Engine do
     end
   end
 
-  # llmos.model=/path/to/file.gguf (default: the first *.gguf under
-  # llmos.models_dir, /data/models). The candle backend also needs
+  @doc "The `*.gguf` files in `llmos.models_dir` (default `/data/models`), sorted."
+  def list_models(dir \\ LlmOs.Cmdline.get("llmos.models_dir", "/data/models")) do
+    dir |> Path.join("*.gguf") |> Path.wildcard() |> Enum.sort()
+  end
+
+  # llmos.model=/path/to/file.gguf (default: the model saved on the console's
+  # first screen, else the first *.gguf under llmos.models_dir, /data/models). The candle backend also needs
   # llmos.tokenizer= (default: tokenizer.json next to the GGUF).
   defp model_paths(backend) do
     dir = LlmOs.Cmdline.get("llmos.models_dir", "/data/models")
 
-    gguf =
-      LlmOs.Cmdline.get("llmos.model") ||
-        dir |> Path.join("*.gguf") |> Path.wildcard() |> Enum.sort() |> List.first()
+    saved =
+      case LlmOs.Setup.current() do
+        %{"backend" => "builtin", "model" => m} when is_binary(m) -> m
+        _ -> nil
+      end
+
+    gguf = LlmOs.Cmdline.get("llmos.model") || saved || dir |> list_models() |> List.first()
 
     cond do
       gguf == nil ->

@@ -1,0 +1,78 @@
+--- a/init/init.c
++++ b/init/init.c
+@@ -70,14 +70,22 @@
+ 
+ static char cmdline[8192];
+ 
++/* llm-os: the console is also the boot screen (800x600 framebuffer, 100
++   columns), so messages of the form "topic: text" are printed as an aligned
++   "[init] topic    text" column. Everything else is printed as it is. */
+ static void logmsg(const char *fmt, ...) __attribute__((format(printf, 1, 2)));
+ static void logmsg(const char *fmt, ...) {
++    char msg[512];
+     va_list ap;
+     va_start(ap, fmt);
+-    fputs("[init] ", stderr);
+-    vfprintf(stderr, fmt, ap);
+-    fputc('\n', stderr);
++    vsnprintf(msg, sizeof msg, fmt, ap);
+     va_end(ap);
++    const char *colon = strstr(msg, ": ");
++    size_t kl = colon ? (size_t)(colon - msg) : 0;
++    if (colon && kl > 0 && kl <= 8 && !memchr(msg, ' ', kl))
++        fprintf(stderr, "[init] %-8.*s %s\n", (int)kl, msg, colon + 2);
++    else
++        fprintf(stderr, "[init] %s\n", msg);
+ }
+ 
+ static void read_cmdline(void) {
+@@ -746,6 +754,29 @@
+     }
+ }
+ 
++/* llm-os boot screen: clear the console (the framebuffer mirror keeps its
++   cursor where the kernel log ended) and draw the name before anything else.
++   llmos.banner=off skips it, e.g. for a serial log that should stay plain. */
++static void banner(void) {
++    const char *b = param("llmos.banner");
++    if (b && !strcmp(b, "off")) return;
++    static const char *logo[] = {
++        "     ##  ##",
++        "     ##  ##",
++        "     ##  ##",
++        "     ##  ##   ## ####  ####              ########     #########",
++        "     ##  ##   ####  ####  ##            ##      ##   ##",
++        "     ##  ##   ##    ##    ##   ######   ##      ##    ########",
++        "     ##  ##   ##    ##    ##   ######   ##      ##           ##",
++        "     ##  ##   ##    ##    ##            ##      ##           ##",
++        "     ##  ##   ##    ##    ##             ########    #########",
++        NULL,
++    };
++    fputs("\033[H\033[2J\n", stderr);
++    for (int i = 0; logo[i]; i++) fprintf(stderr, "%s\n", logo[i]);
++    fprintf(stderr, "\n     boot straight into an LLM                                 v%s\n\n", RELEASE_VSN);
++}
++
+ int main(void) {
+     mount_fs("proc", "/proc", "proc");
+     mount_fs("devtmpfs", "/dev", "devtmpfs");
+@@ -754,7 +785,8 @@
+ 
+     struct timespec t0;
+     clock_gettime(CLOCK_MONOTONIC, &t0);
+-    logmsg("elixir_unikernel init, uptime %ld.%03ld s", (long)t0.tv_sec, t0.tv_nsec / 1000000);
++    banner();
++    logmsg("init: elixir_unikernel /init, uptime %ld.%03ld s", (long)t0.tv_sec, t0.tv_nsec / 1000000);
+ 
+     setup_net();
+     setup_inetrc();
+@@ -838,7 +870,8 @@
+ 
+     const char *on_exit = param("uniapp.on_exit");
+     if (!on_exit) on_exit = "reboot";
+-    logmsg("exec %s (%s mode, on exit: %s)", beam, mode, on_exit);
++    logmsg("exec: %s  mode=%s  on_exit=%s", beam, mode, on_exit);
++    fputc('\n', stderr);
+ 
+     pid_t child = fork();
+     if (child < 0) { logmsg("fork: %s", strerror(errno)); power_action(on_exit); }
