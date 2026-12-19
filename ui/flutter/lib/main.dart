@@ -27,6 +27,7 @@ const _strings = {
     'builtin': 'Model on this machine',
     'gateway': 'External API (gateway)',
     'hint_home': '↑ ↓ to choose, Enter to start',
+    'apps': 'Apps',
     'hint_chat': 'Enter send · Esc stop / back · Shift+Space 한/A',
     'placeholder': 'Type a message',
     'loading': 'loading',
@@ -43,6 +44,7 @@ const _strings = {
     'builtin': '이 기계의 모델',
     'gateway': '외부 API (게이트웨이)',
     'hint_home': '↑ ↓ 로 고르고 Enter 로 시작',
+    'apps': '앱',
     'hint_chat': 'Enter 보내기 · Esc 중지/뒤로 · Shift+Space 한/A',
     'placeholder': '메시지를 입력하세요',
     'loading': '불러오는 중',
@@ -81,8 +83,11 @@ class _LlmOsAppState extends State<LlmOsApp> {
   String lang = 'en';
   Status status = Status.offline('starting');
   bool home = true;
-  int choice = 0; // 0 builtin, 1 gateway
+  int choice = 0; // 0 builtin, 1 gateway, 2.. apps with a screen
   String? note;
+  List<AppInfo> apps = const [];
+
+  List<AppInfo> get screenApps => [for (final a in apps) if (a.screen && a.state == 'running') a];
 
   final List<Msg> msgs = [];
   String line = '';
@@ -107,6 +112,7 @@ class _LlmOsAppState extends State<LlmOsApp> {
 
   Future<void> _refresh() async {
     final s = await widget.api.status();
+    final a = s.state == 'offline' ? apps : await widget.api.apps();
     if (!mounted) return;
     // One log line per change of state; flutter_fb prints it on the console.
     if (s.state != status.state || s.error != status.error) {
@@ -115,7 +121,9 @@ class _LlmOsAppState extends State<LlmOsApp> {
     setState(() {
       final first = status.state == 'offline' && s.state != 'offline';
       status = s;
+      apps = a;
       if (first) choice = s.backend == 'gateway' ? 1 : 0;
+      if (choice >= 2 + screenApps.length) choice = 0;
     });
   }
 
@@ -127,13 +135,26 @@ class _LlmOsAppState extends State<LlmOsApp> {
   }
 
   void _homeKey(String kind, String v) {
+    final n = 2 + screenApps.length;
     if (kind == 'k:') {
-      if (v == 'Up' || v == 'Down' || v == 'Tab') choice = 1 - choice;
-      if (v == 'Enter') _start();
-    } else if (v == '1' || v == '2') {
-      choice = v == '1' ? 0 : 1;
-      _start();
+      if (v == 'Down' || v == 'Tab') choice = (choice + 1) % n;
+      if (v == 'Up') choice = (choice + n - 1) % n;
+      if (v == 'Enter') choice < 2 ? _start() : _openApp(screenApps[choice - 2]);
+    } else {
+      final i = int.tryParse(v);
+      if (i != null && i >= 1 && i <= n) {
+        choice = i - 1;
+        choice < 2 ? _start() : _openApp(screenApps[choice - 2]);
+      }
     }
+  }
+
+  // The OS replaces this screen with the app's (LlmOs.Display); this process
+  // is asked to quit and comes back when the app's screen exits.
+  Future<void> _openApp(AppInfo app) async {
+    print('open app ${app.id}');
+    final err = await widget.api.openApp(app.id);
+    if (err != null && mounted) setState(() => note = '${app.name}: $err');
   }
 
   Future<void> _start() async {
@@ -342,6 +363,14 @@ class _LlmOsAppState extends State<LlmOsApp> {
           const SizedBox(height: 24),
           option(0, t('builtin'), sub('builtin')),
           option(1, t('gateway'), sub('gateway')),
+          if (screenApps.isNotEmpty) ...[
+            const SizedBox(height: 12),
+            Text(t('apps'), style: const TextStyle(color: _dim, fontSize: 14, fontWeight: FontWeight.w700)),
+            const SizedBox(height: 8),
+            for (final (i, a) in screenApps.indexed) option(2 + i, a.name, a.id),
+          ],
+          if (home && note != null && choice >= 2)
+            Text(note!, style: const TextStyle(color: _err, fontSize: 13)),
         ]),
       ),
     );

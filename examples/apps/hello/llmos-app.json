@@ -1,0 +1,11 @@
+{
+  "llmos_app": 1,
+  "id": "hello",
+  "name": "Hello (example app)",
+  "version": "0.1.0",
+  "kind": "otp",
+  "otp": {"app": "hello", "plug": "Hello.Router"},
+  "screen": {"aot": "screen/app.so", "assets": "screen/flutter_assets"},
+  "expose": false,
+  "license": "Apache-2.0"
+}

@@ -1,0 +1,26 @@
+name: hello_screen
+description: The screen of llm-os's example app (docs/apps/README.md), drawn by the machine's Flutter engine.
+publish_to: none
+version: 0.1.0
+
+environment:
+  sdk: ^3.8.0
+
+dependencies:
+  flutter:
+    sdk: flutter
+
+dev_dependencies:
+  flutter_test:
+    sdk: flutter
+
+flutter:
+  uses-material-design: false
+  # An app's screen brings its own fonts: the engine has no fontconfig and no
+  # system fonts. Fetched by scripts/build-app.sh (checksums there).
+  fonts:
+    - family: NanumGothic
+      fonts:
+        - asset: fonts/NanumGothic-Regular.ttf
+        - asset: fonts/NanumGothic-Bold.ttf
+          weight: 700

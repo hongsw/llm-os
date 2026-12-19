@@ -48,8 +48,8 @@ defmodule LlmOs.System do
     end
   end
 
-  @doc "Resident set size of beam.smp in kB, or nil."
-  def rss_kb, do: proc_status("VmRSS")
+  @doc "Resident set size in kB of beam.smp, or of OS process `pid`; nil if unknown."
+  def rss_kb(pid \\ "self"), do: proc_status("VmRSS", pid)
 
   @doc "Peak resident set size in kB, or nil."
   def peak_rss_kb, do: proc_status("VmHWM")
@@ -95,8 +95,8 @@ defmodule LlmOs.System do
     end
   end
 
-  defp proc_status(key) do
-    with {:ok, s} <- File.read("/proc/self/status"),
+  defp proc_status(key, pid \\ "self") do
+    with {:ok, s} <- File.read("/proc/#{pid}/status"),
          [_, kb] <- Regex.run(~r/^#{key}:\s+(\d+)\s*kB/m, s) do
       String.to_integer(kb)
     else

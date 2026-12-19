@@ -30,6 +30,15 @@ class Delta {
   final String? error;
 }
 
+/// An app installed on the machine (GET /v1/llmos/apps, docs/apps/README.md).
+class AppInfo {
+  AppInfo({required this.id, required this.name, required this.state, required this.screen});
+  final String id;
+  final String name;
+  final String state;
+  final bool screen;
+}
+
 class Api {
   /// [target] is "unix:/path/to.sock" or an http:// base URL.
   Api(String target)
@@ -88,6 +97,43 @@ class Api {
       final (post, _) = await _json('POST', '/v1/llmos/setup', body);
       if (post == 409) return 'fixed';
       return post == 200 ? null : 'HTTP $post';
+    } catch (e) {
+      return '$e';
+    }
+  }
+
+  /// The apps on this machine. Empty when there are none or the API is down.
+  Future<List<AppInfo>> apps() async {
+    try {
+      final (code, body) = await _json('GET', '/v1/llmos/apps');
+      if (code != 200 || body is! Map || body['data'] is! List) return const [];
+      return [
+        for (final a in body['data'] as List)
+          if (a is Map)
+            AppInfo(
+              id: '${a['id']}',
+              name: '${a['name'] ?? a['id']}',
+              state: '${a['state']}',
+              screen: a['screen'] == true,
+            ),
+      ];
+    } catch (_) {
+      return const [];
+    }
+  }
+
+  /// Asks the OS to show an app's screen in place of this one. On success
+  /// this process is told to quit; the home screen comes back when the app's
+  /// screen exits. Returns null on success, else why not.
+  Future<String?> openApp(String id) async {
+    try {
+      final (code, body) = await _json('POST', '/v1/llmos/apps/$id/open', const {});
+      if (code == 200) return null;
+      try {
+        return ((body as Map)['error'] as Map)['message'].toString();
+      } catch (_) {
+        return 'HTTP $code';
+      }
     } catch (e) {
       return '$e';
     }

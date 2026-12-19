@@ -1,0 +1,3 @@
+NanumGothic Regular and Bold (SIL OFL 1.1) go here. scripts/build-app.sh
+fetches them with the same checksums as builder/flutter.Dockerfile; they are
+not committed.

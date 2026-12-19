@@ -1,0 +1,403 @@
+defmodule LlmOs.Apps do
+  @moduledoc """
+  Apps that are not part of llm-os, run on top of it (docs/apps/README.md).
+
+  An app is a directory with an `llmos-app.json` (`LlmOs.Apps.Manifest`)
+  under one of the app roots:
+
+      /opt/apps/<id>/        built into the image (scripts/build.sh APPS=...)
+      <data>/apps/<id>/      on the data volume, <data> = /data
+
+  The image wins when both have the same id. `llmos.apps=off` on the kernel
+  command line loads none; `llmos.apps=a,b` only those ids.
+
+  What happens to each kind:
+
+    * `otp` - the package's `lib/*/ebin` directories are added to the code
+      path (libraries llm-os already has are skipped: llm-os's copy is the one
+      that runs), its modules are loaded and its OTP application is started
+      as a temporary application, so a crash stops the app, not the machine.
+      An app may not define a module that is already loaded. With `otp.plug`
+      its Plug answers under `/apps/<id>/`.
+    * `exec` - the executable runs as its own OS process (started again when
+      it exits, up to a limit). It gets its settings in environment variables
+      and, to answer under `/apps/<id>/`, listens for HTTP on the Unix socket
+      `LLMOS_APP_SOCKET`. It must exit when its stdin closes.
+    * `screen` (and any kind with a `screen`) - a Flutter screen the home
+      screen lists; `LlmOs.Display` runs it in place of the home screen.
+
+  Every app reaches the machine through the same HTTP API as the home screen
+  (`LlmOs.Router`), on `/tmp/llmos.sock` or `http://127.0.0.1:<llmos.app_port>`.
+  """
+  use GenServer
+  require Logger
+
+  alias LlmOs.Apps.Manifest
+
+  @image_root "/opt/apps"
+  @sockets "/tmp/apps"
+  @exec_restart_ms 3_000
+  @exec_max_failures 5
+
+  # ------------------------------------------------------------- discovery
+
+  @doc "The directories searched for apps, in order."
+  def roots do
+    data = LlmOs.Setup.data_dir()
+    extra = System.get_env("LLMOS_APPS_ROOT")
+    Enum.reject([extra, @image_root, data && Path.join(data, "apps")], &is_nil/1)
+  end
+
+  @doc """
+  Finds the packages under `roots` that this boot allows: `{apps, errors}`
+  where errors are `{dir, message}` for directories that are not valid apps.
+  """
+  def discover(roots \\ roots()) do
+    allow = allowed()
+
+    roots
+    |> Enum.flat_map(fn root ->
+      case File.ls(root) do
+        {:ok, names} -> names |> Enum.sort() |> Enum.map(&Path.join(root, &1))
+        _ -> []
+      end
+    end)
+    |> Enum.filter(&File.dir?/1)
+    |> Enum.reduce({[], [], MapSet.new()}, fn dir, {ok, bad, seen} ->
+      id = Path.basename(dir)
+
+      cond do
+        allow != :all and id not in allow ->
+          {ok, bad, seen}
+
+        MapSet.member?(seen, id) ->
+          {ok, [{dir, "an app with id #{id} was already found"} | bad], seen}
+
+        true ->
+          case Manifest.read(dir) do
+            {:ok, m} -> {[m | ok], bad, MapSet.put(seen, id)}
+            {:error, msg} -> {ok, [{dir, msg} | bad], seen}
+          end
+      end
+    end)
+    |> then(fn {ok, bad, _} -> {Enum.reverse(ok), Enum.reverse(bad)} end)
+  end
+
+  defp allowed do
+    case LlmOs.Cmdline.get("llmos.apps", "all") do
+      v when v in ["all", "on", ""] -> :all
+      v when v in ["off", "none", "0"] -> []
+      list -> String.split(list, ",", trim: true)
+    end
+  end
+
+  @doc "Are there apps to run on this boot? (Decides whether the local API listeners start.)"
+  def any? do
+    LlmOs.Cmdline.get("llmos.apps") not in ["off", "none", "0"] and
+      match?({[_ | _], _}, discover())
+  end
+
+  # ------------------------------------------------------------- the server
+
+  def child_spec(opts),
+    do: %{id: __MODULE__, start: {__MODULE__, :start_link, [opts]}, type: :worker}
+
+  def start_link(opts \\ []), do: GenServer.start_link(__MODULE__, opts, name: __MODULE__)
+
+  @doc "The apps of this boot, as maps for `GET /v1/llmos/apps`."
+  def list do
+    if Process.whereis(__MODULE__), do: GenServer.call(__MODULE__, :list), else: []
+  end
+
+  @doc "One app's manifest and state, or nil."
+  def get(id) do
+    if Process.whereis(__MODULE__), do: GenServer.call(__MODULE__, {:get, id}), else: nil
+  end
+
+  @doc "The settings an app gets (also the environment of an `exec` app)."
+  def env(%{id: id}) do
+    data = app_data(id)
+
+    %{
+      "LLMOS_APP_ID" => id,
+      "LLMOS_APP_DATA" => data,
+      "LLMOS_APP_SOCKET" => socket(id),
+      "LLMOS_API_SOCKET" => LlmOs.Display.socket(),
+      "LLMOS_API_URL" => "http://127.0.0.1:#{app_port()}",
+      "OPENAI_BASE_URL" => "http://127.0.0.1:#{app_port()}/v1",
+      "OPENAI_API_KEY" => "llm-os-local"
+    }
+  end
+
+  @doc "Port of the loopback listener for apps (`llmos.app_port`, default 8081)."
+  def app_port, do: LlmOs.Cmdline.int("llmos.app_port", 8081)
+
+  @doc "Where an `exec` app listens for the requests under `/apps/<id>/`."
+  def socket(id), do: Path.join(@sockets, id <> ".sock")
+
+  @doc "The app's writable directory (created on start)."
+  def app_data(id) do
+    case LlmOs.Setup.data_dir() do
+      nil -> Path.join("/tmp/app-data", id)
+      data -> Path.join([data, "app-data", id])
+    end
+  end
+
+  @impl true
+  def init(opts) do
+    {apps, bad} = Keyword.get_lazy(opts, :discovered, fn -> discover() end)
+
+    for {dir, msg} <- bad, do: LlmOs.System.say("app_skipped", [dir, msg])
+
+    state =
+      Map.new(apps, fn m ->
+        {m.id, %{manifest: m, state: :loaded, error: nil, port: nil, failures: 0}}
+      end)
+
+    send(self(), :start_all)
+    {:ok, %{apps: state, order: Enum.map(apps, & &1.id)}}
+  end
+
+  @impl true
+  def handle_info(:start_all, s) do
+    File.mkdir_p(@sockets)
+    {:noreply, Enum.reduce(s.order, s, &start_app/2)}
+  end
+
+  def handle_info({:restart, id}, s), do: {:noreply, start_app(id, s)}
+
+  def handle_info({port, {:data, {_, line}}}, s) when is_port(port) do
+    case find_port(s, port) do
+      nil -> :ok
+      id -> IO.puts("LLMOS app #{id} | " <> line)
+    end
+
+    {:noreply, s}
+  end
+
+  def handle_info({port, {:exit_status, code}}, s) when is_port(port) do
+    case find_port(s, port) do
+      nil ->
+        {:noreply, s}
+
+      id ->
+        a = s.apps[id]
+        failures = a.failures + 1
+
+        if failures >= @exec_max_failures do
+          LlmOs.System.say("app_failed", [id, exit: code, starts: failures])
+
+          {:noreply,
+           put_app(s, id, %{
+             a
+             | port: nil,
+               failures: failures,
+               state: :failed,
+               error: "exited #{code}"
+           })}
+        else
+          LlmOs.System.say("app_exited", [id, exit: code, again_ms: @exec_restart_ms])
+          Process.send_after(self(), {:restart, id}, @exec_restart_ms)
+          {:noreply, put_app(s, id, %{a | port: nil, failures: failures, state: :restarting})}
+        end
+    end
+  end
+
+  def handle_info(_, s), do: {:noreply, s}
+
+  @impl true
+  def handle_call(:list, _from, s) do
+    {:reply, Enum.map(s.order, &public(s.apps[&1])), s}
+  end
+
+  def handle_call({:get, id}, _from, s) do
+    {:reply, s.apps[id] && Map.put(s.apps[id].manifest, :state, s.apps[id].state), s}
+  end
+
+  defp find_port(s, port), do: Enum.find_value(s.apps, fn {id, a} -> a.port == port && id end)
+  defp put_app(s, id, a), do: %{s | apps: Map.put(s.apps, id, a)}
+
+  defp public(%{manifest: m, state: st, error: err} = a) do
+    %{
+      id: m.id,
+      name: m.name,
+      version: m.version,
+      kind: m.kind,
+      state: st,
+      error: err,
+      screen: m.screen != nil,
+      mount: if((m.kind == :otp and m.otp.plug) || m.kind == :exec, do: "/apps/#{m.id}/"),
+      expose: m.expose,
+      license: m.license,
+      rss_kb: exec_rss_kb(a[:port])
+    }
+  end
+
+  # Memory of a running exec app's process; OTP apps share beam.smp's.
+  defp exec_rss_kb(port) when is_port(port) do
+    case Port.info(port, :os_pid) do
+      {:os_pid, pid} -> LlmOs.System.rss_kb(pid)
+      _ -> nil
+    end
+  end
+
+  defp exec_rss_kb(_), do: nil
+
+  # --------------------------------------------------------------- starting
+
+  defp start_app(id, s) do
+    a = s.apps[id]
+    m = a.manifest
+    File.mkdir_p(app_data(id))
+
+    result =
+      try do
+        case m.kind do
+          :otp -> start_otp(m)
+          :exec -> start_exec(m)
+          :screen -> {:ok, nil}
+        end
+      rescue
+        e -> {:error, Exception.message(e)}
+      end
+
+    case result do
+      {:ok, port} ->
+        LlmOs.System.say("app", [
+          id,
+          kind: m.kind,
+          version: m.version,
+          screen: if(m.screen, do: "yes", else: "no")
+        ])
+
+        put_app(s, id, %{a | state: :running, port: port, error: nil})
+
+      {:error, msg} ->
+        LlmOs.System.say("app_failed", [id, msg])
+        put_app(s, id, %{a | state: :failed, error: msg})
+    end
+  end
+
+  @doc false
+  # Adds the package's libraries to the code path, loads them and starts the app.
+  def start_otp(m) do
+    app = m.otp.app
+
+    with {:ok, libs} <- load_libs(m.dir),
+         :ok <-
+           if(Application.spec(app, :vsn),
+             do: :ok,
+             else: {:error, "the package has no #{app}.app"}
+           ) do
+      Logger.debug("app #{m.id}: libraries #{inspect(libs)}")
+      Application.put_env(app, :llmos, Map.put(env(m), "LLMOS_APP_DIR", m.dir))
+
+      case Application.ensure_all_started(app, :temporary) do
+        {:ok, _} ->
+          if m.otp.plug && not function_exported?(m.otp.plug, :call, 2),
+            do: {:error, "otp.plug #{inspect(m.otp.plug)} is not a Plug"},
+            else: {:ok, nil}
+
+        {:error, {dep, reason}} ->
+          {:error, "#{dep} did not start: #{inspect(reason, limit: 5)}"}
+      end
+    end
+  end
+
+  # lib/<name>-<vsn>/ebin, or lib/<name>/ebin. Libraries the machine already
+  # has (anything the code server can find, or already loaded) are not added:
+  # one copy of a library per VM, and it is llm-os's.
+  defp load_libs(dir) do
+    ebins = Path.wildcard(Path.join(dir, "lib/*/ebin"))
+
+    Enum.reduce_while(ebins, {:ok, []}, fn ebin, {:ok, acc} ->
+      case Path.wildcard(Path.join(ebin, "*.app")) do
+        [app_file] ->
+          name = app_file |> Path.basename(".app") |> String.to_atom()
+
+          if provided?(name) do
+            {:cont, {:ok, acc}}
+          else
+            case add_lib(name, ebin, app_file) do
+              :ok -> {:cont, {:ok, [name | acc]}}
+              {:error, msg} -> {:halt, {:error, msg}}
+            end
+          end
+
+        _ ->
+          {:halt, {:error, "#{Path.relative_to(ebin, dir)} must hold exactly one .app file"}}
+      end
+    end)
+  end
+
+  defp provided?(name) do
+    Application.spec(name, :vsn) != nil or match?(dir when is_list(dir), :code.lib_dir(name))
+  end
+
+  defp add_lib(name, ebin, app_file) do
+    with {:ok, [{:application, ^name, props}]} <- :file.consult(String.to_charlist(app_file)),
+         mods = Keyword.get(props, :modules, []),
+         :ok <- no_clash(name, mods) do
+      true = :code.add_pathz(String.to_charlist(ebin))
+      :ok = Application.load(name)
+
+      case :code.ensure_modules_loaded(mods) do
+        :ok ->
+          :ok
+
+        {:error, errs} ->
+          {:error, "#{name}: modules did not load: #{inspect(Enum.take(errs, 3))}"}
+      end
+    else
+      {:ok, _} -> {:error, "#{Path.basename(app_file)} is not an application resource file"}
+      {:error, msg} when is_binary(msg) -> {:error, msg}
+      {:error, reason} -> {:error, "#{Path.basename(app_file)}: #{inspect(reason)}"}
+    end
+  end
+
+  defp no_clash(name, mods) do
+    case Enum.find(mods, &(:code.is_loaded(&1) != false or :code.which(&1) != :non_existing)) do
+      nil -> :ok
+      mod -> {:error, "#{name}: module #{inspect(mod)} already exists in llm-os"}
+    end
+  end
+
+  defp start_exec(m) do
+    e = m.exec
+    sock = socket(m.id)
+    File.rm(sock)
+
+    cond do
+      not File.regular?(e.path) ->
+        {:error, "#{Path.relative_to(e.path, m.dir)} is missing"}
+
+      true ->
+        {exe, args} =
+          if e.loader,
+            do:
+              {e.loader,
+               ["--library-path", Path.join(Path.dirname(e.loader), "."), e.path | e.args]},
+            else: {e.path, e.args}
+
+        env =
+          m
+          |> env()
+          |> Map.put("LLMOS_APP_DIR", m.dir)
+          |> Map.put("HOME", app_data(m.id))
+          |> Enum.map(fn {k, v} -> {String.to_charlist(k), String.to_charlist(v)} end)
+
+        port =
+          Port.open({:spawn_executable, exe}, [
+            :binary,
+            :exit_status,
+            :stderr_to_stdout,
+            {:line, 4096},
+            args: args,
+            cd: app_data(m.id),
+            env: env
+          ])
+
+        {:ok, port}
+    end
+  end
+end
