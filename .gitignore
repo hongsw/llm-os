@@ -4,3 +4,4 @@ app/_build/
 app/deps/
 app/tmp/
 __pycache__/
+/.home/
