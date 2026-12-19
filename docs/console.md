@@ -4,6 +4,8 @@
 
 On a machine with a screen and a keyboard, llm-os no longer stops at log lines. It shows a logo and short, aligned stage lines, then asks once how to answer, saves the answer on the data disk, and from then on boots straight into a text chat on the console. The HTTP API (`/v1/*`) and the chat page at `/` are unchanged and run at the same time.
 
+Since PR #33 the GUI is the Flutter screen ([flutter-ui.md](flutter-ui.md)) whenever the image has `/opt/flutter` and a framebuffer. This console is then the fallback: it is the screen with `llmos.ui=console`, without a framebuffer, or when Flutter fails to start, and it keeps running on the serial port in every case. The boot screen below stays visible until Flutter's first frame.
+
 | Boot | First screen | Local model | API | Next boot |
 |---|---|---|---|---|
 | ![](images/console-qemu-boot.png) | ![](images/console-qemu-first-screen.png) | ![](images/console-qemu-chat-local.png) | ![](images/console-qemu-chat-api.png) | ![](images/console-qemu-second-boot.png) |
@@ -93,6 +95,7 @@ Last run (linux-builder, KVM, 2 vCPU, 3 GB): first screen 6.8 s after QEMU start
 | Kernel command line | Effect |
 |---|---|
 | `llmos.console=off` | No console UI (logs and HTTP only) |
+| `llmos.ui=console` | The console is the screen even when the Flutter GUI is in the image |
 | `llmos.setup=1` | Show the first screen even if a choice is saved |
 | `llmos.banner=off` | No logo from `/init` |
 | `llmos.verbose=1` | Debug logs and all llama.cpp messages |

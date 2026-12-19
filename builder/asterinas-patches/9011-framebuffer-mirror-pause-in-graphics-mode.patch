@@ -1,0 +1,46 @@
+diff --git a/kernel/core/comps/framebuffer/src/lib.rs b/kernel/core/comps/framebuffer/src/lib.rs
+--- a/kernel/core/comps/framebuffer/src/lib.rs
++++ b/kernel/core/comps/framebuffer/src/lib.rs
+@@ -20,9 +20,21 @@
+ pub mod mode;
+ pub mod pixel;
+ 
++use core::sync::atomic::{AtomicBool, Ordering};
++
+ use component::{ComponentInitError, init_component};
+ use ostd::sync::{LocalIrqDisabled, SpinLock};
+ 
++/// Set while the active VT is in graphics mode (`KDSETMODE KD_GRAPHICS`).
++static MIRROR_PAUSED: AtomicBool = AtomicBool::new(false);
++
++/// Stops or resumes [`mirror`]. A program that draws on the framebuffer
++/// itself puts the VT in graphics mode, and the VT calls this, so the log
++/// copy does not draw text over its picture.
++pub fn set_mirror_paused(paused: bool) {
++    MIRROR_PAUSED.store(paused, Ordering::Relaxed);
++}
++
+ #[init_component]
+ fn init() -> Result<(), ComponentInitError> {
+     framebuffer::init();
+@@ -34,6 +46,9 @@
+ /// Does nothing until the framebuffer exists. This lets a VM display show the
+ /// same text as the serial log when `console=ttyS0` is used.
+ pub fn mirror(buf: &[u8]) {
++    if MIRROR_PAUSED.load(Ordering::Relaxed) {
++        return;
++    }
+     static MIRROR: spin::Once<SpinLock<console::FramebufferConsole, LocalIrqDisabled>> =
+         spin::Once::new();
+ 
+diff --git a/kernel/core/src/device/tty/vt/manager/console.rs b/kernel/core/src/device/tty/vt/manager/console.rs
+--- a/kernel/core/src/device/tty/vt/manager/console.rs
++++ b/kernel/core/src/device/tty/vt/manager/console.rs
+@@ -218,6 +218,7 @@
+             let mut inner = self.inner.lock();
+             inner.console_mode = mode;
+         }
++        aster_framebuffer::set_mirror_paused(mode == ConsoleMode::Graphics);
+ 
+         let mut backend = self.backend.lock();
+         if let VtConsoleBackend::Framebuffer(c) = &mut *backend {

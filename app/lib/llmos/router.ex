@@ -9,6 +9,8 @@ defmodule LlmOs.Router do
       GET  /v1/llmos/status        model, memory and last-generation numbers
       GET  /v1/llmos/tools         the built-in tools a request can name
       POST /v1/llmos/approvals/:id approve or deny a change a tool asked for
+      GET  /v1/llmos/setup         the backend choice (LlmOs.SetupApi)
+      POST /v1/llmos/setup         change it; local socket or admin token
 
   Chat replies follow the language the person writes in (`LlmOs.Lang`): the
   detected language comes back in the `x-llmos-lang` response header.
@@ -91,6 +93,23 @@ defmodule LlmOs.Router do
     else
       {:ok, _not_a_map} ->
         error(conn, 400, "request body must be a JSON object", "invalid_request_error")
+
+      {:error, msg} ->
+        error(conn, 400, msg, "invalid_request_error")
+    end
+  end
+
+  get "/v1/llmos/setup" do
+    LlmOs.SetupApi.get(conn)
+  end
+
+  post "/v1/llmos/setup" do
+    case read_all(conn) do
+      {:ok, body, conn} ->
+        case decode(body) do
+          {:ok, req} -> LlmOs.SetupApi.post(conn, req, admin_ok(conn, :approve))
+          {:error, msg} -> error(conn, 400, msg, "invalid_request_error")
+        end
 
       {:error, msg} ->
         error(conn, 400, msg, "invalid_request_error")
@@ -542,6 +561,9 @@ defmodule LlmOs.Router do
   # without either, so local QEMU use remains open by default.  A one-line
   # `/data/llmos/api_key` file is convenient when the cmdline is visible in
   # QEMU logs or process listings.
+  # The screen's Unix socket (LlmOs.Display.Local) is not the network.
+  defp api_key(%{private: %{llmos_local: true}} = conn, _opts), do: conn
+
   defp api_key(conn, _opts) do
     case {String.starts_with?(conn.request_path, "/v1/"), configured_api_key()} do
       {true, key} when is_binary(key) ->

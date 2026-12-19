@@ -36,7 +36,7 @@ defmodule LlmOs.Application do
           {Bandit,
            plug: LlmOs.Router, scheme: :http, ip: {0, 0, 0, 0}, port: port, startup_log: false},
           {Task, &LlmOs.SelfTest.generation/0}
-        ] ++ console()
+        ] ++ console() ++ LlmOs.Display.children()
 
     # A child that cannot start must not take the VM down with it: there is
     # nothing above beam.smp but /init, which would reboot the machine.

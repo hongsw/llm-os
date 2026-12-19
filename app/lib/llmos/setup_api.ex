@@ -1,0 +1,180 @@
+defmodule LlmOs.SetupApi do
+  @moduledoc """
+  The backend choice over HTTP, for screens that are not the console
+  (the Flutter screen, `LlmOs.Display`). Same data as the console's first
+  screen: everything is read and written through `LlmOs.Setup`.
+
+      GET  /v1/llmos/setup
+        200 {"needed": bool, "configured_by": "cmdline" | "saved" | null,
+             "current": {"backend", "upstream", "model", "lang"} | null,
+             "has_api_key": bool, "models": ["/data/models/x.gguf", ...]}
+
+      POST /v1/llmos/setup
+        {"backend": "gateway", "upstream": "https://host/v1", "model": "name",
+         "api_key": "..." (optional; "" deletes it, absent keeps it), "lang": "ko"}
+        {"backend": "builtin", "model": "/data/models/x.gguf"}
+        200 {"saved": bool, "applies": "now", "current": {...}}
+        400 bad field, or an api_key with no data volume to keep it in
+        403 asked over the network without the admin token
+        409 the kernel command line chooses the backend
+
+  The API key never comes back. A change applies at once
+  (`LlmOs.Application.apply_backend/0`); `saved` is false when there is no
+  data volume and the choice lasts for this boot only.
+
+  Changing the upstream URL and key is allowed from the screen's Unix socket
+  (`LlmOs.Display.Local`), or over the network with the admin token in
+  `x-llmos-admin-token` (the one that approves tool changes; none set means
+  network requests get 403), so an open port cannot redirect the machine.
+  """
+  import Plug.Conn
+
+  alias LlmOs.Setup
+
+  def get(conn) do
+    configured_by =
+      cond do
+        Setup.cmdline_configured?() -> "cmdline"
+        Setup.current() != nil -> "saved"
+        true -> nil
+      end
+
+    json(conn, 200, %{
+      needed: Setup.needed?(),
+      configured_by: configured_by,
+      current: public(Setup.current()),
+      has_api_key: has_api_key?(Setup.key_path()),
+      models: models()
+    })
+  end
+
+  def post(conn, body, remote_ok) do
+    with :ok <- allowed(conn, remote_ok),
+         :ok <- not_cmdline(),
+         {:ok, choice, api_key} <- validate(body),
+         :ok <- key_storable(api_key) do
+      saved =
+        case Setup.save(choice, api_key) do
+          :ok -> true
+          {:error, _} -> false
+        end
+
+      apply_backend()
+      json(conn, 200, %{saved: saved, applies: "now", current: public(Setup.current())})
+    else
+      {code, msg, type} -> error(conn, code, msg, type)
+    end
+  end
+
+  @doc false
+  def validate(%{"backend" => "gateway"} = b) do
+    with {:ok, upstream} <- url(b["upstream"]),
+         {:ok, model} <- opt_string(b, "model"),
+         {:ok, lang} <- lang(b["lang"]),
+         {:ok, key} <- opt_string(b, "api_key") do
+      {:ok,
+       compact(%{
+         "backend" => "gateway",
+         "upstream" => upstream,
+         "model" => model,
+         "lang" => lang
+       }), key}
+    end
+  end
+
+  def validate(%{"backend" => "builtin"} = b) do
+    with {:ok, model} <- builtin_model(b["model"]),
+         {:ok, lang} <- lang(b["lang"]) do
+      if Map.has_key?(b, "api_key"),
+        do: bad("api_key only applies to the gateway backend"),
+        else: {:ok, compact(%{"backend" => "builtin", "model" => model, "lang" => lang}), nil}
+    end
+  end
+
+  def validate(%{}), do: bad(~s(backend must be "builtin" or "gateway"))
+  def validate(_), do: bad("request body must be a JSON object")
+
+  # `remote_ok` is the router's admin-token check: :ok or {:error, code, msg, type}.
+  defp allowed(%{private: %{llmos_local: true}}, _), do: :ok
+  defp allowed(_conn, :ok), do: :ok
+  defp allowed(_conn, {:error, code, msg, type}), do: {code, msg, type}
+
+  defp not_cmdline do
+    if Setup.cmdline_configured?(),
+      do: {409, "the kernel command line chooses the backend", "configured_by_cmdline"},
+      else: :ok
+  end
+
+  # Without a data volume the key could not be read back (LlmOs.Upstream reads
+  # it from the file), so refuse rather than drop it silently.
+  defp key_storable(key) when is_binary(key) and key != "" do
+    if Setup.data_dir(),
+      do: :ok,
+      else: {400, "no data volume to keep the API key on", "invalid_request_error"}
+  end
+
+  defp key_storable(_key), do: :ok
+
+  defp apply_backend do
+    LlmOs.Application.apply_backend()
+    :ok
+  end
+
+  defp url(u) when is_binary(u) do
+    case URI.parse(u) do
+      %URI{scheme: s, host: h} when s in ["http", "https"] and is_binary(h) and h != "" ->
+        {:ok, u}
+
+      _ ->
+        bad("upstream must be an http:// or https:// URL")
+    end
+  end
+
+  defp url(_), do: bad("upstream must be an http:// or https:// URL")
+
+  defp builtin_model(nil), do: {:ok, nil}
+
+  defp builtin_model(m) when is_binary(m) do
+    if m in models(), do: {:ok, m}, else: bad("model must be one of the GGUF files in models")
+  end
+
+  defp builtin_model(_), do: bad("model must be a string")
+
+  defp lang(nil), do: {:ok, nil}
+  defp lang(l) when l in ["ko", "en"], do: {:ok, l}
+  defp lang(_), do: bad(~s(lang must be "ko" or "en"))
+
+  defp opt_string(b, k) do
+    case b[k] do
+      nil -> {:ok, nil}
+      v when is_binary(v) -> {:ok, v}
+      _ -> bad("#{k} must be a string")
+    end
+  end
+
+  defp bad(msg), do: {400, msg, "invalid_request_error"}
+
+  defp compact(m), do: for({k, v} <- m, v != nil, into: %{}, do: {k, v})
+
+  defp public(nil), do: nil
+  defp public(%{} = c), do: Map.take(c, ["backend", "upstream", "model", "lang"])
+
+  defp has_api_key?(p) when is_binary(p) do
+    case File.stat(p) do
+      {:ok, %File.Stat{size: s}} when s > 0 -> true
+      _ -> false
+    end
+  end
+
+  defp has_api_key?(_), do: false
+
+  defp models, do: LlmOs.Engine.list_models()
+
+  defp json(conn, code, body) do
+    conn |> put_resp_content_type("application/json") |> send_resp(code, JSON.encode!(body))
+  end
+
+  defp error(conn, code, msg, type) do
+    json(conn, code, %{error: %{message: msg, type: type}})
+  end
+end
