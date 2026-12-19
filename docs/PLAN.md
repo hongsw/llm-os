@@ -102,6 +102,7 @@ M2가 관문이다. 여기서 막히면 A를 접고 B + 외부 추론 노드 구
 | 4 | OpenAI 호환 API(SSE) + 채팅 페이지, 여러 턴 | 통과. 7B, Asterinas, 호스트에서 포트 포워딩으로 확인 | [gate4](gates/gate4-serving-chat.md) |
 
 Asterinas 대신 최소 설정 리눅스 커널 등을 쓰는 경우의 비교와 권장안(기본 커널은 그대로)은 [no-asterinas.md](no-asterinas.md)에 있다.
+아래 층 네 방식(linux-min, Asterinas, Nerves, Tyn)의 숫자를 출처·측정 조건과 함께 모은 비교는 [base-compare.md](base-compare.md)에 있다.
 
 업스트림 기여와 별도 RISC-V 검증의 범위·재현 조건·한계는
 [Asterinas upstream validation notes](asterinas-upstream-validation.md)에 기록한다.
