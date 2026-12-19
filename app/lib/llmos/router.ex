@@ -101,7 +101,7 @@ defmodule LlmOs.Router do
     with {:ok, body, conn} <- read_all(conn),
          {:ok, %{} = req} <- decode(body) do
       # The reply follows the person's language (LlmOs.Lang, docs/UX.md).
-      {messages, lang} = LlmOs.Lang.apply_hints(req["messages"])
+      {messages, lang} = language_hint(req)
       req = if is_list(messages), do: Map.put(req, "messages", messages), else: req
       req = LlmOs.Control.fill(req)
       conn = put_resp_header(conn, "x-llmos-lang", lang)
@@ -118,6 +118,25 @@ defmodule LlmOs.Router do
 
   match _ do
     error(conn, 404, "no such route", "not_found")
+  end
+
+  # With tools the hint goes into a system message (LlmOs.Lang.apply_tool_hint/2):
+  # in the user turn it kept the models from calling them. The built-in
+  # engine keeps its default system prompt in front of it; an upstream gets
+  # the hint alone, as its own default is not ours to know.
+  defp language_hint(req) do
+    tools? = match?([_ | _], req["tools"]) and req["tool_choice"] != "none"
+
+    cond do
+      not tools? ->
+        LlmOs.Lang.apply_hints(req["messages"])
+
+      gateway?() ->
+        LlmOs.Lang.apply_tool_hint(req["messages"], "")
+
+      true ->
+        LlmOs.Lang.apply_tool_hint(req["messages"], LlmOs.ChatTemplate.default_system() <> " ")
+    end
   end
 
   # A bad llmos.backend= counts as gateway: its config error is then what every

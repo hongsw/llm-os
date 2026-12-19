@@ -153,19 +153,38 @@ defmodule LlmOs.Lang do
   def apply_hints(messages), do: {messages, @default}
 
   @doc "The hint text for a language."
-  # In the language itself where the string table has it, on the same line.
-  # Qwen2.5-3B offered tools answered nothing at all (one end-of-turn token)
-  # to "메모리 얼마나 쓰고 있어?" and to revert requests with
-  # "\n\n(Reply in Korean.)" after them (2/8 and 0/8 tool calls); with
-  # " (한국어로 답하세요.)" 8/8 and 8/8, and it repeats the hint in its answer
-  # less often than the English one on the same line (1/8 against 4/8).
-  # docs/gates/m4-tool-change.md
-  def hint_text(lang) do
-    case Map.get(strings(), lang, %{})["reply_hint"] do
-      nil -> " (Reply in #{Map.get(@names, lang, "the user's language")}.)"
-      own -> " " <> own
+  def hint_text(lang), do: "\n\n(Reply in #{Map.get(@names, lang, "the user's language")}.)"
+
+  @doc """
+  The reply-language hint for a request that offers tools: a system message
+  `base <> "Reply in Korean."` in front, instead of the user-turn hint of
+  `apply_hints/1`, and only where that would add one. Returns
+  `{messages, lang}`.
+
+  In the user turn the hint stopped the models calling tools: Qwen2.5-0.5B
+  called `llmos_memory` for "메모리 얼마나 쓰고 있어?" 0/6 times with
+  "\n\n(한국어로 답하세요.)" after it, and Qwen2.5-3B (gateway) answered
+  nothing at all to it 6/6 with "\n\n(Reply in Korean.)"; with the hint in the
+  system message 6/6 and 6/6 calls (docs/gates/m4-tool-change.md). The
+  system message depends only on the conversation's language, so the rounds
+  and turns of one conversation still extend the same prompt until the
+  language changes.
+  """
+  def apply_tool_hint(messages, base) when is_list(messages) do
+    # Only where apply_hints/1 would hint at all: an English-only
+    # conversation, or one with its own system message, stays as it is.
+    case apply_hints(messages) do
+      {^messages, lang} ->
+        {messages, lang}
+
+      {_, lang} ->
+        {[%{"role" => "system", "content" => base <> system_hint(lang)} | messages], lang}
     end
   end
+
+  def apply_tool_hint(messages, _base), do: {messages, @default}
+
+  defp system_hint(lang), do: "Reply in #{Map.get(@names, lang, "the user's language")}."
 
   defp hint(%{"content" => c} = m, lang) when is_binary(c),
     do: %{m | "content" => c <> hint_text(lang)}
@@ -204,7 +223,6 @@ defmodule LlmOs.Lang do
       "tokens_per_s" => "{n} tokens/s",
       "prompt" => "prompt {n} tokens (cache reused {r})",
       "first_token" => "first token {ms} ms",
-      "reply_hint" => "(Reply in English.)",
       "approval_needed" =>
         "This change needs an administrator's approval. Nothing has changed yet:",
       "tools_on" => "Tools",
@@ -232,7 +250,6 @@ defmodule LlmOs.Lang do
       "tokens_per_s" => "{n} 토큰/초",
       "prompt" => "프롬프트 {n} 토큰 (캐시 재사용 {r})",
       "first_token" => "첫 토큰 {ms} ms",
-      "reply_hint" => "(한국어로 답하세요.)",
       "approval_needed" => "이 변경은 관리자 승인이 필요합니다. 아직 아무것도 바뀌지 않았습니다:",
       "tools_on" => "도구",
       "tool_call" => "도구",

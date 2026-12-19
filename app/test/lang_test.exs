@@ -86,7 +86,7 @@ defmodule LlmOs.LangTest do
       assert String.starts_with?(Enum.at(prompts, k + 1), Enum.at(prompts, k) <> answer)
     end
 
-    assert Enum.at(prompts, 1) =~ "(한국어로 답하세요.)"
+    assert Enum.at(prompts, 1) =~ "(Reply in Korean.)"
     assert Enum.at(prompts, 3) =~ "(Reply in English.)"
   end
 
@@ -100,5 +100,27 @@ defmodule LlmOs.LangTest do
     refute res.resp_body =~ "__LLMOS_STRINGS__"
     assert res.resp_body =~ "새 대화"
     assert res.resp_body =~ "👋 Hi"
+  end
+
+  test "with tools the hint is a system message, the same for every round and turn" do
+    base = LlmOs.ChatTemplate.default_system() <> " "
+    {[sys, u], "ko"} = Lang.apply_tool_hint([user("메모리 얼마나 쓰고 있어?")], base)
+    assert sys == %{"role" => "system", "content" => base <> "Reply in Korean."}
+    assert u == user("메모리 얼마나 쓰고 있어?")
+
+    convo = [user("메모리 얼마나 쓰고 있어?"), bot("800 MiB."), user("ok")]
+    {[^sys | rest], "ko"} = Lang.apply_tool_hint(convo, base)
+    assert rest == convo
+
+    own = [%{"role" => "system", "content" => "S"}, user("안녕하세요")]
+    assert Lang.apply_tool_hint(own, base) == {own, "ko"}
+
+    # English only: no hint, as without tools.
+    assert Lang.apply_tool_hint([user("hello there")], "") == {[user("hello there")], "en"}
+
+    switched = [user("안녕하세요"), bot("네."), user("Let's switch to English now.")]
+
+    assert {[%{"content" => "Reply in English."} | ^switched], "en"} =
+             Lang.apply_tool_hint(switched, "")
   end
 end

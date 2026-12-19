@@ -572,6 +572,17 @@ defmodule LlmOs.GatewayTest do
       refute_received {:round, %{"stream" => true}}
     end
 
+    test "with tools the language hint is a system message, not in the user turn", %{port: port} do
+      tool_gateway()
+      q = "메모리 얼마나 쓰고 있어?"
+      res = post(port, Map.put(@tool_chat, "messages", [%{"role" => "user", "content" => q}]))
+      assert res.headers["x-llmos-lang"] == "ko"
+      assert_received {:round, r1}
+
+      assert [%{"role" => "system", "content" => "Reply in Korean."}, %{"content" => ^q}] =
+               r1["messages"]
+    end
+
     test "messages must be an array", %{port: port} do
       tool_gateway()
       assert %{status: 400} = post(port, Map.put(@tool_chat, "messages", "hi"))
