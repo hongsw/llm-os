@@ -13,7 +13,7 @@
 #   llama      llama.cpp (pinned commit) + native/llama_shim -> static archives
 #   nif        native/llmos_nif -> llmos_nif.a (Rust staticlib, musl)
 #   otp-llmos  relink beam.smp with the archive in ERTS's static NIF table
-#   release    mix release of app/ against that ERTS, plus upstream's /init
+#   release    mix release of app/ against that ERTS, plus upstream's /init (patched)
 #   out        /release /init /etc/ssl/cacert.pem /ERTS_VSN /locks
 #
 # The image has no dlopen, so "loading a NIF" is this link step and nothing else.
@@ -117,13 +117,16 @@ RUN mix release --overwrite --path /out/release && \
     mkdir -p /out/locks && cp mix.lock /out/locks/mix.lock
 COPY --from=nif /out/Cargo.lock /out/locks/Cargo.lock
 
-# /init is upstream's, unchanged; only the release name and version differ.
-COPY upstream/elixir_unikernel/init/init.c /src/init.c
+# /init is upstream's with builder/init-patches applied (the boot screen);
+# the release name and version are ours.
+COPY upstream/elixir_unikernel/init/init.c /src/init/init.c
+COPY builder/init-patches /src/init-patches
+RUN cd /src && for p in init-patches/*.patch; do patch -p1 < "$p"; done
 RUN ERTS_VSN=$(cat /opt/otp-x86/ERTS_VSN) && REL_VSN=$(cut -d' ' -f2 /out/release/releases/start_erl.data) && \
     echo "ERTS_VSN=$ERTS_VSN REL_VSN=$REL_VSN" && test -n "$REL_VSN" && \
     clang --target=x86_64-alpine-linux-musl --sysroot=/sysroot -fuse-ld=lld \
       -O2 -Wall -static -s -DERTS_VSN="\"$ERTS_VSN\"" \
-      -DRELEASE_NAME='"llmos"' -DRELEASE_VSN="\"$REL_VSN\"" -o /out/init /src/init.c && \
+      -DRELEASE_NAME='"llmos"' -DRELEASE_VSN="\"$REL_VSN\"" -o /out/init /src/init/init.c && \
     file /out/init | grep -q 'statically linked' && echo "$ERTS_VSN" > /out/ERTS_VSN
 RUN mkdir -p /out/etc/ssl && cp /etc/ssl/certs/ca-certificates.crt /out/etc/ssl/cacert.pem
 

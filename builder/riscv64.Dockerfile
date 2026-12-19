@@ -17,7 +17,7 @@
 #   nif        native/llmos_nif for riscv64gc-unknown-linux-musl
 #   otp-llmos  beam.smp relinked with the NIF in the static NIF table
 #   release    mix release of app/ against that ERTS (llmos-elixir for mix)
-#   init       upstream init.c for riscv64
+#   init       upstream init.c (+ builder/init-patches) for riscv64
 #   out        /release /init /etc/ssl/cacert.pem /ERTS_VSN /locks
 
 ARG ALPINE_VERSION=3.22
@@ -138,12 +138,14 @@ COPY --from=nif /out/Cargo.lock /out/locks/Cargo.lock
 FROM base AS init
 COPY --from=release /out /out
 COPY --from=otp-cross /opt/otp-rv64/ERTS_VSN /ERTS_VSN
-COPY upstream/elixir_unikernel/init/init.c /src/init.c
+COPY upstream/elixir_unikernel/init/init.c /src/init/init.c
+COPY builder/init-patches /src/init-patches
+RUN cd /src && for p in init-patches/*.patch; do patch -p1 < "$p"; done
 RUN ERTS_VSN=$(cat /ERTS_VSN) && REL_VSN=$(cut -d' ' -f2 /out/release/releases/start_erl.data) && \
     echo "ERTS_VSN=$ERTS_VSN REL_VSN=$REL_VSN" && test -n "$REL_VSN" && \
     clang --target=riscv64-alpine-linux-musl --sysroot=/sysroot -fuse-ld=lld \
       -O2 -Wall -static -s -DERTS_VSN="\"$ERTS_VSN\"" \
-      -DRELEASE_NAME='"llmos"' -DRELEASE_VSN="\"$REL_VSN\"" -o /out/init /src/init.c && \
+      -DRELEASE_NAME='"llmos"' -DRELEASE_VSN="\"$REL_VSN\"" -o /out/init /src/init/init.c && \
     file /out/init && file /out/init | grep -q 'RISC-V' && file /out/init | grep -q 'statically linked' && \
     echo "$ERTS_VSN" > /out/ERTS_VSN
 

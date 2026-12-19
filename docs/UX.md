@@ -4,7 +4,7 @@
 
 ## Principle (UXUI-AI)
 
-llm-os is the chat at the OS level. The HTML page at `/` is one client; voice and the console come later, and any OpenAI-compatible client talks to the same `/v1/chat/completions`. So the language of the conversation is decided by the machine, from **what the person says**:
+llm-os is the chat at the OS level. The HTML page at `/` is one client, the text console on the machine's own screen is another ([console.md](console.md)), voice comes later, and any OpenAI-compatible client talks to the same `/v1/chat/completions`. So the language of the conversation is decided by the machine, from **what the person says**:
 
 - not from the browser locale (a voice client has none; a borrowed laptop has the wrong one),
 - not from a language menu (the person should not have to configure a computer to be understood).
@@ -15,6 +15,8 @@ Concretely:
 2. **Follow the person.** When the person writes "안녕하세요", the reply is in Korean, and the page's labels (New chat → 새 대화, Send → 보내기, Stop → 중지, the input placeholder, the status line, the token line) switch to Korean with it.
 3. **Per conversation, and it can change.** If the person switches to English, the conversation follows. A message that says nothing about language ("ok", "👋", "42") keeps the current one. "New chat" starts a conversation whose language is decided anew by its first message; the labels stay as they are until then.
 4. **English by default**, and English labels for any language that has no table yet. The reply follows the detected language even then.
+
+The console follows the same rules: it greets with `hi.`, and its prompts switch to Korean when the person writes Korean (`LlmOs.Console`, same `en`/`ko` keys).
 
 ## How it works
 
@@ -66,7 +68,7 @@ Not checked: whether the 0.5B model would answer in Korean without the hint (it 
 
 ## 원칙 (UXUI-AI)
 
-llm-os는 OS 수준에서 대화를 제공한다. `/`의 HTML 페이지는 클라이언트 하나일 뿐이고, 음성과 콘솔은 나중에 붙으며, OpenAI 호환 클라이언트도 모두 같은 `/v1/chat/completions`로 말한다. 그래서 대화 언어는 머신이 **사람이 하는 말**로 정한다.
+llm-os는 OS 수준에서 대화를 제공한다. `/`의 HTML 페이지와 머신 화면의 텍스트 콘솔([console.md](console.md))이 각각 클라이언트 하나이고, 음성은 나중에 붙으며, OpenAI 호환 클라이언트도 모두 같은 `/v1/chat/completions`로 말한다. 그래서 대화 언어는 머신이 **사람이 하는 말**로 정한다.
 
 - 브라우저 로캘로 정하지 않는다(음성 클라이언트에는 로캘이 없고, 빌린 노트북은 로캘이 틀린다).
 - 언어 메뉴로 정하지 않는다(알아듣게 하려고 컴퓨터를 설정하게 해서는 안 된다).
@@ -77,6 +79,8 @@ llm-os는 OS 수준에서 대화를 제공한다. `/`의 HTML 페이지는 클�
 2. **사람을 따라간다.** "안녕하세요"라고 쓰면 답이 한국어로 오고, 페이지 라벨(New chat → 새 대화, Send → 보내기, Stop → 중지, 입력창 안내 문구, 상태 줄, 토큰 줄)도 함께 한국어로 바뀐다.
 3. **대화마다 정하고, 바뀔 수 있다.** 영어로 바꿔 말하면 대화도 따라간다. 언어를 말해 주지 않는 메시지("ok", "👋", "42")는 지금 언어를 유지한다. "새 대화"는 첫 메시지로 언어를 다시 정한다. 그때까지 라벨은 그대로 둔다.
 4. **기본은 영어.** 표가 아직 없는 언어는 라벨이 영어다. 답은 그래도 감지한 언어를 따른다.
+
+콘솔도 같은 규칙을 따른다. `hi.`로 인사하고, 사람이 한국어로 쓰면 안내 문구도 한국어로 바뀐다(`LlmOs.Console`, 같은 `en`/`ko` 키).
 
 ## 동작 방식
 

@@ -14,6 +14,10 @@ defmodule LlmOs.Upstream do
     * `llmos.upstream_timeout_ms=` - longest silence tolerated while waiting
       for the upstream (default 600000).
 
+  Without these, the choice saved from the console's first screen applies
+  (`LlmOs.Setup`: URL and model in `/data/llmos/setup.json`, the key in
+  `/data/llmos/upstream_api_key`).
+
   Mint is plain Elixir over `:gen_tcp`/`:ssl`, so nothing has to be linked into
   `beam.smp`. The connection belongs to the calling process and is read in
   passive mode: a slow client slows the upstream down, and a request process
@@ -23,23 +27,33 @@ defmodule LlmOs.Upstream do
 
   @connect_timeout 10_000
 
-  @doc "Which backend serves this boot: `:builtin | :gateway | {:error, reason}`."
+  @doc """
+  Which backend serves `/v1` now: `:builtin | :gateway | {:error, reason}`.
+
+  The command line decides when it names one; otherwise the choice saved
+  from the console's first screen (`LlmOs.Setup`); otherwise `:builtin`.
+  """
   def backend do
-    case {Cmdline.get("llmos.backend"), Cmdline.get("llmos.upstream")} do
-      {nil, nil} -> :builtin
-      {nil, _url} -> :gateway
-      {"builtin", _} -> :builtin
-      {"gateway", _} -> :gateway
-      {other, _} -> {:error, "llmos.backend=#{other}: expected builtin or gateway"}
+    case {Cmdline.get("llmos.backend"), Cmdline.get("llmos.upstream"), LlmOs.Setup.current()} do
+      {nil, nil, %{"backend" => "gateway"}} -> :gateway
+      {nil, nil, _} -> :builtin
+      {nil, _url, _} -> :gateway
+      {"builtin", _, _} -> :builtin
+      {"gateway", _, _} -> :gateway
+      {other, _, _} -> {:error, "llmos.backend=#{other}: expected builtin or gateway"}
     end
   end
 
   @doc "`{:ok, config} | {:error, reason}`. The API key is not part of it."
   def config do
+    saved = if LlmOs.Setup.cmdline_configured?(), do: %{}, else: LlmOs.Setup.current() || %{}
+
     with :gateway <- backend(),
-         url when is_binary(url) <- Cmdline.get("llmos.upstream", :missing),
-         {:ok, cfg} <- parse(url) do
-      {:ok, Map.put(cfg, :model, presence(Cmdline.get("llmos.upstream_model")))}
+         url when is_binary(url) <-
+           Cmdline.get("llmos.upstream") || saved["upstream"] || :missing,
+         {:ok, cfg} <- parse_url(url) do
+      model = Cmdline.get("llmos.upstream_model") || saved["model"]
+      {:ok, Map.put(cfg, :model, presence(model))}
     else
       :missing -> {:error, "gateway mode needs llmos.upstream=http(s)://host[:port]/v1"}
       :builtin -> {:error, "not in gateway mode"}
@@ -136,14 +150,17 @@ defmodule LlmOs.Upstream do
   end
 
   defp api_key do
+    default_file = LlmOs.Setup.key_path() || "/data/llmos/upstream_api_key"
+
     presence(Cmdline.get("llmos.upstream_api_key")) ||
-      case File.read(Cmdline.get("llmos.upstream_api_key_file", "/data/llmos/upstream_api_key")) do
+      case File.read(Cmdline.get("llmos.upstream_api_key_file", default_file)) do
         {:ok, key} -> key |> String.trim() |> presence()
         _ -> nil
       end
   end
 
-  defp parse(url) do
+  @doc "Validates and normalises an upstream base URL: `{:ok, cfg} | {:error, reason}`."
+  def parse_url(url) do
     case URI.new(url) do
       # Not echoed: a rejected URL may be one with credentials in it.
       {:ok, %URI{userinfo: u, query: q, fragment: f}} when u != nil or q != nil or f != nil ->
