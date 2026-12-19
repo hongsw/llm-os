@@ -23,13 +23,13 @@ for i in $(seq 1 "$N"); do
       sleep 0.2
     done ) &
   sampler=$!
-  KERNEL=$K HTTP_PORT=$PORT scripts/boot-test.sh "$name" "${TIMEOUT:-240}" "LLMOS selftest done" \
+  KERNEL=$K HTTP_PORT=$PORT scripts/boot-test.sh "$name" "${TIMEOUT:-240}" "LLMOS selftest +done" \
     llmos.selftest=1 llmos.memlog=500 "$@"
   ok=$?
   kill $sampler 2>/dev/null; wait $sampler 2>/dev/null
   L=$BUILD/logs/$name.log
   t() { grep -am1 "$1" "$L" | awk '{print $1}'; }
-  mem=$(awk '/LLMOS selftest done/{exit} /LLMOS mem/{last=$0} END{print last}' "$L")
+  mem=$(awk '/LLMOS selftest +done/{exit} /LLMOS mem/{last=$0} END{print last}' "$L")
   kv() { echo "$mem" | tr ' ' '\n' | sed -n "s/^$1=//p"; }
   used=-; nonrec=-
   if [ -n "$mem" ]; then
@@ -39,6 +39,6 @@ for i in $(seq 1 "$N"); do
   rss=$(grep -aom1 'peak_rss_kb=[0-9]*' "$L" | cut -d= -f2)
   printf '%s %d ok=%d init=%s ready=%s first=%s done=%s used_mb=%s nonreclaim_mb=%s beam_peak_rss_kb=%s qemu_rss_mb=%s\n' \
     "$K" "$i" $((1-ok)) "$(t '\[init\] elixir_unikernel init')" "$(t 'LLMOS model_ready')" \
-    "$(t 'LLMOS first_token')" "$(t 'LLMOS selftest done')" "$used" "$nonrec" "${rss:--}" \
+    "$(t 'LLMOS first_token')" "$(t 'LLMOS selftest *done')" "$used" "$nonrec" "${rss:--}" \
     "$(( $(cat "$BUILD/logs/$name.qemu_rss" 2>/dev/null || echo 0) / 1024 ))"
 done

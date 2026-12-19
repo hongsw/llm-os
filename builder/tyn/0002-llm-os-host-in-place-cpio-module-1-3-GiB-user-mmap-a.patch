@@ -1,0 +1,362 @@
+From f3c5637dba3c5c3478d4401ca5c3f03d515944e0 Mon Sep 17 00:00:00 2001
+From: llm-os <llm-os@localhost>
+Date: Sat, 19 Dec 2026 22:59:54 +0900
+Subject: [PATCH 2/3] llm-os host: in-place cpio module, 1-3 GiB user mmap,
+ argv/env from the image
+
+---
+ linker.ld            |  9 ++++-
+ src/interrupts.rs    |  4 +-
+ src/main.rs          | 91 +++++++++++++++++++++++++++++++++++++++-----
+ src/memory/paging.rs |  3 +-
+ src/syscall.rs       | 48 ++++++++++++++++++++---
+ src/vfs.rs           |  9 ++++-
+ 6 files changed, 143 insertions(+), 21 deletions(-)
+
+diff --git a/linker.ld b/linker.ld
+index 1d7e82f..c80bff7 100644
+--- a/linker.ld
++++ b/linker.ld
+@@ -43,11 +43,16 @@ SECTIONS
+         sbss = .;
+         *(.bss .bss.*)
+         *(.sbss .sbss.*)
++        /* llm-os: the virtio DMA bump region lies inside the image, before ebss
++           (the multiboot header's bss_end_addr). QEMU -kernel/-initrd loads the
++           module right after bss_end_addr; with dma_region after ebss the module
++           landed on the virtqueues. 8 MiB. */
++        . = ALIGN(4K);
++        dma_region = .;
++        . = . + 0x800000;
+         ebss = .;
+     }
+ 
+-    . = ALIGN(4K);
+-    PROVIDE(dma_region = .);
+ 
+     /DISCARD/ : {
+         *(.eh_frame*)
+diff --git a/src/interrupts.rs b/src/interrupts.rs
+index fb08fe9..88a6963 100644
+--- a/src/interrupts.rs
++++ b/src/interrupts.rs
+@@ -165,8 +165,8 @@ extern "x86-interrupt" fn timer_handler(mut frame: InterruptStackFrame) {
+     // that land inside JIT'd functions only set NEED_RESCHED and never
+     // run the preemption trampoline, so a hot JIT loop can starve the
+     // scheduler entirely.
+-    const MMAP_BASE: u64 = 0x1A00_0000;
+-    const MMAP_END: u64 = 0xA000_0000;
++    const MMAP_BASE: u64 = 0x4000_0000; // llm-os: matches syscall.rs
++    const MMAP_END: u64 = 0xC000_0000;
+     let ip = frame.instruction_pointer.as_u64();
+     let is_user = ip < KERNEL_BASE || (ip >= MMAP_BASE && ip < MMAP_END);
+     // Stage 3a increment-1: the BUG-1 Path-A trampoline injects KERNEL code into the
+diff --git a/src/main.rs b/src/main.rs
+index 009ca27..115690e 100644
+--- a/src/main.rs
++++ b/src/main.rs
+@@ -126,6 +126,34 @@ fn read_dist_cookie() -> Option<alloc::string::String> {
+     }
+ }
+ 
++/// llm-os: the multiboot command line (QEMU -append, GRUB `multiboot` line),
++/// copied before anything can overwrite the info area. Passed to the BEAM as
++/// KERNEL_CMDLINE when the image carries `tyn_env`.
++static mut MB_CMDLINE: [u8; 2048] = [0; 2048];
++static mut MB_CMDLINE_LEN: usize = 0;
++
++unsafe fn save_multiboot_cmdline(mbi: *const u8) {
++    let flags = mb_read_u32(mbi, 0);
++    if flags & (1 << 2) == 0 { return; }
++    let p = mb_read_u32(mbi, 16) as usize as *const u8;
++    if p.is_null() { return; }
++    let mut n = 0;
++    while n < 2047 && *p.add(n) != 0 { MB_CMDLINE[n] = *p.add(n); n += 1; }
++    MB_CMDLINE_LEN = n;
++}
++
++/// llm-os: newline-separated list from a cpio file (`tyn_argv`, `tyn_env`).
++/// Each entry comes back NUL-terminated. None if the file is absent.
++fn read_list(path: &[u8]) -> Option<alloc::vec::Vec<alloc::vec::Vec<u8>>> {
++    let data = tyn_kernel::vfs::file_bytes(path)?;
++    let mut out = alloc::vec::Vec::new();
++    for line in data.split(|&b| b == b'\n') {
++        if line.is_empty() { continue; }
++        let mut v = line.to_vec(); v.push(0); out.push(v);
++    }
++    Some(out)
++}
++
+ extern "C" fn main(mbi: *const u8) -> ! {
+     serial_println!("=== Tyn Kernel v{} ===", env!("CARGO_PKG_VERSION"));
+ 
+@@ -133,6 +161,7 @@ extern "C" fn main(mbi: *const u8) -> ! {
+     // is present we relocate it to CPIO_HOME below (before elf::load); otherwise
+     // the embedded cpio is used. Returns the module's low-memory bounds.
+     let cpio_module = parse_multiboot_module(mbi);
++    unsafe { save_multiboot_cmdline(mbi); }
+ 
+     tyn_kernel::memory::heap::init_static();
+     tyn_kernel::drivers::virtio::hal::init_dma();
+@@ -220,15 +249,19 @@ extern "C" fn main(mbi: *const u8) -> ! {
+     // Kernel at 240 MiB extends to ~291 MiB with current ELF (8.4 MB) +
+     // cpio (~45 MB w/ Phoenix). Copy buffers must be above kernel's end
+     // and below MMAP_NEXT base (now 0x1A00_0000 = 416 MiB).
+-    const ELF_COPY_BASE: usize = 0x1400_0000;            // 320 MiB
++    // llm-os: the ELF copy buffer sits just below the user mmap base (1 GiB) so
++    // that a large cpio module that QEMU loads right after the kernel can stay
++    // where it is (see the module branch below). 64 MiB budget (our beam.smp
++    // with llama.cpp is ~25 MB).
++    const ELF_COPY_BASE: usize = 0x3C00_0000;            // 960 MiB
+     // CPIO must sit above the ELF source buffer. Previously +10 MiB, but
+     // the JIT-enabled beam.smp is ~10.1 MiB unstripped — it spilled into
+     // the cpio region and clobbered the tail of the RW segment (including
+     // the initialized `_dl_ns` pointer used by musl's __libc_setup_tls,
+     // crashing JIT boots with #GP at 0x99cae4 / r14 = garbage). 16 MiB
+     // gives headroom for any plausible BEAM build.
+-    const CPIO_COPY_BASE: usize = ELF_COPY_BASE + 0x180_0000; // +24 MiB = 344 MiB
+-    assert!(HELLO_ELF.len() <= CPIO_COPY_BASE - ELF_COPY_BASE,
++    const CPIO_COPY_BASE: usize = 0x1580_0000; // 344 MiB, as upstream
++    assert!(HELLO_ELF.len() <= 0x400_0000,
+         "embedded ELF would overlap CPIO buffer — bump CPIO_COPY_BASE");
+     // SAFETY: Destination regions are identity-mapped and above the kernel.
+     let elf_copy = unsafe {
+@@ -245,7 +278,19 @@ extern "C" fn main(mbi: *const u8) -> ! {
+     const CPIO_HOME: usize = CPIO_COPY_BASE;   // 0x1500_0000, 336 MiB
+     const MMAP_BASE: usize = 0x1A00_0000;      // 416 MiB — start of JIT mmaps
+     const CPIO_MAX: usize = MMAP_BASE - CPIO_HOME; // 0x0500_0000, ~80 MiB
++    let mut module_in_place_end: usize = 0;
+     match cpio_module {
++        // llm-os: QEMU -kernel loads the module right after the kernel image
++        // (above 240 MiB, clear of the ERTS image and brk heap). Use it there:
++        // a release plus a model is far larger than CPIO_MAX.
++        Some((mod_start, mod_end)) if mod_start as usize >= 0x0F00_0000 => {
++            let (start, end) = (mod_start as usize, mod_end as usize);
++            assert!(end <= ELF_COPY_BASE,
++                "cpio module [{:#x},{:#x}) runs into the ELF copy buffer at {:#x}", start, end, ELF_COPY_BASE);
++            serial_println!("[vfs] module in place at {:#x} ({} bytes)", start, end - start);
++            unsafe { tyn_kernel::vfs::relocate_from(start, end - start, start); }
++            module_in_place_end = end;
++        }
+         Some((mod_start, mod_end)) => {
+             let start = mod_start as usize;
+             let end = mod_end as usize;
+@@ -324,6 +369,18 @@ extern "C" fn main(mbi: *const u8) -> ! {
+     // and inject the dist flags below. No cookie → non-distributed, and we skip
+     // the DHCP wait entirely.
+     let dist_cookie = read_dist_cookie();
++    let custom_argv = read_list(b"tyn_argv");
++    let mut custom_env = read_list(b"tyn_env");
++    if let Some(ref mut env) = custom_env {
++        let n = unsafe { MB_CMDLINE_LEN };
++        if n > 0 {
++            let mut v = b"KERNEL_CMDLINE=".to_vec();
++            v.extend_from_slice(unsafe { &MB_CMDLINE[..n] });
++            v.push(0);
++            env.push(v);
++        }
++    }
++    if custom_argv.is_some() { serial_println!("[boot] argv from tyn_argv"); }
+     let dist_name = if dist_cookie.is_some() {
+         tyn_kernel::net::wait_for_dist_name(15_000)
+     } else {
+@@ -336,7 +393,7 @@ extern "C" fn main(mbi: *const u8) -> ! {
+     // SAFETY: Writing to identity-mapped stack memory.
+     unsafe {
+         // Put argv strings near top of stack
+-        let args: &[&[u8]] = &[
++        let default_args: &[&[u8]] = &[
+             b"/otp/erts-15.2.7/bin/beam.smp\0",
+             b"-S\0", b"2:2\0",
+             b"-A\0", b"1\0",
+@@ -433,7 +490,12 @@ extern "C" fn main(mbi: *const u8) -> ! {
+             // pre-1c boot exactly.
+             b"-eval\0", b"tyn_boot:start().\0",
+         ];
+-        let mut arg_ptrs = [0u64; 40];
++        let owned_args: alloc::vec::Vec<&[u8]>;
++        let args: &[&[u8]] = match custom_argv {
++            Some(ref v) => { owned_args = v.iter().map(|a| a.as_slice()).collect(); &owned_args }
++            None => default_args,
++        };
++        let mut arg_ptrs = [0u64; 96];
+         for (i, arg) in args.iter().enumerate() {
+             sp -= 2048; // must fit longest arg (diagnostic eval strings can be 1500+ bytes)
+             core::ptr::copy_nonoverlapping(arg.as_ptr(), sp as *mut u8, arg.len());
+@@ -468,15 +530,20 @@ extern "C" fn main(mbi: *const u8) -> ! {
+         }
+ 
+         // Put environment variables
+-        let envs: &[&[u8]] = &[
++        let default_envs: &[&[u8]] = &[
+             b"ROOTDIR=/otp\0",
+             b"BINDIR=/otp/erts-15.2.7/bin\0",
+             b"EMU=beam\0",
+             b"PROGNAME=beam.smp\0",
+         ];
+-        let mut env_ptrs = [0u64; 8];
++        let owned_envs: alloc::vec::Vec<&[u8]>;
++        let envs: &[&[u8]] = match custom_env {
++            Some(ref v) => { owned_envs = v.iter().map(|a| a.as_slice()).collect(); &owned_envs }
++            None => default_envs,
++        };
++        let mut env_ptrs = [0u64; 64];
+         for (i, env) in envs.iter().enumerate() {
+-            sp -= 256;
++            sp -= ((env.len() as u64) + 16) & !7;
+             core::ptr::copy_nonoverlapping(env.as_ptr(), sp as *mut u8, env.len());
+             env_ptrs[i] = sp;
+         }
+@@ -583,7 +650,13 @@ extern "C" fn main(mbi: *const u8) -> ! {
+     // BEAM's US=1 memory (those are legitimate kernel→user writes), and right before the
+     // ring-3 handoff. From here every kernel access to US=1 memory must route through
+     // `uaccess` (stac/clac + bounds-check) or it faults. (SMEP was enabled at boot.)
+-    unsafe { tyn_kernel::memory::paging::enable_smap(); }
++    // llm-os: an in-place module above 0x1A00_0000 is in a US=1 region, and the
++    // VFS reads it outside stac/clac windows, so SMAP would fault every lookup.
++    if module_in_place_end > 0x1A00_0000 {
++        serial_println!("[boot] SMAP left off: cpio module reaches {:#x} (user-mapped)", module_in_place_end);
++    } else {
++        unsafe { tyn_kernel::memory::paging::enable_smap(); }
++    }
+ 
+     // Stage 3b.2 confused-deputy teeth (feature `deputy_probe`): with SMAP live, prove the
+     // uaccess bounds-check rejects a kernel-range pointer in both a write- and read-path
+diff --git a/src/memory/paging.rs b/src/memory/paging.rs
+index 6f28402..55807f8 100644
+--- a/src/memory/paging.rs
++++ b/src/memory/paging.rs
+@@ -298,7 +298,8 @@ unsafe fn attribute_regions() {
+         // BEAM / user (US=1). ELF+brk block contains BeamAsm-independent native
+         // text (0x600000+) so it must stay executable (NX=false); the JIT region is
+         // user-RWX by necessity. Only the user stack is NX among the BEAM regions.
+-        set_attrs(0x0040_0000, 0x0700_0000, true, false); // BEAM ELF image + brk heap
++        // llm-os: from 2 MiB; our beam.smp (lld) is linked at 0x200000, not 0x400000.
++        set_attrs(0x0020_0000, 0x0700_0000, true, false); // BEAM ELF image + brk heap
+         set_attrs(0x0E00_0000, 0x0E20_0000, true, true); // BEAM user stack (NX)
+         set_attrs(0x1A00_0000, 0x4000_0000, true, false); // BEAM JIT/mmap low (RWX)
+         // Kernel (US=0). NX the contiguous non-exec data block (rodata tail, data,
+diff --git a/src/syscall.rs b/src/syscall.rs
+index 0db0ce9..f722ef5 100644
+--- a/src/syscall.rs
++++ b/src/syscall.rs
+@@ -218,7 +218,7 @@ global_asm!(
+     "pop r11",
+     "pop rcx",
+     // Verify RCX is a valid user code address (catch stack corruption)
+-    "cmp rcx, 0x400000",
++    "cmp rcx, 0x200000", // llm-os: beam.smp may be linked at 0x200000
+     "jb 3f",               // bad return address → trap
+     "mov [rip + last_syscall_ret], rcx",
+     "add rsp, 8",    // skip alignment padding
+@@ -357,7 +357,9 @@ use core::sync::atomic::{AtomicU64, Ordering};
+ /// Next available mmap address (bump allocator for anonymous mappings).
+ /// Must stay within the 4 GiB identity-mapped region and 2560M RAM.
+ /// Start above: ELF copy (320 MiB), CPIO copy (330 MiB + up to ~80 MiB = 410 MiB).
+-const MMAP_BASE: u64 = 0x1A00_0000; // 416 MiB
++// llm-os: 1 GiB. 416..1024 MiB holds the in-place cpio module (release + model)
++// and the ELF copy buffer; see main.rs.
++const MMAP_BASE: u64 = 0x4000_0000;
+ static MMAP_NEXT: AtomicU64 = AtomicU64::new(MMAP_BASE);
+ 
+ /// Freed mmap regions available for reuse. Each entry is
+@@ -1028,11 +1030,14 @@ fn sys_write(fd: i32, buf: *const u8, count: usize) -> i64 {
+         // it's silent. `watchdog_wake`'s elapsed-time fallback (sched.rs) is the
+         // backstop for "never," but keep this string in sync with tyn_boot.erl.
+         const MARK: &[u8] = b"serial_shell ready";
+-        if !crate::serial::is_quiet() && count >= MARK.len() {
++        // llm-os: the app's boot-complete line (LlmOs.Application, HTTP up).
++        const MARK2: &[u8] = b"LLMOS listening";
++        if !crate::serial::is_quiet() && count >= MARK2.len() {
+             // 3b.2: guarded read of the user buffer for the boot-complete marker.
+             let found = unsafe {
+                 crate::uaccess::with_user_access(buf as u64, count as u64, |p| {
+-                    core::slice::from_raw_parts(p, count).windows(MARK.len()).any(|w| w == MARK)
++                    let s = core::slice::from_raw_parts(p, count);
++                    s.windows(MARK.len()).any(|w| w == MARK) || s.windows(MARK2.len()).any(|w| w == MARK2)
+                 })
+             }.unwrap_or(false);
+             if found {
+@@ -1233,7 +1238,9 @@ fn sys_brk(addr: u64) -> i64 {
+ /// and the kernel #PFs on PCI enumeration before we get this far.
+ /// TODO: read the actual memory map from multiboot info and derive
+ /// this dynamically instead of hardcoding.
+-const MMAP_LIMIT: u64 = 0xA000_0000;
++// llm-os: 3 GiB (the top of GiB 2, the last user-mapped GiB). Needs a guest
++// with at least 3072 MiB below 4 GiB: QEMU -machine pc -m 3072M, or VirtualBox.
++const MMAP_LIMIT: u64 = 0xC000_0000;
+ 
+ fn sys_mmap(addr: u64, length: u64, _prot: i32, flags: i32) -> i64 {
+     const MAP_FIXED: i32 = 0x10;
+@@ -1536,11 +1543,40 @@ unsafe fn copy_path(ptr: *const u8, buf: &mut [u8; 256]) -> usize {
+     // 3b.2: `ptr` is a user string — page-safe guarded NUL-scan (EFAULT → treat as
+     // empty path, the tmpfs arms then fail the op gracefully). Caps at 255.
+     match unsafe { crate::uaccess::copy_user_cstr(&mut buf[..255], ptr as u64) } {
+-        Ok(n) => n,
++        Ok(n) => normalize_abs_path(&mut buf[..n]),
+         Err(_) => 0,
+     }
+ }
+ 
++/// llm-os: resolve `.` and `..` components of an absolute path in place and
++/// return the new length. The cpio VFS matches names literally, and an Elixir
++/// release puts `$RELEASE_LIB/../releases/<vsn>/consolidated` on the code path.
++fn normalize_abs_path(p: &mut [u8]) -> usize {
++    let n = p.len();
++    if n == 0 || p[0] != b'/' { return n; }
++    let mut out = [0u8; 256];
++    let mut o = 0usize;
++    let mut i = 0usize;
++    while i < n {
++        while i < n && p[i] == b'/' { i += 1; }
++        let s = i;
++        while i < n && p[i] != b'/' { i += 1; }
++        let comp = &p[s..i];
++        if comp.is_empty() || comp == b"." { continue; }
++        if comp == b".." {
++            while o > 0 && out[o - 1] != b'/' { o -= 1; }
++            if o > 0 { o -= 1; }
++            continue;
++        }
++        out[o] = b'/'; o += 1;
++        out[o..o + comp.len()].copy_from_slice(comp); o += comp.len();
++    }
++    if o == 0 { out[0] = b'/'; o = 1; }
++    if p.len() > 1 && p[n - 1] == b'/' && o > 1 { out[o] = b'/'; o += 1; }
++    p[..o].copy_from_slice(&out[..o]);
++    o
++}
++
+ fn sys_open(a0: u64, a1: u64, a2: u64, a3: u64, nr: u64) -> i64 {
+     // For SYS_OPENAT(dirfd, path, flags, mode), path=a1 flags=a2 mode=a3.
+     // For SYS_OPEN(path, flags, mode),           path=a0 flags=a1 mode=a2.
+diff --git a/src/vfs.rs b/src/vfs.rs
+index 4b7c3c2..b18e9a5 100644
+--- a/src/vfs.rs
++++ b/src/vfs.rs
+@@ -51,7 +51,7 @@ pub unsafe fn relocate(dest: usize) {
+ /// `src` and `dest` must be valid, identity-mapped, non-overlapping ranges of
+ /// at least `len` bytes.
+ pub unsafe fn relocate_from(src: usize, len: usize, dest: usize) {
+-    core::ptr::copy_nonoverlapping(src as *const u8, dest as *mut u8, len);
++    if src != dest { core::ptr::copy_nonoverlapping(src as *const u8, dest as *mut u8, len); }
+     CPIO_PTR = dest as *const u8;
+     CPIO_LEN = len;
+ }
+@@ -88,6 +88,13 @@ fn cpio_lookup(path: &[u8]) -> Option<(usize, usize)> {
+     crate::cpio::lookup(cpio_data(), path)
+ }
+ 
++/// llm-os: a file's bytes straight from the cpio, for kernel-side readers
++/// (`read` copies to a user buffer and rejects kernel addresses).
++pub fn file_bytes(path: &[u8]) -> Option<&'static [u8]> {
++    let (off, len) = cpio_lookup(path)?;
++    Some(&cpio_data()[off..off + len])
++}
++
+ /// Open a file from the VFS. Returns fd on success, -ENOENT on failure.
+ pub fn open(path: &[u8]) -> i64 {
+     let (data_offset, data_len) = match cpio_lookup(path) {
+-- 
+2.56.0
+
