@@ -23,7 +23,7 @@ Concretely:
 - **Detection by script**, no model: Hangul → `ko`, kana → `ja`, Han without kana → `zh`, Cyrillic → `ru`, and Greek, Hebrew, Arabic, Devanagari, Thai. Any of these wins over Latin letters, so Korean full of English technical terms is Korean. Latin script counts as English (telling English from French would need more than a script check). Fewer than 2 letters of a script, or fewer than 6 Latin letters, decide nothing.
 - **The conversation's language** is the latest user message that decides one. The server computes it from the messages the client sends, so it is per conversation without any server state, and the same for every client. It returns it in the `x-llmos-lang` response header; the page switches its labels from that header.
 - **The UI string table** (`en`, `ko`) is `LlmOs.Lang.strings/0`. The router puts it into the page at compile time (`__LLMOS_STRINGS__` in `app/priv/index.html`). Adding a language is adding one map with the same keys (a test checks the keys match).
-- **The reply-language hint.** The user turn where the conversation's language first appears (if not English) or changes gets `(Reply in Korean.)` appended, and only that turn. Requests that bring their own `system` message are left alone: that client has decided how the model behaves. API errors stay English; they are part of the API contract, not of the conversation.
+- **The reply-language hint.** The user turn where the conversation's language first appears (if not English) or changes gets the hint appended on the same line, in that language where the string table has it (`(한국어로 답하세요.)`; English `(Reply in Japanese.)` for the others), and only that turn. With an English hint after a blank line, Qwen2.5-3B offered tools ended some answers before saying anything ([gates/m4-tool-change.md](gates/m4-tool-change.md#언어-힌트가-도구-호출을-막았다)). Requests that bring their own `system` message are left alone: that client has decided how the model behaves. API errors stay English; they are part of the API contract, not of the conversation.
 
 ### Why the hint is not in the system prompt (KV cache)
 
@@ -85,7 +85,7 @@ llm-os는 OS 수준에서 대화를 제공한다. `/`의 HTML 페이지는 클�
 - **문자 체계로 감지**한다(모델 없이). 한글 → `ko`, 가나 → `ja`, 가나 없는 한자 → `zh`, 키릴 → `ru`, 그리고 그리스·히브리·아랍·데바나가리·타이 문자. 이들은 라틴 문자보다 우선하므로 영어 기술 용어가 섞인 한국어는 한국어다. 라틴 문자는 영어로 본다(영어와 프랑스어를 가르려면 문자 체계 이상이 필요하다). 한 문자 체계가 2자 미만이거나 라틴 문자가 6자 미만이면 아무것도 정하지 않는다.
 - **대화 언어**는 언어를 정해 주는 가장 최근 사용자 메시지의 언어다. 서버가 클라이언트가 보낸 메시지로 계산하므로 서버 상태 없이 대화마다 정해지고, 모든 클라이언트에서 같다. 결과는 `x-llmos-lang` 응답 헤더로 돌려주고, 페이지는 이 헤더를 보고 라벨을 바꾼다.
 - **UI 문자열 표**(`en`, `ko`)는 `LlmOs.Lang.strings/0`이다. 라우터가 컴파일할 때 페이지에 넣는다(`app/priv/index.html`의 `__LLMOS_STRINGS__`). 언어를 늘리려면 같은 키를 가진 맵 하나를 더하면 된다(키가 맞는지 테스트가 확인한다).
-- **답 언어 힌트.** 대화 언어가 처음 나타난(영어가 아니면) 또는 바뀐 사용자 턴에만 `(Reply in Korean.)`를 덧붙인다. 자기 `system` 메시지를 보내는 요청은 건드리지 않는다. 모델의 행동은 그 클라이언트가 정한 것이다. API 오류 메시지는 영어로 둔다. 대화가 아니라 API 계약의 일부다.
+- **답 언어 힌트.** 대화 언어가 처음 나타난(영어가 아니면) 또는 바뀐 사용자 턴에만 힌트를 같은 줄에 덧붙인다. 문자열표에 그 언어 문구가 있으면 그 언어로(`(한국어로 답하세요.)`), 없으면 영어로(`(Reply in Japanese.)`) 쓴다. 빈 줄 뒤의 영어 힌트는 도구를 받은 Qwen2.5-3B가 아무 말 없이 끝내게 만들었다([gates/m4-tool-change.md](gates/m4-tool-change.md#언어-힌트가-도구-호출을-막았다)). 자기 `system` 메시지를 보내는 요청은 건드리지 않는다. 모델의 행동은 그 클라이언트가 정한 것이다. API 오류 메시지는 영어로 둔다. 대화가 아니라 API 계약의 일부다.
 
 ### 힌트를 시스템 프롬프트에 넣지 않는 이유 (KV 캐시)
 

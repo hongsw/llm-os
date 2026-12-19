@@ -153,11 +153,19 @@ defmodule LlmOs.Lang do
   def apply_hints(messages), do: {messages, @default}
 
   @doc "The hint text for a language."
-  # On the same line, after a space. With a blank line before it, Qwen2.5-3B
-  # offered tools answered nothing at all (one end-of-turn token) to
-  # "메모리 얼마나 쓰고 있어?" and to revert requests, 6/6 and 10/10; with a
-  # space, 6/6 and 10/10 tool calls (docs/gates/m4-tool-change.md).
-  def hint_text(lang), do: " (Reply in #{Map.get(@names, lang, "the user's language")}.)"
+  # In the language itself where the string table has it, on the same line.
+  # Qwen2.5-3B offered tools answered nothing at all (one end-of-turn token)
+  # to "메모리 얼마나 쓰고 있어?" and to revert requests with
+  # "\n\n(Reply in Korean.)" after them (2/8 and 0/8 tool calls); with
+  # " (한국어로 답하세요.)" 8/8 and 8/8, and it repeats the hint in its answer
+  # less often than the English one on the same line (1/8 against 4/8).
+  # docs/gates/m4-tool-change.md
+  def hint_text(lang) do
+    case Map.get(strings(), lang, %{})["reply_hint"] do
+      nil -> " (Reply in #{Map.get(@names, lang, "the user's language")}.)"
+      own -> " " <> own
+    end
+  end
 
   defp hint(%{"content" => c} = m, lang) when is_binary(c),
     do: %{m | "content" => c <> hint_text(lang)}
@@ -196,7 +204,9 @@ defmodule LlmOs.Lang do
       "tokens_per_s" => "{n} tokens/s",
       "prompt" => "prompt {n} tokens (cache reused {r})",
       "first_token" => "first token {ms} ms",
-      "approval_needed" => "This change needs an administrator's approval. Nothing has changed yet:",
+      "reply_hint" => "(Reply in English.)",
+      "approval_needed" =>
+        "This change needs an administrator's approval. Nothing has changed yet:",
       "tools_on" => "Tools",
       "tool_call" => "tool",
       "approve" => "Approve",
@@ -222,6 +232,7 @@ defmodule LlmOs.Lang do
       "tokens_per_s" => "{n} 토큰/초",
       "prompt" => "프롬프트 {n} 토큰 (캐시 재사용 {r})",
       "first_token" => "첫 토큰 {ms} ms",
+      "reply_hint" => "(한국어로 답하세요.)",
       "approval_needed" => "이 변경은 관리자 승인이 필요합니다. 아직 아무것도 바뀌지 않았습니다:",
       "tools_on" => "도구",
       "tool_call" => "도구",

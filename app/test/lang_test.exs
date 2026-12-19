@@ -86,7 +86,7 @@ defmodule LlmOs.LangTest do
       assert String.starts_with?(Enum.at(prompts, k + 1), Enum.at(prompts, k) <> answer)
     end
 
-    assert Enum.at(prompts, 1) =~ "(Reply in Korean.)"
+    assert Enum.at(prompts, 1) =~ "(한국어로 답하세요.)"
     assert Enum.at(prompts, 3) =~ "(Reply in English.)"
   end
 
