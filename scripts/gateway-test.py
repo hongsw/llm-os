@@ -67,7 +67,7 @@ def boot(upstream, model, extra):
         for raw in vm.stdout:
             line = re.sub(r"\x1b\[[0-9;?]*[A-Za-z]", "", raw.decode(errors="replace")).strip()
             log.append("%8.3f %s" % (time.time() - t0, line))
-            m = re.search(r"LLMOS listening port=\d+ uptime=(\S+)", line)
+            m = re.search(r"LLMOS listening\s+port=\d+\s+uptime=(\S+)", line)
             if m:
                 seen.update(listening=time.time() - t0, uptime=m.group(1))
                 up.set()

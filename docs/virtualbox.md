@@ -2,6 +2,25 @@
 
 This path boots the x86-64 Asterinas guest in Oracle VirtualBox 7.2. It does not use QEMU. VirtualBox's boot device model is disk/optical/network; the repository's QEMU `-kernel` path is therefore wrapped in a small BIOS GRUB ISO that loads the Asterinas Multiboot2 ELF and initramfs. VirtualBox needs the `9002`–`9010` kernel patches in `builder/asterinas-patches/`.
 
+## 기준 구성 (reference configuration)
+
+The owner's VM `llmos-nucboxg3-qwen05b-vbox-v020` on the NucBox G3 (Windows, VirtualBox 7.2) is the reference for VirtualBox checks. New VirtualBox results are compared against this configuration:
+
+| Setting | Value |
+|---|---|
+| OS type | Other/Unknown (64-bit) |
+| Memory | 3072 MB |
+| Processors | 2 (1 inference thread + 1 spare, `spare_cpu=last`) |
+| Chipset | ICH9, BIOS firmware |
+| Boot order | Optical disk (`boot.iso` on a SATA controller) |
+| Data disk | NVMe, `/dev/nvme0n1`, ext2, label `llmos-qwen05b` (model, saved console choice, keys) |
+| Acceleration | Nested paging, PAE/NX |
+| Display | 800x600x32 (`gfxpayload`), 100 x 75 text cells with the 8x8 console font |
+
+![Reference VM settings](images/virtualbox-reference-config.png)
+
+`run-virtualbox.ps1 -Threads 1` gives this layout (2 vCPUs). Its default is still `-Threads 2` (3 vCPUs), which the boot-stage tables below were measured with.
+
 ## Requirements and outputs
 
 - Windows 11 x64, Docker Desktop with its Linux/WSL2 engine, and Oracle VirtualBox 7.2.
@@ -177,6 +196,21 @@ The first six rows include GRUB's 5-second menu timeout.
 ![Built-in chat](images/virtualbox-chat-ui.png)
 
 The chat screenshot was taken with a headless browser that added the `Authorization` header, because the page has no field for the key.
+
+## Console, keyboard and first screen (2026-12-19)
+
+Checked on the NucBox G3 in a separate VM, `llmos-console-602`, created with the reference configuration above (2 vCPUs, 3072 MB, ICH9, BIOS, PAE, nested paging, PS/2 keyboard, SATA DVD, NVMe data disk converted from `build/model.raw` with label `llmos-models`). The existing VMs were not changed. The ISO was `scripts/mkusb.sh` with `MODEL= DATA=auto THREADS=1 EXTRA=spare_cpu=last`; keys were typed with `VBoxManage controlvm <vm> keyboardputstring` and `keyboardputscancode 1c 9c` (Enter), which go through the emulated i8042 PS/2 controller.
+
+- The PS/2 keyboard reaches the console. The serial log shows `LLMOS keyboard     /dev/tty1  raw  echo=console`, and the typed menu choice, URL, key and questions were all read.
+- First boot: logo, stage logs, then the first screen (`hi.` and the two choices). `2` saved the local model and the 0.5B answered on the console (`The capital of France is Paris.`, 7 tokens, 10.1 tok/s with 1 thread).
+- `/setup`, `1`, an OpenAI-compatible URL (another llm-os with the built-in 0.5B on the Linux builder, reached over the host network) and its API key: the key was shown as `*`, the model list came from `GET /models`, Enter took the first, and the answer streamed (`Red, Yellow, Blue`, 5 pieces in 0.4 s).
+- After `VBoxManage controlvm <vm> reset` the guest said `hi again.` and went straight to the API chat. The key did not appear in `serial.log`.
+
+| First screen | Local model | API | Next boot |
+|---|---|---|---|
+| ![](images/console-vbox-first-screen.png) | ![](images/console-vbox-chat-local.png) | ![](images/console-vbox-chat-api.png) | ![](images/console-vbox-second-boot.png) |
+
+How the console works and how to drive it: [console.md](console.md).
 
 ## Known limits
 

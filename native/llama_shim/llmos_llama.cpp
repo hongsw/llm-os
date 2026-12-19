@@ -27,10 +27,13 @@ void set_err(char *err, int32_t len, const std::string &msg) {
     if (err && len > 0) std::snprintf(err, (size_t)len, "%s", msg.c_str());
 }
 
-// Only warnings and errors reach the serial console.
+// Only errors reach the console; llmos.verbose=1 adds everything else.
+// Warnings stay out by default: the console is also the boot screen, and
+// llama.cpp's load warnings (e.g. "control-looking token ... is probably a
+// bug in the model") are long lines about the model file, not this boot.
 void log_cb(enum ggml_log_level level, const char *text, void *) {
     static const bool verbose = [] { const char *c = std::getenv("KERNEL_CMDLINE"); return c && std::strstr(c, "llmos.verbose=1"); }();
-    if (verbose || level == GGML_LOG_LEVEL_ERROR || level == GGML_LOG_LEVEL_WARN) std::fputs(text, stderr);
+    if (verbose || level == GGML_LOG_LEVEL_ERROR) std::fputs(text, stderr);
 }
 
 std::once_flag g_init;

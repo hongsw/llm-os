@@ -201,7 +201,9 @@ defmodule LlmOs.GatewayTest do
       refute LlmOs.Engine in ids
 
       assert out =~
-               "LLMOS backend=gateway upstream=http://127.0.0.1:#{up}/v1 model=- upstream_key=set"
+               "LLMOS backend      gateway  upstream=http://127.0.0.1:#{up}/v1  model=-  upstream_key=set"
+
+      assert out =~ ~r/LLMOS listening    port=0  uptime=/
 
       refute out =~ "s3cret"
     end

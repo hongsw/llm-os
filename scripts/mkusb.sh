@@ -23,6 +23,11 @@
 #   UPSTREAM=http://192.168.0.10:8282/v1          gateway entry's llmos.upstream
 #   UPSTREAM_MODEL=decision                       gateway entry's llmos.upstream_model
 #   API_KEY=                                      llmos.api_key (empty: none)
+#   DATA=off                                      uniapp.data=; with DATA=auto and no MODEL
+#                                                 the first entry runs whatever the attached
+#                                                 data disk (NVMe/virtio, /data/models) holds,
+#                                                 like VirtualBox's boot.iso, and the console's
+#                                                 first screen asks how to answer
 #   EXTRA=                                        more kernel command-line words
 #   TIMEOUT=5                                     GRUB menu timeout, seconds
 #   DEFAULT=0                                     entry booted on timeout (0 built-in,
@@ -39,6 +44,7 @@ UPSTREAM=${UPSTREAM:-http://192.168.0.10:8282/v1}
 UPSTREAM_MODEL=${UPSTREAM_MODEL:-decision}
 API_KEY=${API_KEY:-}
 EXTRA=${EXTRA:-}
+DATA=${DATA:-off}
 TIMEOUT=${TIMEOUT:-5}
 DEFAULT=${DEFAULT:-0}
 OUT=${1:-$BUILD/usb/llmos-usb.iso}
@@ -76,7 +82,7 @@ EOF
 menuentry '$1' {
     set gfxpayload=800x600x32,auto
     echo 'Loading kernel and initramfs...'
-    multiboot2 /kernel $BASE uniapp.data=off $2
+    multiboot2 /kernel $BASE uniapp.data=$DATA $2
     module2 --nounzip /initramfs.cpio.gz
     boot
 }
@@ -90,6 +96,8 @@ EOF
   if [ -n "$MODEL" ]; then
     entry "llm-os built-in $(basename "$MODEL")" "$B"
     entry "llm-os built-in, selftest on screen" "$B llmos.selftest=1 llmos.selftest_tokens=32"
+  elif [ "$DATA" != off ]; then
+    entry "llm-os (data disk; the console asks)" "llmos.threads=$THREADS"
   fi
   entry "llm-os gateway -> $UPSTREAM" "$G"
   entry "llm-os gateway, selftest on screen" "$G llmos.selftest=1 llmos.selftest_tokens=32"

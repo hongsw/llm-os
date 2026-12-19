@@ -1,10 +1,21 @@
 defmodule LlmOs.Application do
   @moduledoc false
   use Application
+  require Logger
 
   @impl true
   def start(_type, _args) do
-    IO.puts("LLMOS starting uptime=#{LlmOs.System.uptime()} otp=#{System.otp_release()} elixir=#{System.version()}")
+    # The boot lines are short on purpose; llmos.verbose=1 brings back the
+    # detail (full NIF info, model paths, llama.cpp warnings) as debug logs.
+    if LlmOs.Cmdline.get("llmos.verbose") == "1", do: Logger.configure(level: :debug)
+    IO.puts("")
+
+    LlmOs.System.say("starting",
+      uptime: LlmOs.System.uptime(),
+      otp: System.otp_release(),
+      elixir: System.version()
+    )
+
     LlmOs.SelfTest.nif()
 
     port = LlmOs.Cmdline.int("llmos.port", 8080)
@@ -13,28 +24,88 @@ defmodule LlmOs.Application do
     engine = if LlmOs.Upstream.backend() == :builtin, do: [LlmOs.Engine], else: []
     announce_backend()
 
-    children = engine ++ [
-      {Bandit, plug: LlmOs.Router, scheme: :http, ip: {0, 0, 0, 0}, port: port, startup_log: false},
-      {Task, &LlmOs.SelfTest.generation/0}
-    ]
+    children =
+      engine ++
+        [
+          {Bandit,
+           plug: LlmOs.Router, scheme: :http, ip: {0, 0, 0, 0}, port: port, startup_log: false},
+          {Task, &LlmOs.SelfTest.generation/0}
+        ] ++ console()
 
     # A child that cannot start must not take the VM down with it: there is
     # nothing above beam.smp but /init, which would reboot the machine.
-    result = Supervisor.start_link(children, strategy: :one_for_one, max_restarts: 1000, max_seconds: 60, name: LlmOs.Supervisor)
-    IO.puts("LLMOS listening port=#{port} uptime=#{LlmOs.System.uptime()}")
+    result =
+      Supervisor.start_link(children,
+        strategy: :one_for_one,
+        max_restarts: 1000,
+        max_seconds: 60,
+        name: LlmOs.Supervisor
+      )
+
+    LlmOs.System.say("listening", port: port, uptime: LlmOs.System.uptime())
+    if Process.whereis(LlmOs.Console), do: LlmOs.Console.go()
     result
   end
 
-  defp announce_backend do
+  # The text console (first screen and chat) owns the serial console, so it
+  # runs only in app mode (`uniapp.mode=app`; IEx mode keeps the console for
+  # IEx) and never under `mix test`. `llmos.console=off` turns it off.
+  defp console do
+    if LlmOs.Cmdline.get("uniapp.mode") == "app" and LlmOs.Cmdline.get("llmos.console") != "off",
+      do: [LlmOs.Console],
+      else: []
+  end
+
+  @doc """
+  Makes the running backend match `LlmOs.Upstream.backend/0` after the
+  console changed the saved choice: starts the engine for `:builtin`, stops
+  it (and frees the model) otherwise.
+  """
+  def apply_backend do
+    running? = is_pid(Process.whereis(LlmOs.Engine))
+
+    case {LlmOs.Upstream.backend(), running?} do
+      {:builtin, false} ->
+        Supervisor.delete_child(LlmOs.Supervisor, LlmOs.Engine)
+        Supervisor.start_child(LlmOs.Supervisor, LlmOs.Engine)
+
+      {:builtin, true} ->
+        # The engine picked its model at start; a different saved model needs
+        # a restart.
+        wanted = (LlmOs.Setup.current() || %{})["model"]
+
+        if wanted && wanted != LlmOs.Engine.status().model_path do
+          Supervisor.terminate_child(LlmOs.Supervisor, LlmOs.Engine)
+          Supervisor.restart_child(LlmOs.Supervisor, LlmOs.Engine)
+        end
+
+      {_, true} ->
+        Supervisor.terminate_child(LlmOs.Supervisor, LlmOs.Engine)
+        Supervisor.delete_child(LlmOs.Supervisor, LlmOs.Engine)
+
+      {_, false} ->
+        :ok
+    end
+
+    announce_backend()
+    :ok
+  end
+
+  def announce_backend do
     case {LlmOs.Upstream.backend(), LlmOs.Upstream.config()} do
       {:builtin, _} ->
-        IO.puts("LLMOS backend=builtin")
+        LlmOs.System.say("backend", ["builtin"])
 
       {_, {:ok, cfg}} ->
-        IO.puts("LLMOS backend=gateway upstream=#{cfg.url} model=#{cfg.model || "-"} upstream_key=#{if LlmOs.Upstream.api_key?(), do: "set", else: "none"}")
+        LlmOs.System.say("backend", [
+          "gateway",
+          upstream: cfg.url,
+          model: cfg.model || "-",
+          upstream_key: if(LlmOs.Upstream.api_key?(), do: "set", else: "none")
+        ])
 
       {_, {:error, reason}} ->
-        IO.puts("LLMOS backend_error #{reason}")
+        LlmOs.System.say("backend_error", [reason])
     end
   end
 end
