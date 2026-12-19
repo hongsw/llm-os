@@ -223,6 +223,12 @@ LLMOS app          hello  kind=otp  version=0.1.0  screen=yes
 - `Hello.Router`(OTP, `otp.plug`): `GET /apps/hello/`는 앱이 받은 설정을, `POST /apps/hello/ask {"question": ...}`은 llm-os의 모델에 `/v1/chat/completions`(Unix 소켓)로 물어 `{"answer", "followups": [3개]}`를 돌려준다.
 - `screen/`(Flutter): 질문을 치면 답과 후속 질문 칩이 나오고, ↑↓로 칩을 골라 Enter로 이어 묻는다. Esc는 홈 화면.
 
+QEMU(Asterinas, 데이터 볼륨에 hello와 Qwen2.5 0.5B)에서 찍은 화면이다. 홈 화면에 앱 목록이 나오고, 고르면 flutter_fb가 hello 화면으로 바뀐다. 머리글의 `API socket ok · loopback ok`는 앱이 `LLMOS_API_SOCKET`과 `127.0.0.1:8081` 둘 다로 llm-os에 닿았다는 뜻이다. 마지막 장은 앱이 `/v1/chat/completions`로 받은 답이다. 이 실행에서는 0.5B 모델이 후속 질문 목록을 만들지 못해 칩이 비어 있다(앱은 빈 목록을 그대로 보여 준다; 빌드 호스트 부하로 생성 속도가 0.1~0.2 tok/s였다). 칩 고르기는 `screen/test/keys_test.dart`, 목록 파싱은 `Hello.LLM.questions/1` doctest가 확인한다.
+
+| 홈 화면 | hello 화면 | 답 |
+|---|---|---|
+| ![home](../images/apps-qemu-home.png) | ![hello](../images/apps-qemu-hello.png) | ![answer](../images/apps-qemu-hello-answer.png) |
+
 ## 7. 남은 일
 
 1. **앱별 권한.** 앱마다 토큰을 주고(`LLMOS_APP_TOKEN`), 로컬 API가 홈 화면과 앱을 구별해 `setup`·`approvals`를 홈 화면에만 허락한다. 매니페스트에 `permissions`(예: `chat`, `network`, `screen`)를 선언하게 한다.
