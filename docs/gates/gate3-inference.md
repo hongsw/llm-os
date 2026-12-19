@@ -48,6 +48,7 @@ RSS는 mmap된 모델 페이지를 포함한다. HTTP로 여러 턴을 돌린 �
 - **7B는 Asterinas에서 돈다. 게스트 9 GB 이상, 생성 7~9.6 tok/s.** 스트리밍 채팅으로 쓸 수 있는 속도라고 판단했다(한 문장 답이 3~5초).
 - **vCPU 2개 초과는 동작한다**(4, 6개 확인). 프롬프트 처리는 코어 수를 따라 늘지만(17 → 27 → 34 tok/s) 생성은 2개에서 7.1, 4개에서 8.2로 거의 늘지 않는다. 듀얼 채널 DDR5의 메모리 대역폭이 한계로 보인다(추정, 따로 재지는 않았다). 물리 코어가 6개라 6 vCPU는 다른 사용자의 부하와 겹친다.
 - **Asterinas의 추가 메모리는 앱의 두 번째 모델 복사가 아니다.** llama.cpp mmap은 파일 페이지를 모델 텐서로 직접 매핑한다. mmap의 `beam.smp` RSS는 7.7 GB(모델 4.68 GB 포함)이고, `llmos.load=read`의 RSS는 4.9 GB인데도 10 GB에서는 죽고 12 GB에서만 된다. 즉 RSS만으로 보이지 않는 파일-cache/VM 관리 공간이 압박 시 회수되지 않는 쪽이 원인이다. Linux는 6 GB에서 5.9 GB RSS와 4.4 GB MemAvailable로 통과하지만 Asterinas는 8 GB에서 56초 후 SIGSEGV, 9 GB부터 통과한다. 앱에서 mmap을 끄는 것은 해결책이 아니다(익명 read가 더 많은 총 RAM을 요구). Asterinas page-cache reclaim/메모리-accounting 문제로 보고하며, 커널 수정 없이는 **9 GB**를 최저치로 둔다.
+- 2026-12-19 추가: 위 추가 메모리의 원인은 llama.cpp 재배열 사본의 원본 파일 페이지와 read/direct의 페이지 캐시를 Asterinas가 회수하지 않는 것이다. direct가 SIGSEGV였던 것은 ext2 O_DIRECT가 파일 끝에서 EINVAL을 내 buffered로 바뀌었기 때문이다. 측정과 줄이는 방법은 [asterinas-memory](../asterinas-memory.md).
 - **Asterinas의 모델 로드는 느리다.** 4.68 GB가 준비 상태가 되는 데 66.7초, 약 **70 MB/s**다(68초 boot-to-ready의 98%). Linux의 12.6~18.2초와 비교해 3.7~5.3배 느리다. mmap 뒤 warm-up 한 토큰에서 파일 페이지를 실제로 읽으므로, 이 수치는 단순 mmap 호출 시간이 아니라 ext2/NVMe 읽기 경로의 비용이다. `llmos.probe=read`는 64 KiB·1 MiB·64 MiB buffered/direct `pread`를 콘솔에 기록하도록 추가했다. `llmos.load=direct`는 llama.cpp DIRECT_IO 경로도 노출하지만, 기존 Asterinas 8 GB 실험에서 SIGSEGV였고 기본값으로 승격하지 않았다. 이 워크스페이스에는 7B 볼륨이 없어 새 KVM probe 수치를 재현하지 못했으며, 70 MB/s의 병목을 더 빠르다고 주장하지 않는다.
 
 후속 KVM 재현(2026-12-13, cold VM): 현재 Asterinas build에서는 같은 mmap load가 **129.2초**였다. `llmos.probe=read`의 첫 1 GiB O_DIRECT/64 MiB sweep은 **24.6 MB/s (41.6초)**, 이후 512 MiB/1 MiB와 128 MiB/64 KiB sweep은 각각 2750/4336 MB/s였다. buffered 256 MiB sweep은 1 MiB와 64 KiB 모두 약 **42 MB/s**였다. 즉 첫 cold ext2/NVMe read가 병목이며 이후 결과는 cache 영향을 받는다; request size만 키워 기본 load를 빠르게 만들었다고 볼 수 없다.
@@ -87,6 +88,8 @@ candle은 GGUF를 전부 익명 메모리로 읽어 RSS가 모델의 2.5배가 �
 | `llmos.ctx=N` | 4096 | 컨텍스트 토큰 수 (llama) |
 | `llmos.threads=N` | vCPU 수 | 추론 스레드 수 (llama) |
 | `llmos.load=mmap\|read\|direct` | `mmap` | GGUF 로드 방식 (llama). read는 프롬프트·생성이 조금 빠르지만 Asterinas에서 메모리가 3 GB 더 든다 |
+| `llmos.repack=0` | 켬 | llama.cpp 가중치 재배열(CPU_REPACK) 끄기. 재배열 사본(7B 2976.75 MiB)이 생기지 않는다. [asterinas-memory](../asterinas-memory.md) |
+| `llmos.memlog=MS` | 꺼짐 | MS 밀리초마다 `LLMOS mem` 줄(`/proc/meminfo`, `beam.smp` RSS)을 콘솔에 출력 |
 | `llmos.probe=read\|dio` | 꺼짐 | 모델을 로드하지 않고 파일 read path를 측정한다. `read`는 여러 request size, `dio`는 64 MiB O_DIRECT sweep |
 | `llmos.queue=N` | `8` | 생성 FIFO의 대기 한도(0~1024). 꽉 차면 API가 429를 반환 |
 | `llmos.selftest=1` | 꺼짐 | 부팅 후 한 번 생성하고 수치를 콘솔에 출력 |

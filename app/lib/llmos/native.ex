@@ -44,7 +44,8 @@ defmodule LlmOs.Native do
 
   @doc """
   llama.cpp backend: loads a GGUF (its tokenizer is inside the file).
-  `load_mode`: 0 read into memory, 1 mmap, 4 direct I/O; `n_threads` 0 = one
+  `load_mode`: 0 read into memory, 1 mmap, 4 direct I/O, plus 0x100 for no
+  weight repacking; `n_threads` 0 = one
   per CPU. Dirty I/O scheduler. `{:ok, {model, meta}} | {:error, msg}`.
   """
   def llama_load(_gguf_path, _n_ctx, _n_threads, _load_mode), do: :erlang.nif_error(:nif_not_loaded)

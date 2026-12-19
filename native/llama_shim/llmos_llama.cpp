@@ -97,6 +97,10 @@ extern "C" llmos_llama *llmos_llama_load(const char *gguf_path, int32_t n_ctx, i
         auto *m = new llmos_llama();
         llama_model_params mp = llama_model_default_params();
         mp.n_gpu_layers = 0;
+        // Bit 0x100: no weight repacking (llama.cpp's CPU_REPACK buffer keeps
+        // a second, interleaved copy of Q4_K weights in anonymous memory).
+        mp.use_extra_bufts = (load_mode & LLMOS_LOAD_NO_REPACK) == 0;
+        load_mode &= 0xff;
         mp.load_mode = load_mode == 1 ? LLAMA_LOAD_MODE_MMAP : load_mode == 4 ? LLAMA_LOAD_MODE_DIRECT_IO : LLAMA_LOAD_MODE_NONE;
         m->model = llama_model_load_from_file(gguf_path, mp);
         if (!m->model) {

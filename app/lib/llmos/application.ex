@@ -24,8 +24,13 @@ defmodule LlmOs.Application do
     engine = if LlmOs.Upstream.backend() == :builtin, do: [LlmOs.Engine], else: []
     announce_backend()
 
+    # llmos.memlog=MS: periodic memory lines, started before the engine so
+    # they cover the model load.
+    memlog = if LlmOs.MemLog.enabled?(), do: [LlmOs.MemLog], else: []
+
     children =
       [LlmOs.Control] ++
+        memlog ++
         engine ++
         [
           {Bandit,

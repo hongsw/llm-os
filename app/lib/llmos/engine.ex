@@ -20,7 +20,8 @@ defmodule LlmOs.Engine do
 
     * `llama` (default) - llama.cpp. Options: `llmos.ctx=` (context tokens,
       default 4096), `llmos.threads=` (default: one per CPU), `llmos.load=`
-      `mmap` (default) | `read` | `direct`.
+      `mmap` (default) | `read` | `direct`, `llmos.repack=0` (no repacked
+      second copy of the weights).
     * `candle` - candle's quantized Qwen2; needs `tokenizer.json` next to the
       GGUF.
   """
@@ -380,11 +381,31 @@ defmodule LlmOs.Engine do
     ctx = LlmOs.Cmdline.int("llmos.ctx", 4096)
     threads = LlmOs.Cmdline.int("llmos.threads", 0)
 
+    # llmos.repack=0: no second (repacked) copy of the weights. See
+    # docs/asterinas-memory.md.
+    no_repack = if LlmOs.Cmdline.get("llmos.repack", "1") == "0", do: 0x100, else: 0
+
     case LlmOs.Cmdline.get("llmos.load", "mmap") do
-      "mmap" -> {:ok, fn -> LlmOs.Native.llama_load(gguf, ctx, threads, 1) end}
-      "read" -> {:ok, fn -> LlmOs.Native.llama_load(gguf, ctx, threads, 0) end}
-      "direct" -> {:ok, fn -> LlmOs.Native.llama_load(gguf, ctx, threads, 4) end}
+      "mmap" -> {:ok, fn -> LlmOs.Native.llama_load(gguf, ctx, threads, 1 + no_repack) end}
+      "read" -> {:ok, fn -> LlmOs.Native.llama_load(gguf, ctx, threads, 0 + no_repack) end}
+      "direct" -> direct_loader(gguf, ctx, threads, no_repack)
       other -> {:error, "llmos.load=#{other}: expected mmap, read or direct"}
+    end
+  end
+
+  # Direct I/O on Asterinas only stays direct when the file size is a multiple
+  # of the 4096-byte block: otherwise the read at end of file fails with
+  # EINVAL, llama.cpp silently switches to buffered reads, and the whole model
+  # ends up in a page cache Asterinas never frees (more memory than mmap).
+  # Volumes from scripts/mkmodel-volume.sh are padded; older ones get mmap.
+  defp direct_loader(gguf, ctx, threads, no_repack) do
+    case File.stat(gguf) do
+      {:ok, %{size: size}} when rem(size, 4096) != 0 ->
+        IO.puts("LLMOS load_warning llmos.load=direct needs a file size that is a multiple of 4096 (#{size}); using mmap. Rebuild the volume with scripts/mkmodel-volume.sh")
+        {:ok, fn -> LlmOs.Native.llama_load(gguf, ctx, threads, 1 + no_repack) end}
+
+      _ ->
+        {:ok, fn -> LlmOs.Native.llama_load(gguf, ctx, threads, 4 + no_repack) end}
     end
   end
 

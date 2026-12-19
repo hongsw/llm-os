@@ -61,3 +61,69 @@ docker run --rm --privileged --network=host -v /dev:/dev \
 Compare any FPU result with an unmodified upstream checkout as well as the
 experiment checkout, and keep the Linux qemu-user result labeled as
 user-mode-only evidence.
+
+## Memory: page cache, O_DIRECT, /proc
+
+These are local observations from llm-os (see
+[asterinas-memory.md](asterinas-memory.md) for the full measurements, in
+Korean). Nothing here has been reported upstream. Kernel: Asterinas
+`ec5bb9e` (2026-10-10) with the llm-os patches for the `unwinding` pin, x86-64,
+KVM, ext2 data volume on NVMe. Linux comparison: the 6.1 reference kernel,
+same initramfs, same volume on virtio-blk.
+
+### 1. Clean page-cache pages are never reclaimed
+
+`/proc/meminfo` reports `MemAvailable` equal to `MemFree`, and the source says
+why (`kernel/core/src/fs/fs_impls/procfs/meminfo.rs`: "Currently, no pages can
+be evicted when memory is allocated"). `PageCache::evict_range` is dead code
+outside ktest, and `fadvise64(POSIX_FADV_DONTNEED)` is accepted and ignored.
+A file that has been read once therefore keeps its pages until it is closed
+and dropped, even under memory pressure.
+
+Reproduction: on a guest with less memory than file size + working set, read
+a file with buffered `read()` (or `mmap` it and touch every page once), then
+allocate anonymous memory. Linux evicts the clean file pages; Asterinas runs
+out of frames. In llm-os with a 3B GGUF (1.93 GB, 2 vCPU): loaded with
+buffered reads, Asterinas dies at 4 GB while Linux finishes at 4 GB with
+2.37 GB not reclaimable; loaded with `mmap` (llama.cpp copies 1.27 GiB of it
+into a repacked buffer and never touches those file pages again), Asterinas
+needs 3712 MB and Linux runs at full speed from 2560 MB.
+
+### 2. Out of memory is a SIGSEGV or a hang, not an OOM kill
+
+When a user page fault cannot get a frame, `handle_page_fault` fails and
+`kernel/core/src/thread/exception.rs` turns it into a fault signal: the
+process dies with SIGSEGV. When a kernel heap allocation fails first, the
+console shows `Failed to allocate a large slot` / `Heap allocation error,
+layout = Layout { size: 0xd00, align: 8 }` and the guest stops making
+progress, without a panic message. Both were seen with the same 3B model:
+the heap error with `mmap` at 3584 MB, SIGSEGV with buffered reads at 4096 MB
+and with the reduced configurations at 2048–2304 MB. Linux kills the process
+with SIGKILL from the OOM killer, or keeps it alive by evicting file pages.
+
+### 3. ext2 O_DIRECT read at end of file returns EINVAL
+
+`Ext2Inode::read_direct_at` (`kernel/core/src/fs/fs_impls/ext2/inode/file.rs`)
+checks that the requested length is block-aligned before it clamps the read
+to the file size. llama.cpp's direct-I/O loader reads 4096-aligned chunks; for
+a file whose size is not a multiple of 4096 the read that reaches end of file
+fails with EINVAL on Asterinas, and llama.cpp falls back to buffered reads
+(`falling back to buffered I/O due to Invalid argument`). On Linux the same
+binary and the same files do not fall back. Padding the file to a multiple of
+4096 removes the error on Asterinas. Which exact call fails (the short read at
+end of file followed by an unaligned remainder) is inferred from the code and
+the llama.cpp loop, not traced.
+
+Reproduction: open an ext2 file of size `4096*n + r` (0 < r < 4096) with
+`O_DIRECT`, `lseek` to `4096*n`, `read` 4096 bytes into an aligned buffer
+(returns `r` on both kernels, expected), then `read` `4096 - r` more bytes.
+Linux returns 0 at end of file; Asterinas is expected to return EINVAL (not
+run in isolation).
+
+### 4. `/proc/<pid>/status` units
+
+`VmSize` is printed in bytes with a `kB` label
+(`get_mappings_total_size()` is not divided by 1024 in
+`kernel/core/src/fs/fs_impls/procfs/pid/task/status.rs`), and `VmHWM` is
+missing. Seen as `VmSize=5189844992` next to `VmRSS=3457496` for the same
+process.

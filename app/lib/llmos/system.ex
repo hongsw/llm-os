@@ -69,6 +69,32 @@ defmodule LlmOs.System do
     end
   end
 
+  @doc "Every `/proc/meminfo` field, in kB."
+  def meminfo_full do
+    case File.read("/proc/meminfo") do
+      {:ok, s} ->
+        for line <- String.split(s, "\n", trim: true),
+            [k, v | _] <- [String.split(line, [":", " ", "\t"], trim: true)],
+            {n, _} <- [Integer.parse(v)],
+            into: %{},
+            do: {k, n}
+
+      _ ->
+        %{}
+    end
+  end
+
+  @doc "The given `/proc/self/status` fields, in kB (missing ones are left out)."
+  def status_kb(keys) do
+    case File.read("/proc/self/status") do
+      {:ok, s} ->
+        for k <- keys, [_, kb] <- [Regex.run(~r/^#{k}:\s+(\d+)\s*kB/m, s)], into: %{}, do: {k, String.to_integer(kb)}
+
+      _ ->
+        %{}
+    end
+  end
+
   defp proc_status(key) do
     with {:ok, s} <- File.read("/proc/self/status"),
          [_, kb] <- Regex.run(~r/^#{key}:\s+(\d+)\s*kB/m, s) do
