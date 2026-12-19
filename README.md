@@ -149,6 +149,8 @@ The same `curl` command and chat page work unchanged. Gateway mode is newer than
 
 ## Architecture
 
+Diagrams of the layers, the boot sequence, the modules, the backend choice and what runs on each architecture: [docs/architecture.md](docs/architecture.md) (Mermaid, in Korean).
+
 There are two kernels, and it helps to keep them apart. The **machine kernel** (Asterinas) manages CPU time, memory pages, disk and network, and knows nothing about tokens. The **agent kernel** runs inside the Erlang VM and manages the model: who generates next, what stays in context, and which tools the model may call. So far that means three read-only tools.
 
 ```mermaid
@@ -311,6 +313,7 @@ Nearby, but different: [Unikraft](https://github.com/unikraft/unikraft) builds u
 | [The console](docs/console.md): boot screen, first screen, chat, keyboard input (the fallback screen) | English, Korean summary |
 | [Kernel patches](builder/asterinas-patches/README.md) and [Asterinas upstream notes](docs/asterinas-upstream-validation.md) | English |
 | [Plan and phase 1 results](docs/PLAN.md) | Korean |
+| [Architecture diagrams](docs/architecture.md): layers, boot sequence, modules, backend choice, per-architecture support | Korean |
 | [Layers](docs/LAYERS.md): what is the kernel, the driver and the shell | Korean |
 | [Evaluation criteria](docs/EVAL.md) and [the research behind them](docs/research/conversational-os-evaluation.md) | Korean |
 | Experiments: [voice round trip](docs/gates/exp1-voice-roundtrip.md), [interruption and cancellation](docs/gates/exp2-barge-in.md), [reading machine state through tool calls](docs/gates/m4-tool-state.md) | Korean |
