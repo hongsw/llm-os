@@ -18,7 +18,12 @@ param(
     [ValidateRange(1, 4)]
     [int]$Cpus = 2,
     # Extra kernel command line words (e.g. llmos.load=read). Written into boot.iso.
-    [string]$ExtraCmdline = ''
+    [string]$ExtraCmdline = '',
+    # linux-min (default): build/vmlinuz-min from scripts/build-linux-min.sh.
+    # asterinas: build/asterinas/aster-nix-osdk-bin (patches 9002-9010).
+    # Written into boot.iso; delete it to switch.
+    [ValidateSet('linux-min', 'asterinas')]
+    [string]$Kernel = 'linux-min'
 )
 
 $ErrorActionPreference = 'Stop'
@@ -229,29 +234,57 @@ dumpe2fs -h "$OUT" 2>/dev/null | grep -E 'volume name|Block count|Free blocks|fe
 
 function Ensure-BootDisk {
     if (Test-Path -LiteralPath $BootIso) { return }
-    $kernel = Join-Path $BuildRoot 'asterinas/aster-nix-osdk-bin'
+    if ($Kernel -eq 'asterinas') {
+        $kernelFile = Join-Path $BuildRoot 'asterinas/aster-nix-osdk-bin'
+        $buildHint = 'scripts/build.sh kernel-asterinas'
+    } else {
+        $kernelFile = Join-Path $BuildRoot 'vmlinuz-min'
+        $buildHint = 'scripts/build-linux-min.sh'
+    }
     $initramfs = Join-Path $BuildRoot 'initramfs.cpio.gz'
-    foreach ($file in @($kernel, $initramfs)) {
-        if (-not (Test-Path -LiteralPath $file)) { throw "Missing $file; build the Asterinas image first with scripts/build.sh all." }
+    foreach ($file in @($kernelFile, $initramfs)) {
+        if (-not (Test-Path -LiteralPath $file)) { throw "Missing $file; build it first with scripts/build.sh initramfs and $buildHint." }
     }
 
     $stage = Join-Path $StateDir 'boot-stage'
     $isoRoot = Join-Path $stage 'iso'
     New-Item -ItemType Directory -Force -Path (Join-Path $isoRoot 'boot/grub') | Out-Null
     $kernelCopy = Join-Path $isoRoot 'kernel'
-    Copy-Item -LiteralPath $kernel -Destination $kernelCopy -Force
+    Copy-Item -LiteralPath $kernelFile -Destination $kernelCopy -Force
     Copy-Item -LiteralPath $initramfs -Destination (Join-Path $isoRoot 'initramfs.cpio.gz') -Force
     [byte[]]$header = [System.IO.File]::ReadAllBytes($kernelCopy)
-    if ($header.Length -lt 20 -or $header[0] -ne 0x7f -or $header[1] -ne 0x45 -or $header[2] -ne 0x4c -or $header[3] -ne 0x46) {
-        throw 'The Asterinas kernel artifact is not an ELF image.'
-    }
-    $machine = [int]$header[18] -bor ([int]$header[19] -shl 8)
-    if ($machine -eq 3) {
-        $header[18] = 62
-        $header[19] = 0
-        [System.IO.File]::WriteAllBytes($kernelCopy, $header)
-    } elseif ($machine -ne 62) {
-        throw "Unexpected ELF e_machine=$machine; expected EM_386 (3) or EM_X86_64 (62)."
+    if ($Kernel -eq 'asterinas') {
+        if ($header.Length -lt 20 -or $header[0] -ne 0x7f -or $header[1] -ne 0x45 -or $header[2] -ne 0x4c -or $header[3] -ne 0x46) {
+            throw 'The Asterinas kernel artifact is not an ELF image.'
+        }
+        $machine = [int]$header[18] -bor ([int]$header[19] -shl 8)
+        if ($machine -eq 3) {
+            $header[18] = 62
+            $header[19] = 0
+            [System.IO.File]::WriteAllBytes($kernelCopy, $header)
+        } elseif ($machine -ne 62) {
+            throw "Unexpected ELF e_machine=$machine; expected EM_386 (3) or EM_X86_64 (62)."
+        }
+        $load = @'
+    echo 'Loading Asterinas kernel (multiboot2)...'
+    multiboot2 /kernel console=ttyS0 earlycon loglevel=error ip=dhcp uniapp.mode=app uniapp.data=auto spare_cpu=last llmos.threads=__THREADS__ __EXTRA__
+    echo 'Loading initramfs.cpio.gz...'
+    module2 --nounzip /initramfs.cpio.gz
+'@
+    } else {
+        # bzImage: "HdrS" at offset 514.
+        if ($header.Length -lt 520 -or [System.Text.Encoding]::ASCII.GetString($header, 514, 4) -ne 'HdrS') {
+            throw "$kernelFile is not a Linux bzImage."
+        }
+        # clocksource=acpi_pm: under Hyper-V (NEM) the kernel's TSC calibration
+        # against the emulated PIT/HPET fails and lands at 25-40 MHz instead of
+        # the N100's 806 MHz, so guest time runs ~30x fast (docs/virtualbox.md).
+        $load = @'
+    echo 'Loading linux-min kernel...'
+    linux /kernel console=tty0 console=ttyS0 quiet loglevel=3 rdinit=/init clocksource=acpi_pm ip=dhcp uniapp.mode=app uniapp.data=auto spare_cpu=last llmos.threads=__THREADS__ __EXTRA__
+    echo 'Loading initramfs.cpio.gz...'
+    initrd /initramfs.cpio.gz
+'@
     }
 
     $grubCfg = @'
@@ -263,14 +296,12 @@ set default=0
 insmod all_video
 menuentry 'llm-os Qwen2.5-0.5B' {
     set gfxpayload=800x600x32
-    echo 'Loading Asterinas kernel (multiboot2)...'
-    multiboot2 /kernel console=ttyS0 earlycon loglevel=error ip=dhcp uniapp.mode=app uniapp.data=auto spare_cpu=last llmos.threads=__THREADS__ __EXTRA__
-    echo 'Loading initramfs.cpio.gz...'
-    module2 --nounzip /initramfs.cpio.gz
+__LOAD__
     echo 'Booting llm-os...'
     boot
 }
 '@
+    $grubCfg = $grubCfg.Replace('__LOAD__', $load.TrimEnd())
     [System.IO.File]::WriteAllText((Join-Path $isoRoot 'boot/grub/grub.cfg'), ($grubCfg.Replace('__THREADS__', "$Threads").Replace('__EXTRA__', $ExtraCmdline) -replace "`r`n", "`n"), [System.Text.UTF8Encoding]::new($false))
 
     $image = @'
@@ -317,7 +348,7 @@ function Start-ValidationVm {
 
     if ($exists) {
         Assert-OwnedVm
-        # Rebuild the boot ISO if it was removed to pick up a new kernel.
+        # Rebuild the boot ISO if it was removed to pick up a new kernel or -Kernel.
         if ((Get-VmState) -notin @('running', 'paused', 'saved')) {
             # A VM created before the spare vCPU existed needs the extra one,
             # and one created before the UTC hardware clock needs that too.
@@ -414,7 +445,7 @@ function Start-ValidationVm {
     Capture-Screenshot -OutputPath $BootAfterPng | Out-Null
     Copy-Item -LiteralPath $BootAfterPng -Destination (Join-Path $ScreenDir 'guest-ready.png') -Force
     $elapsed = if ($startedAt) { [math]::Round(([DateTime]::UtcNow - $startedAt).TotalSeconds, 1) } else { 'already running' }
-    Write-Host "VM: $VmName (VirtualBox BIOS, 3072 MiB, NAT 127.0.0.1:$HttpPort -> guest:8080)"
+    Write-Host "VM: $VmName ($Kernel kernel, VirtualBox BIOS, 3072 MiB, NAT 127.0.0.1:$HttpPort -> guest:8080)"
     Write-Host "Health: $uri = $($response.StatusCode); ready after $elapsed seconds."
     Write-Host "Built-in chat: http://127.0.0.1:$HttpPort/"
     Write-Host "Bearer API key file: $ApiKeyFile"
@@ -442,7 +473,7 @@ if ($Action -eq 'Status' -or $Action -eq 'Stop') {
 }
 
 if (-not (Test-Path -LiteralPath (Join-Path $BuildRoot 'initramfs.cpio.gz'))) {
-    throw "Missing $BuildRoot/initramfs.cpio.gz; run scripts/build.sh all first."
+    throw "Missing $BuildRoot/initramfs.cpio.gz; run scripts/build.sh initramfs first."
 }
 $dockerOs = (Invoke-Docker @('info', '--format', '{{.OSType}}') | Out-String).Trim()
 if ($dockerOs -ne 'linux') { throw "Docker Desktop must use its Linux/WSL2 engine; docker info reported '$dockerOs'." }

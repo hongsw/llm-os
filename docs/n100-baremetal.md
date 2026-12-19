@@ -183,6 +183,14 @@ NucBox G3는 **Secure Boot가 이미 꺼져 있고 BitLocker도 꺼져 있다**(
 
 랜과 USB 입력 드라이버가 없으므로 게이트웨이 첫 토큰(4090 vLLM), 다른 기계에서의 `/healthz`, 오디오는 이번 실물 시험에서 **측정할 수 없다.** 실물에서 잴 수 있는 것은 0.5B 내장 모드의 selftest(화면)뿐이다.
 
+### linux-min 이미지 (2026-12-19)
+
+기본 커널이 linux-min으로 바뀌면서([no-asterinas.md](no-asterinas.md)) 위 표의 드라이버 상황이 달라진다. linux-min에는 `igc`(I226-V), xHCI, USB HID(Logitech 포함), `usb-storage`, `simpledrm`(GOP 프레임버퍼)이 들어 있다(설정 `builder/linux-min/llmos.config`, 빌드 확인). 그래서 실물에서 랜·USB 키보드·Flutter 화면을 쓸 수 있을 것으로 본다(**추정**, 실물 미확인).
+
+- 이미지: `MODEL=build/models/qwen2.5-0.5b-instruct-q4_k_m.gguf THREADS=3 CONSOLE="console=ttyS0 console=tty0" scripts/mkusb.sh build/usb/llmos-usb-linuxmin.iso` → 523,253,760바이트. `CONSOLE`은 `/init`·`LLMOS` 줄을 화면에 보내려는 것이다(실물에는 시리얼 포트가 없다). 커널은 GRUB의 `linux`/`initrd`로 올라간다.
+- **확인**: linux-builder QEMU, OVMF, xHCI 위 `usb-storage`로 이 이미지를 부팅: `BdsDxe: starting Boot0001 "UEFI QEMU QEMU USB HARDDRIVE …"` → QEMU 시작 9초 뒤 `/healthz` 200, API 채팅(16토큰, 58 tok/s) 응답. 같은 커널의 BIOS 경로는 VirtualBox에서 확인했다.
+- **실물은 하지 않았다.** 2026-12-19 주인이 이번에는 실물 부팅을 하지 않기로 했다. 할 때의 순서는 위 "사람이 기계 앞에서 할 일"과 같고, 랜이 되므로 같은 LAN의 다른 기계에서 `http://<IP>:8080/healthz`를 100 ms마다 폴링해 시간을 잴 수 있다(NucBox G3는 192.168.219.0/24에 있다). 실물을 재부팅하면 NucBox에서 도는 VirtualBox VM도 꺼진다.
+
 ## 확인하지 못한 것
 
 - 실물 GOP에서 화면 출력, 실물 USB 컨트롤러에서 GRUB이 500 MB를 읽는 시간, 펌웨어 USB 레거시의 i8042 흉내.

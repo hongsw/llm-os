@@ -4,13 +4,13 @@
 BUILD ?= build
 
 .DEFAULT_GOAL := help
-.PHONY: help all release initramfs kernel-linux kernel-asterinas model model-volume model-7b model-volume-7b run run-7b run-linux iex clean
+.PHONY: help all release initramfs kernel-linux-min kernel-asterinas kernel-linux model model-volume model-7b model-volume-7b run run-7b run-asterinas run-linux iex clean
 
 ## help:              list targets
 help:
 	@grep -E '^## [a-z0-9-]+:' $(MAKEFILE_LIST) | sed -E 's/^## /  /'
 
-## all:               image (NIF + beam.smp + release + initramfs) and both kernels
+## all:               image (NIF + beam.smp + release + initramfs) and the default kernel (linux-min)
 all:
 	scripts/build.sh all
 
@@ -22,13 +22,17 @@ release:
 initramfs:
 	scripts/build.sh initramfs
 
-## kernel-linux:      stock Linux reference kernel                 -> build/vmlinux-m0
-kernel-linux:
-	scripts/build.sh kernel-linux
+## kernel-linux-min:  default kernel, minimal Linux LTS             -> build/vmlinuz-min
+kernel-linux-min:
+	scripts/build.sh kernel-linux-min
 
-## kernel-asterinas:  Asterinas kernel with upstream's + our patches -> build/asterinas/
+## kernel-asterinas:  optional Asterinas kernel with upstream's + our patches -> build/asterinas/
 kernel-asterinas:
 	scripts/build.sh kernel-asterinas
+
+## kernel-linux:      stock Linux reference kernel (comparison)    -> build/vmlinux-m0
+kernel-linux:
+	scripts/build.sh kernel-linux
 
 ## model:             download Qwen2.5-0.5B-Instruct Q4_K_M + tokenizer, verify checksums -> build/models
 model:
@@ -46,7 +50,7 @@ model-7b:
 model-volume-7b:
 	LABEL=llmos-models-7b scripts/mkmodel-volume.sh $(BUILD)/models-7b $(BUILD)/model-7b.raw
 
-## run:               boot on Asterinas; API and chat page on http://127.0.0.1:18080
+## run:               boot on linux-min; API and chat page on http://127.0.0.1:18080
 run:
 	scripts/run.sh
 
@@ -54,11 +58,15 @@ run:
 run-7b:
 	MODEL_IMG=$(BUILD)/model-7b.raw MEM=10G SMP=6 scripts/run.sh
 
-## run-linux:         the same on the stock Linux kernel
+## run-asterinas:     the same on Asterinas (make kernel-asterinas first)
+run-asterinas:
+	KERNEL=asterinas scripts/run.sh
+
+## run-linux:         the same on the stock Linux reference kernel
 run-linux:
 	KERNEL=linux scripts/run.sh
 
-## iex:               boot on Asterinas into IEx
+## iex:               boot on linux-min into IEx
 iex:
 	MODE=iex scripts/run.sh
 

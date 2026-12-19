@@ -101,7 +101,7 @@ M2가 관문이다. 여기서 막히면 A를 접고 B + 외부 추론 노드 구
 | 3 | CPU 추론 엔진 정적 링크, ext2 볼륨의 모델로 생성 | 통과. candle은 0.5B까지, 7B는 llama.cpp로 | [gate3](gates/gate3-inference.md) |
 | 4 | OpenAI 호환 API(SSE) + 채팅 페이지, 여러 턴 | 통과. 7B, Asterinas, 호스트에서 포트 포워딩으로 확인 | [gate4](gates/gate4-serving-chat.md) |
 
-Asterinas 대신 최소 설정 리눅스 커널 등을 쓰는 경우의 비교와 권장안(기본 커널은 그대로)은 [no-asterinas.md](no-asterinas.md)에 있다.
+Asterinas 대신 최소 설정 리눅스 커널 등을 쓰는 경우의 비교와 권장안은 [no-asterinas.md](no-asterinas.md)에 있다. 기본 커널 전환은 아래 [2026-12-19 추가: 기본 커널 linux-min](#2026-12-19-추가-기본-커널-linux-min)에 적었다.
 아래 층 네 방식(linux-min, Asterinas, Nerves, Tyn)의 숫자를 출처·측정 조건과 함께 모은 비교는 [base-compare.md](base-compare.md)에 있다.
 
 업스트림 기여와 별도 RISC-V 검증의 범위·재현 조건·한계는
@@ -223,3 +223,17 @@ NucBoxG3의 기준 구성(2 vCPU, 3 GB)에서 지금의 0.5B와 저비트 모델
 
 - 0.5B를 바꿀 이유는 찾지 못했다. BitNet은 CPU에서 잘 돌지만 도구 호출 형식을 쓰지 않는다. MMfree는 업스트림 그대로는 CUDA가 없어 멈추고, 순수 PyTorch로 바꾸면 돌지만 0.5B보다 느리고 크다.
 - 자세한 조건, 기준 VM 수치, MMfree 이식 기록: [low-spec-models](low-spec-models.ko.md)
+
+### 2026-12-19 추가: 기본 커널 linux-min
+
+**2026-12-19 주인 결정: VirtualBox·N100 확인 후 기본 커널을 Asterinas에서 linux-min으로 전환.** 위 1단계 표와 7B 실측은 Asterinas 값이고 그대로 유효하다.
+
+| 확인 | 내용 | 결과 | 기록 |
+|---|---|---|---|
+| VirtualBox | NucBox G3, 기준 구성(3072 MB, 2 vCPU, ICH9, 광 디스크 부팅, NVMe 데이터 디스크), linux-min 6.18.68 + Flutter(release AOT), 바꾼 `run-virtualbox.ps1`로 VM 생성부터 | 통과(실측). GUI 3회: `startvm` → Flutter 첫 프레임 33.2~36.1 s, 모델 준비 39.8~42.3 s(로드 6.1~7.5 s). Flutter 채팅 영어·한국어 6번 모두 맞는 답, 질문 → 답 완료 1.9~2.9 s. 헤드리스 첫 부팅 `/healthz` 25.7 s | [virtualbox.md](virtualbox.md#linux-min-the-default-kernel-2026-12-19) |
+| N100 실물 USB | `mkusb.sh`의 linux-min 이미지(0.5B 포함) | **미확인.** 주인이 이번에는 실물 부팅을 하지 않기로 했다. 이미지는 QEMU UEFI USB 부팅에서 `/healthz` 9초, API 채팅까지 확인 | [n100-baremetal.md](n100-baremetal.md#linux-min-이미지-2026-12-19) |
+
+- 기본 빌드를 바꿨다: `make all`/`scripts/build.sh all`은 initramfs와 linux-min(`build/vmlinuz-min`)을 만들고, `run.sh`·`mkusb.sh`·`run-virtualbox.ps1`의 기본 커널이 linux-min이다. Asterinas는 선택 경로로 남는다(`make kernel-asterinas`, `make run-asterinas`, `run-virtualbox.ps1 -Kernel asterinas`, `KERNEL=…/aster-nix-osdk-bin scripts/mkusb.sh`). 주인 조건 중 N100이 남아 있어 전환 PR은 머지 전 N100 확인이 필요하다.
+- 새로 드러난 문제: Hyper-V 위 VirtualBox에서 linux-min의 TSC 보정이 실패해 게스트 시간이 약 30배 빨리 간다(4회 중 3회). `clocksource=acpi_pm`으로 고쳤다(`run-virtualbox.ps1`이 넣음). TSC 주파수 자체는 여전히 틀린 값이라 커널의 짧은 지연이 짧아진다(영향은 추정, 문제는 못 봄). VM에 `--paravirt-provider kvm`을 주면 TSC도 맞지만 기준 구성을 바꾸게 된다.
+- 질문 → 첫 토큰(`prompt_ms`)이 부팅마다 0.16~2.17 s로 흔들렸다. 원인 미확인.
+- 남은 것: N100 실물(키보드·랜·채팅), 7B를 linux-min에서 다시 재기, 문서 전반(README 구조 설명 등)의 "기계 커널 = Asterinas" 서술 정리.

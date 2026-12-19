@@ -15,6 +15,7 @@ conditions behind every number.
 
 ## [Unreleased]
 
+- **Default build kernel is now linux-min** (minimal Linux LTS); Asterinas stays as an option (`make kernel-asterinas`, `make run-asterinas`, `run-virtualbox.ps1 -Kernel asterinas`, `KERNEL=…/aster-nix-osdk-bin scripts/mkusb.sh`). `make all` builds the initramfs and `build/vmlinuz-min`; `run.sh`, `mkusb.sh` and `run-virtualbox.ps1` default to it, and VirtualBox gets `clocksource=acpi_pm` for linux-min under Hyper-V. Checked in the VirtualBox reference VM on NucBoxG3; Intel N100 USB boot not yet checked ([docs/virtualbox.md](docs/virtualbox.md#linux-min-the-default-kernel-2026-12-19), [docs/no-asterinas.md](docs/no-asterinas.md), #37).
 - Guest clock checked for signed admin tokens: the guest trusts the hardware clock as UTC, so VirtualBox VMs now get `--rtc-use-utc on` (its local-time default made fresh tokens expire on a Korean host and let expired ones through west of UTC); the boot line shows `clock=` and warns when the clock is unset or older than the image ([docs/admin-token.ko.md](docs/admin-token.ko.md) 5절, `scripts/clock-test.py`).
 
 ## [0.3.0] - 2026-12-25
