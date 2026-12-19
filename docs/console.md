@@ -6,6 +6,8 @@ On a machine with a screen and a keyboard, llm-os no longer stops at log lines. 
 
 Since PR #33 the GUI is the Flutter screen ([flutter-ui.md](flutter-ui.md)) whenever the image has `/opt/flutter` and a framebuffer. This console is then the fallback: it is the screen with `llmos.ui=console`, without a framebuffer, or when Flutter fails to start, and it keeps running on the serial port in every case. The boot screen below stays visible until Flutter's first frame.
 
+Where the console sits among the other parts: [architecture.md](architecture.md) (diagrams, Korean).
+
 | Boot | First screen | Local model | API | Next boot |
 |---|---|---|---|---|
 | ![](images/console-qemu-boot.png) | ![](images/console-qemu-first-screen.png) | ![](images/console-qemu-chat-local.png) | ![](images/console-qemu-chat-api.png) | ![](images/console-qemu-second-boot.png) |
