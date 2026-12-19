@@ -40,26 +40,60 @@ defmodule LlmOs.Display do
   @doc "Path of the API socket the screen uses."
   def socket, do: @socket
 
-  @doc "The children to add to the supervisor for this boot: none, or the socket listener and the screen."
-  def children do
-    if enabled?() do
-      File.rm(@socket)
+  @doc """
+  The children to add to the supervisor for this boot. The API socket is
+  there when the screen or an app (`LlmOs.Apps`) needs it; apps also get a
+  loopback listener (`llmos.app_port`) for clients that cannot speak HTTP
+  over a Unix socket. Both are local: no `llmos.api_key`.
+  """
+  def children(apps? \\ false) do
+    screen? = enabled?()
+    if screen? or apps?, do: File.rm(@socket)
 
-      [
-        Supervisor.child_spec(
-          {Bandit,
-           plug: LlmOs.Display.Local,
-           scheme: :http,
-           ip: {:local, @socket},
-           port: 0,
-           startup_log: false},
-          id: :ui_socket
-        ),
-        __MODULE__
-      ]
-    else
-      []
-    end
+    socket =
+      if screen? or apps?,
+        do: [
+          Supervisor.child_spec(
+            {Bandit,
+             plug: LlmOs.Display.Local, scheme: :http, ip: {:local, @socket}, port: 0, startup_log: false},
+            id: :ui_socket
+          )
+        ],
+        else: []
+
+    loopback =
+      if apps?,
+        do: [
+          Supervisor.child_spec(
+            {Bandit,
+             plug: LlmOs.Display.Local,
+             scheme: :http,
+             ip: {127, 0, 0, 1},
+             port: LlmOs.Apps.app_port(),
+             startup_log: false},
+            id: :app_loopback
+          )
+        ],
+        else: []
+
+    socket ++ loopback ++ if(screen?, do: [__MODULE__], else: [])
+  end
+
+  @doc """
+  Shows an app's screen (`LlmOs.Apps`, a manifest with `screen`) in place of
+  the home screen. The current screen is asked to quit ("q:" on its stdin)
+  and the app's starts when it has gone. When the app's screen exits, the
+  home screen comes back.
+  """
+  def open(%{id: _, screen: %{}} = app), do: switch({:app, app})
+
+  @doc "Back to the home screen."
+  def home, do: switch(:home)
+
+  defp switch(target) do
+    if Process.whereis(__MODULE__),
+      do: GenServer.call(__MODULE__, {:switch, target}),
+      else: {:error, "this boot has no Flutter screen"}
   end
 
   @doc """
@@ -81,12 +115,13 @@ defmodule LlmOs.Display do
   @impl true
   def init(nil) do
     send(self(), :start)
-    {:ok, %{port: nil, starts: 0, drawn: false, failures: 0}}
+    {:ok, %{port: nil, starts: 0, drawn: false, failures: 0, screen: :home, next: nil}}
   end
 
   @impl true
   def handle_info(:start, state) do
     loader = Path.join(@root, "lib/ld-linux-x86-64.so.2")
+    {assets, aot} = bundle(state.screen)
 
     args =
       [
@@ -94,13 +129,13 @@ defmodule LlmOs.Display do
         Path.join(@root, "lib"),
         Path.join(@root, "flutter_fb"),
         "--assets",
-        Path.join(@root, "flutter_assets"),
+        assets,
         "--icu",
         Path.join(@root, "icudtl.dat"),
         "--fb",
         fb()
       ] ++
-        aot() ++
+        aot ++
         if(LlmOs.Cmdline.get("llmos.ui_stats") == "1", do: ["--stats"], else: []) ++
         engine_switches()
 
@@ -115,7 +150,7 @@ defmodule LlmOs.Display do
         env: [{~c"HOME", ~c"/tmp"}]
       ])
 
-    IO.puts("LLMOS ui=flutter started uptime=#{LlmOs.System.uptime()}")
+    IO.puts("LLMOS ui=flutter started screen=#{screen_name(state.screen)} uptime=#{LlmOs.System.uptime()}")
     Process.send_after(self(), {:memory, port}, 20_000)
     {:noreply, %{state | port: port, starts: state.starts + 1, drawn: false}}
   end
@@ -145,6 +180,20 @@ defmodule LlmOs.Display do
     {:noreply, %{state | drawn: drawn, failures: if(drawn, do: 0, else: state.failures)}}
   end
 
+  # A switch asked for: start the next screen now.
+  def handle_info({port, {:exit_status, code}}, %{port: port, next: next} = state) when next != nil do
+    IO.puts("LLMOS ui=flutter exited status=#{code}; showing #{screen_name(next)}")
+    send(self(), :start)
+    {:noreply, %{state | port: nil, screen: next, next: nil, failures: 0}}
+  end
+
+  # An app's screen ended by itself (it quit, or crashed): home comes back.
+  def handle_info({port, {:exit_status, code}}, %{port: port, screen: {:app, _}} = state) do
+    IO.puts("LLMOS ui=flutter #{screen_name(state.screen)} exited status=#{code}; back to home")
+    send(self(), :start)
+    {:noreply, %{state | port: nil, screen: :home, failures: 0}}
+  end
+
   def handle_info({port, {:exit_status, code}}, %{port: port} = state) do
     failures = if state.drawn, do: 0, else: state.failures + 1
 
@@ -164,6 +213,24 @@ defmodule LlmOs.Display do
   def handle_info(_, state), do: {:noreply, state}
 
   @impl true
+  def handle_call({:switch, target}, _from, state) do
+    cond do
+      same?(target, state.screen) ->
+        {:reply, :ok, state}
+
+      state.port == nil and state.failures >= @max_failures ->
+        {:reply, {:error, "the screen is not running"}, state}
+
+      state.port == nil ->
+        # Between two starts: the next start shows the target.
+        {:reply, :ok, %{state | screen: target, next: nil}}
+
+      true ->
+        Port.command(state.port, "q:\n")
+        {:reply, :ok, %{state | next: target}}
+    end
+  end
+
   def handle_call({:key, _msg}, _from, %{port: nil} = state),
     do: {:reply, {:error, :not_running}, state}
 
@@ -172,12 +239,21 @@ defmodule LlmOs.Display do
     {:reply, :ok, state}
   end
 
+  defp same?(:home, :home), do: true
+  defp same?({:app, %{id: a}}, {:app, %{id: a}}), do: true
+  defp same?(_, _), do: false
+
+  defp screen_name(:home), do: "home"
+  defp screen_name({:app, %{id: id}}), do: "app:" <> id
+
   # A release image carries the app compiled ahead of time (app.so) and a
-  # release engine; a debug image runs kernel_blob.bin from the assets.
-  defp aot do
-    app = Path.join(@root, "app.so")
-    if File.exists?(app), do: ["--aot", app], else: []
-  end
+  # release engine; a debug image runs kernel_blob.bin from the assets. An
+  # app's screen brings its own assets and app.so, built for this engine.
+  defp bundle(:home), do: {Path.join(@root, "flutter_assets"), aot(Path.join(@root, "app.so"))}
+  defp bundle({:app, %{screen: s}}), do: {s.assets, aot(s.aot)}
+
+  defp aot(nil), do: []
+  defp aot(app), do: if(File.exists?(app), do: ["--aot", app], else: [])
 
   # The debug (JIT) engine would otherwise open a Dart VM service port.
   defp engine_switches do

@@ -4,6 +4,10 @@
 # only ext2 layout the Asterinas driver mounts (4096-byte blocks, no dir_index,
 # resize_inode or ext_attr; same flags as upstream's scripts/mkdata.sh). mkfs
 # populates the image itself (-d), so no root and no loop device are needed.
+#
+# APPS=<dir> also puts the app packages in <dir> (scripts/build-app.sh output,
+# one directory per app) under /apps on the volume, where LlmOs.Apps finds
+# them (docs/apps/README.md).
 set -euo pipefail
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
 SRC=$(cd "${1:-$ROOT/build/models}" && pwd); OUT=${2:-$ROOT/build/model.raw}
@@ -12,7 +16,12 @@ mkdir -p "$(dirname "$OUT")"; OUTDIR=$(cd "$(dirname "$OUT")" && pwd); NAME=$(ba
 ls "$SRC"/*.gguf >/dev/null   # tokenizer.json is optional (candle backend only)
 # Payload plus 96 MB for metadata, indirect blocks and a little room to write.
 MB=$(( $(du -sm "$SRC" | cut -f1) + 96 ))
-docker run --rm --platform linux/amd64 -v "$SRC":/src:ro -v "$OUTDIR":/out alpine:3.22 sh -ec '
+APPS_MOUNT=()
+if [ -n "${APPS:-}" ]; then
+  APPS=$(cd "$APPS" && pwd); MB=$(( MB + $(du -sm "$APPS" | cut -f1) ))
+  APPS_MOUNT=(-v "$APPS":/apps:ro)
+fi
+docker run --rm --platform linux/amd64 -v "$SRC":/src:ro "${APPS_MOUNT[@]}" -v "$OUTDIR":/out alpine:3.22 sh -ec '
   # Alpine splits dumpe2fs/debugfs out of e2fsprogs.  The final header check
   # below is part of the safety contract, so install the extra package too.
   apk add --no-cache e2fsprogs e2fsprogs-extra >/dev/null 2>&1
@@ -24,6 +33,7 @@ docker run --rm --platform linux/amd64 -v "$SRC":/src:ro -v "$OUTDIR":/out alpin
   # trailing bytes.
   for f in /stage/models/*.gguf; do s=$(stat -c %s "$f"); truncate -s $(( (s + 4095) / 4096 * 4096 )) "$f"; done
   [ ! -f /src/tokenizer.json ] || cp /src/tokenizer.json /stage/models/
+  [ ! -d /apps ] || { cp -R /apps /stage/apps && echo "apps: $(ls /stage/apps | tr "\n" " ")"; }
   rm -f "/out/'"$NAME"'"; truncate -s '"$MB"'M "/out/'"$NAME"'"
   mkfs.ext2 -q -F -b 4096 -L '"$LABEL"' -O ^dir_index,^resize_inode,^ext_attr -d /stage "/out/'"$NAME"'"
   chown '"$(id -u):$(id -g)"' "/out/'"$NAME"'"

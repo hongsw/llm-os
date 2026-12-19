@@ -13,7 +13,10 @@
 # NIF_TARGET_CPU (default x86-64-v3), JOBS (default 8), BUILD (default build),
 # UI (default flutter: the Flutter GUI under /opt/flutter, docs/flutter-ui.md,
 # shown whenever there is a framebuffer unless the kernel command line says
-# llmos.ui=console; UI=none leaves it out and the text console is the screen).
+# llmos.ui=console; UI=none leaves it out and the text console is the screen),
+# APPS (a directory of app packages from scripts/build-app.sh, copied to
+# /opt/apps in the image; docs/apps/README.md. Apps can also come on the data
+# volume instead: scripts/mkmodel-volume.sh with APPS=).
 set -euo pipefail
 cd "$(dirname "$0")/.."
 UP=upstream/elixir_unikernel
@@ -49,6 +52,10 @@ release() {
     [ -x "$BUILD/flutter-ui/opt/flutter/flutter_fb" ] || scripts/build-flutter-ui.sh
     cp -a "$BUILD/flutter-ui/opt" "$BUILD/rootfs/"
     echo "rootfs: + /opt/flutter $(du -sh "$BUILD/rootfs/opt/flutter" | cut -f1)"
+  fi
+  if [ -n "${APPS:-}" ]; then
+    mkdir -p "$BUILD/rootfs/opt/apps" && cp -a "$APPS"/. "$BUILD/rootfs/opt/apps/"
+    echo "rootfs: + /opt/apps $(ls "$BUILD/rootfs/opt/apps" | tr '\n' ' ')$(du -sh "$BUILD/rootfs/opt/apps" | cut -f1)"
   fi
 }
 

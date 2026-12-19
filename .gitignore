@@ -4,4 +4,10 @@ app/_build/
 app/deps/
 app/tmp/
 __pycache__/
+examples/apps/*/_build/
+examples/apps/*/deps/
+examples/apps/*/screen/.dart_tool/
+examples/apps/*/screen/build/
+examples/apps/*/screen/fonts/*.ttf
+examples/apps/*/screen/fonts/OFL.txt
 /.home/

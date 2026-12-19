@@ -11,6 +11,10 @@ defmodule LlmOs.Router do
       POST /v1/llmos/approvals/:id approve or deny a change a tool asked for
       GET  /v1/llmos/setup         the backend choice (LlmOs.SetupApi)
       POST /v1/llmos/setup         change it; local socket or admin token
+      GET  /v1/llmos/apps          the apps on this machine (LlmOs.Apps)
+      POST /v1/llmos/apps/:id/open show an app's screen (local only)
+      POST /v1/llmos/screen/home   back to the home screen (local only)
+      *    /apps/:id/...           served by that app (LlmOs.Apps.Mount)
 
   Chat replies follow the language the person writes in (`LlmOs.Lang`): the
   detected language comes back in the `x-llmos-lang` response header.
@@ -114,6 +118,39 @@ defmodule LlmOs.Router do
       {:error, msg} ->
         error(conn, 400, msg, "invalid_request_error")
     end
+  end
+
+  get "/v1/llmos/apps" do
+    json(conn, 200, %{object: "list", data: LlmOs.Apps.list()})
+  end
+
+  # Switching the screen is for what runs on the machine (the home screen, an
+  # app's screen), not for the network.
+  post "/v1/llmos/apps/:id/open" do
+    with true <- local?(conn) || :forbidden,
+         %{screen: %{}} = app <- LlmOs.Apps.get(id) || :not_found,
+         :ok <- LlmOs.Display.open(app) do
+      json(conn, 200, %{ok: true, screen: id})
+    else
+      :forbidden -> error(conn, 403, "only the machine's own screens may switch the screen", "permission_error")
+      :not_found -> error(conn, 404, "no app #{id}", "not_found")
+      %{} -> error(conn, 409, "app #{id} has no screen", "invalid_request_error")
+      {:error, why} -> error(conn, 409, "cannot show the screen: #{why}", "screen_unavailable")
+    end
+  end
+
+  post "/v1/llmos/screen/home" do
+    with true <- local?(conn) || :forbidden,
+         :ok <- LlmOs.Display.home() do
+      json(conn, 200, %{ok: true, screen: "home"})
+    else
+      :forbidden -> error(conn, 403, "only the machine's own screens may switch the screen", "permission_error")
+      {:error, why} -> error(conn, 409, "cannot show the home screen: #{why}", "screen_unavailable")
+    end
+  end
+
+  match "/apps/:id/*_rest" do
+    LlmOs.Apps.Mount.call(conn, id)
   end
 
   post "/v1/chat/completions" do
@@ -565,7 +602,11 @@ defmodule LlmOs.Router do
   defp api_key(%{private: %{llmos_local: true}} = conn, _opts), do: conn
 
   defp api_key(conn, _opts) do
-    case {String.starts_with?(conn.request_path, "/v1/"), configured_api_key()} do
+    guarded? =
+      String.starts_with?(conn.request_path, "/v1/") or
+        String.starts_with?(conn.request_path, "/apps/")
+
+    case {guarded?, configured_api_key()} do
       {true, key} when is_binary(key) ->
         if bearer_key?(Plug.Conn.get_req_header(conn, "authorization"), key) do
           conn
@@ -580,6 +621,8 @@ defmodule LlmOs.Router do
         conn
     end
   end
+
+  defp local?(conn), do: conn.private[:llmos_local] == true
 
   defp configured_api_key,
     do: secret("llmos.api_key", "llmos.api_key_file", "/data/llmos/api_key")
