@@ -1,0 +1,172 @@
+From 816794b4a33d6d098c1d04572a9fa819a01d22c7 Mon Sep 17 00:00:00 2001
+From: llm-os <llm-os@localhost>
+Date: Sat, 19 Dec 2026 23:21:49 +0900
+Subject: [PATCH 3/3] sched: XSAVE/XRSTOR with AVX (XCR0=7) so x86-64-v3 user
+ code runs
+
+---
+ src/boot.rs  |  4 +++-
+ src/main.rs  |  4 ++++
+ src/sched.rs | 42 ++++++++++++++++++++++++++----------------
+ src/smp.rs   |  5 ++++-
+ 4 files changed, 37 insertions(+), 18 deletions(-)
+
+diff --git a/src/boot.rs b/src/boot.rs
+index 92a624d..25fffc8 100644
+--- a/src/boot.rs
++++ b/src/boot.rs
+@@ -24,7 +24,9 @@ const CR4: u64 = Cr4Flags::PHYSICAL_ADDRESS_EXTENSION.bits()
+     // kernel never executes BEAM/JIT (US=1) pages, so this is inert-but-enforcing; it
+     // guards the exec half of the kernel/BEAM boundary now that BEAM is ring 3. (SMAP,
+     // bit 21, is added in 3b.2 with the copy-site guards.)
+-    | (1u64 << 20);
++    | (1u64 << 20)
++    // llm-os: CR4.OSXSAVE, so XSAVE/XGETBV work and XCR0 can enable AVX (set in main).
++    | (1u64 << 18);
+ 
+ const EFER: u64 = EferFlags::LONG_MODE_ENABLE.bits() | EferFlags::NO_EXECUTE_ENABLE.bits();
+ 
+diff --git a/src/main.rs b/src/main.rs
+index 115690e..5299fce 100644
+--- a/src/main.rs
++++ b/src/main.rs
+@@ -181,6 +181,10 @@ extern "C" fn main(mbi: *const u8) -> ! {
+     // SAFETY: Clearing TS only affects FPU/SSE lazy state saving.
+     unsafe {
+         core::arch::asm!("clts", options(nomem, nostack));
++        // llm-os: enable the AVX state component (XCR0 = x87 | SSE | AVX). Our
++        // beam.smp and llama.cpp are built for x86-64-v3; without this every VEX
++        // instruction raises #UD. Context switches save it with XSAVE (sched.rs).
++        core::arch::asm!("xsetbv", in("ecx") 0u32, in("eax") 7u32, in("edx") 0u32, options(nomem, nostack));
+     }
+ 
+     // NOTE: CR4.TSD can't trap RDTSC in ring 0 (we run everything in ring 0).
+diff --git a/src/sched.rs b/src/sched.rs
+index b91fb70..a8a8d00 100644
+--- a/src/sched.rs
++++ b/src/sched.rs
+@@ -29,9 +29,10 @@ enum State {
+ }
+ 
+ /// Saved thread context for context switching.
+-/// 16-byte aligned because FXSAVE/FXRSTOR require their target buffer
+-/// to be 16-byte aligned and `fxsave_area` lives at offset 64.
+-#[repr(C, align(16))]
++/// llm-os: 64-byte aligned because XSAVE/XRSTOR require it; the save area at
++/// offset 64 holds the legacy x87/SSE region, the XSAVE header and the AVX
++/// (YMM upper half) component: 512 + 64 + 256 = 832 bytes, rounded to 1024.
++#[repr(C, align(64))]
+ struct ThreadCtx {
+     rsp: u64,    //  0
+     rbx: u64,    //  8
+@@ -41,18 +42,21 @@ struct ThreadCtx {
+     r14: u64,    // 40
+     r15: u64,    // 48
+     fs_base: u64, // 56  — TLS pointer; restored via WRMSR(0xC000_0100)
+-    fxsave_area: [u8; 512], // 64..576 — FPU/SSE state; FXSAVE/FXRSTOR target
++    fxsave_area: [u8; XSAVE_SIZE], // 64.. — x87/SSE/AVX state; XSAVE/XRSTOR target
+ }
+ 
+-/// 16-byte-aligned 512-byte buffer for FXSAVE/FXRSTOR.
+-#[repr(C, align(16))]
+-struct FxsaveBuf([u8; 512]);
++/// llm-os: size of the XSAVE area (x87 | SSE | AVX), see ThreadCtx.
++const XSAVE_SIZE: usize = 1024;
++
++/// 64-byte-aligned buffer for XSAVE/XRSTOR.
++#[repr(C, align(64))]
++struct FxsaveBuf([u8; XSAVE_SIZE]);
+ 
+ /// Default FPU/SSE state, captured at kernel boot via FXSAVE on a freshly-
+ /// initialized FPU. Copied into every newly-created ThreadCtx so the first
+ /// FXRSTOR loads valid FCW/MXCSR (zero-initialized memory would set FCW=0,
+ /// which unmasks every FP exception and breaks ERTS).
+-static mut FXSAVE_TEMPLATE: FxsaveBuf = FxsaveBuf([0u8; 512]);
++static mut FXSAVE_TEMPLATE: FxsaveBuf = FxsaveBuf([0u8; XSAVE_SIZE]);
+ 
+ /// Capture the current FPU/SSE state as the template for new threads.
+ /// Must be called once during boot, before any thread is spawned.
+@@ -67,14 +71,15 @@ pub fn init_fxsave_template() {
+         );
+         let ptr = &raw mut FXSAVE_TEMPLATE as *mut FxsaveBuf as *mut u8;
+         core::arch::asm!(
+-            "fxsave64 [{}]",
++            "xsave64 [{}]",
+             in(reg) ptr,
++            in("eax") 7u32, in("edx") 0u32,
+             options(nostack, preserves_flags),
+         );
+     }
+ }
+ 
+-fn fxsave_template() -> [u8; 512] {
++fn fxsave_template() -> [u8; XSAVE_SIZE] {
+     unsafe { FXSAVE_TEMPLATE.0 }
+ }
+ 
+@@ -135,7 +140,7 @@ static mut CPU_QUEUES: [CpuQueue; MAX_CPUS] = {
+ static mut IDLE_CTX: [ThreadCtx; MAX_CPUS] = {
+     const EMPTY: ThreadCtx = ThreadCtx {
+         rsp: 0, rbx: 0, rbp: 0, r12: 0, r13: 0, r14: 0, r15: 0, fs_base: 0,
+-        fxsave_area: [0u8; 512],
++        fxsave_area: [0u8; XSAVE_SIZE],
+     };
+     [EMPTY; MAX_CPUS]
+ };
+@@ -621,8 +626,9 @@ pub fn yield_current() {
+                             );
+                             // Restore FPU/SSE state.
+                             core::arch::asm!(
+-                                "fxrstor64 [{}]",
++                                "xrstor64 [{}]",
+                                 in(reg) fxptr,
++                                in("eax") 7u32, in("edx") 0u32,
+                                 options(nostack, preserves_flags),
+                             );
+                             core::arch::asm!(
+@@ -1247,8 +1253,10 @@ extern "C" fn context_switch(_from: *mut ThreadCtx, _to: *const ThreadCtx) {
+         "mov [rdi+32], r13",
+         "mov [rdi+40], r14",
+         "mov [rdi+48], r15",
+-        // Save outgoing FPU/SSE state.
+-        "fxsave64 [rdi+64]",
++        // Save outgoing x87/SSE/AVX state (llm-os: XSAVE, mask 7 in EDX:EAX).
++        "mov eax, 7",
++        "xor edx, edx",
++        "xsave64 [rdi+64]",
+         // Save outgoing FS_BASE: RDMSR(0xC000_0100) -> EDX:EAX
+         "push rsi",                  // preserve to-ptr (rdmsr clobbers eax/ecx/edx)
+         "push rdi",                  // preserve from-ptr
+@@ -1273,8 +1281,10 @@ extern "C" fn context_switch(_from: *mut ThreadCtx, _to: *const ThreadCtx) {
+         "shr rdx, 32",
+         "mov ecx, 0xC0000100",
+         "wrmsr",
+-        // Restore incoming FPU/SSE state.
+-        "fxrstor64 [rsi+64]",
++        // Restore incoming x87/SSE/AVX state.
++        "mov eax, 7",
++        "xor edx, edx",
++        "xrstor64 [rsi+64]",
+         "ret",
+     );
+ }
+diff --git a/src/smp.rs b/src/smp.rs
+index 6d4d234..4540b38 100644
+--- a/src/smp.rs
++++ b/src/smp.rs
+@@ -132,8 +132,11 @@ extern "C" fn ap_main(cpu_id: u32) -> ! {
+         // `uaccess` like the BSP's.
+         let mut cr4: u64;
+         core::arch::asm!("mov {}, cr4", out(reg) cr4);
+-        cr4 |= (1 << 9) | (1 << 10) | (1 << 20) | (1 << 21);
++        // llm-os: + OSXSAVE (bit 18); no SMAP (bit 21), see main.rs (in-place module).
++        cr4 |= (1 << 9) | (1 << 10) | (1 << 18) | (1 << 20);
+         core::arch::asm!("mov cr4, {}", in(reg) cr4);
++        // llm-os: XCR0 = x87 | SSE | AVX, as on the BSP.
++        core::arch::asm!("xsetbv", in("ecx") 0u32, in("eax") 7u32, in("edx") 0u32, options(nomem, nostack));
+     }
+ 
+     // Load per-CPU GDT+TSS FIRST — the IDT entries reference CS=0x10
+-- 
+2.56.0
+

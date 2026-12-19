@@ -47,6 +47,16 @@ AtomVM                      Apache License 2.0            https://github.com/ato
                             supplied AtomVM checkout pinned to v0.6.6
                             commit ff993a80963298b532c1e573f883951ecaac9fef
                             via ATOMVM_SOURCE_DIR)
+Tyn (experimental base,     MIT OR Apache-2.0 (as stated in its README; the
+docs/base-tyn.md)           repository has no LICENSE file at the pinned
+                            commit)                       https://github.com/tyn-os/kernel
+                            not vendored in this repository: scripts/build-tyn.sh
+                            fetches commit 8353f677de15527d6b9abd13d9f454ed3b224401
+                            and applies builder/tyn/*.patch (llm-os changes
+                            to Tyn, under the same terms as Tyn). Its Rust
+                            dependencies (smoltcp 0BSD, virtio-drivers
+                            MIT, and the others in its Cargo.lock) keep
+                            their own licenses. Not part of the default image.
 candle                      MIT / Apache License 2.0      https://github.com/huggingface/candle
 tokenizers                  Apache License 2.0            https://github.com/huggingface/tokenizers
 rustler                     MIT / Apache License 2.0      https://github.com/rusterlium/rustler

@@ -10,3 +10,4 @@ examples/apps/*/screen/.dart_tool/
 examples/apps/*/screen/build/
 examples/apps/*/screen/fonts/*.ttf
 examples/apps/*/screen/fonts/OFL.txt
+/.home/
