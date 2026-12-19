@@ -31,12 +31,20 @@
   button { border: 1px solid var(--line); background: var(--panel); color: var(--ink); border-radius: 10px; padding: 8px 14px; font: inherit; cursor: pointer; }
   button.primary { background: var(--accent); border-color: var(--accent); color: #fff; }
   button:disabled { opacity: .5; cursor: default; }
+  header label { color: var(--mute); font-size: 13px; display: flex; gap: 4px; align-items: center; }
+  .tool { align-self: flex-start; color: var(--mute); font: 12px/1.45 ui-monospace, SFMono-Regular, Menlo, monospace; border-left: 3px solid var(--line); padding: 2px 8px; white-space: pre-wrap; overflow-wrap: anywhere; max-width: 88%; }
+  .tool.change { border-left-color: var(--accent); color: var(--ink); }
+  .approval { align-self: flex-start; border: 1px solid var(--accent); border-radius: 12px; padding: 10px 14px; background: var(--panel); max-width: 88%; display: flex; flex-direction: column; gap: 8px; }
+  .approval ul { margin: 0; padding-left: 18px; font: 13px ui-monospace, SFMono-Regular, Menlo, monospace; }
+  .approval .row { display: flex; gap: 8px; flex-wrap: wrap; }
+  .approval input { flex: 1; min-width: 120px; padding: 6px 10px; border: 1px solid var(--line); border-radius: 8px; background: var(--bg); color: var(--ink); font: inherit; }
 </style>
 </head>
 <body>
 <header>
   <h1>llm<span>-</span>os</h1>
   <span id="status" data-t="status_checking">Checking status…</span>
+  <label><input type="checkbox" id="tools"> <span data-t="tools_on">Tools</span></label>
   <button id="reset" type="button" data-t="new_chat">New chat</button>
 </header>
 <main><div id="log"><p class="empty" id="empty"><b>👋 Hi</b><span data-t="subtitle">This machine has no shell. Talking is the only way in.</span></p></div></main>
@@ -53,6 +61,14 @@ const send = document.getElementById('send'), stop = document.getElementById('st
 const statusEl = document.getElementById('status');
 let messages = [];          // the whole conversation; resent every turn
 let controller = null;
+
+// Built-in tools: offered with every message while the box is ticked. The
+// machine runs the read tools itself; a change waits for the buttons below.
+const toolsBox = document.getElementById('tools');
+let toolNames = [];
+toolsBox.checked = localStorage.getItem('llmos.tools') !== 'off';
+toolsBox.addEventListener('change', () => localStorage.setItem('llmos.tools', toolsBox.checked ? 'on' : 'off'));
+fetch('/v1/llmos/tools').then(r => r.json()).then(j => { toolNames = j.data.map(d => d.function.name); }).catch(() => {});
 
 // The UI speaks the language the person speaks (docs/UX.md). The server
 // decides it from the conversation and says so in x-llmos-lang; the labels
@@ -96,11 +112,13 @@ async function ask(text) {
   const out = add('msg assistant', '');
   controller = new AbortController();
   send.disabled = true; stop.disabled = false;
-  let answer = '', stats = null;
+  let answer = '', stats = null, finish = null;
   try {
     const res = await fetch('/v1/chat/completions', {
       method: 'POST', headers: {'content-type': 'application/json'}, signal: controller.signal,
-      body: JSON.stringify({messages, stream: true, max_tokens: 512})
+      // No max_tokens or temperature: the machine's defaults apply.
+      body: JSON.stringify(Object.assign({messages, stream: true},
+        toolsBox.checked && toolNames.length ? {tools: toolNames.map(name => ({type: 'function', function: {name}}))} : {}))
     });
     setLang(res.headers.get('x-llmos-lang'));
     if (!res.ok) throw new Error((await res.json()).error.message);
@@ -120,6 +138,7 @@ async function ask(text) {
         if (j.error) throw new Error(j.error.message);
         const c = j.choices && j.choices[0];
         if (c && c.delta && c.delta.content) { answer += c.delta.content; out.textContent = answer; out.scrollIntoView({block: 'end'}); }
+        if (c && c.finish_reason) finish = c.finish_reason;
         if (j.llmos) stats = j.llmos;
       }
     }
@@ -128,10 +147,64 @@ async function ask(text) {
   }
   if (answer) messages.push({role: 'assistant', content: answer});
   else { messages.pop(); out.remove(); }
-  if (stats) add('meta', [t('tokens', {n: stats.completion_tokens}), t('tokens_per_s', {n: stats.completion_tokens_per_s}),
-    t('prompt', {n: stats.prompt_tokens, r: stats.reused_tokens}), t('first_token', {ms: Math.round(stats.prompt_ms)})].join(' · '));
+  if (stats) showTools(stats, out);
+  if (stats && stats.completion_tokens != null) addStats(stats);
+  if (stats && stats.approval && finish === 'approval_required') approvalCard(stats.approval, messages.length - 1);
   controller = null; stop.disabled = true;
   refreshStatus(); q.focus();
+}
+
+function addStats(stats) {
+  add('meta', [t('tokens', {n: stats.completion_tokens}), t('tokens_per_s', {n: stats.completion_tokens_per_s}),
+    t('prompt', {n: stats.prompt_tokens, r: stats.reused_tokens}), t('first_token', {ms: Math.round(stats.prompt_ms)})].join(' · '));
+}
+
+// What the machine ran, placed above the answer it led to.
+function showTools(stats, before) {
+  for (const c of stats.tool_calls || []) {
+    const d = document.createElement('div');
+    d.className = 'tool' + (c.approval ? ' change' : '');
+    const r = c.result || {};
+    const res = r.summary || r.error || JSON.stringify(r);
+    d.textContent = '🔧 ' + c.name + ' ' + (c.arguments || '{}') + (c.approval ? ' · ' + t(c.approval) : '') + '\n→ ' + (c.ok ? '' : '✗ ') + res;
+    log.insertBefore(d, before && before.parentNode === log ? before : null);
+  }
+}
+
+// A change the model asked for. Nothing has changed until Approve is pressed
+// with the admin token; Deny needs none.
+function approvalCard(ap, at) {
+  const card = add('approval', '');
+  const ul = document.createElement('ul');
+  for (const c of ap.calls) { const li = document.createElement('li'); li.textContent = c.name + ': ' + c.summary; ul.appendChild(li); }
+  const row = document.createElement('div'); row.className = 'row';
+  const tok = document.createElement('input');
+  tok.type = 'password'; tok.placeholder = t('admin_token'); tok.autocomplete = 'off';
+  tok.value = sessionStorage.getItem('llmos.admin_token') || '';
+  const yes = document.createElement('button'); yes.className = 'primary'; yes.textContent = t('approve');
+  const no = document.createElement('button'); no.textContent = t('deny');
+  row.append(tok, yes, no); card.append(ul, row);
+  const decide = async decision => {
+    yes.disabled = no.disabled = true;
+    const headers = {'content-type': 'application/json'};
+    if (decision === 'approve' && tok.value) { headers['x-llmos-admin-token'] = tok.value; sessionStorage.setItem('llmos.admin_token', tok.value); }
+    try {
+      const res = await fetch('/v1/llmos/approvals/' + encodeURIComponent(ap.id), {method: 'POST', headers, body: JSON.stringify({decision})});
+      const j = await res.json();
+      if (!res.ok) { add('meta', t('error') + j.error.message); if (res.status === 403) { yes.disabled = no.disabled = false; } return; }
+      card.remove();
+      const msg = j.choices[0].message, ll = j.llmos || {};
+      const out = add('msg assistant', msg.content || '');
+      showTools(ll, out);
+      if (ll.completion_tokens != null) addStats(ll);
+      // The answer replaces the "needs approval" note in the conversation.
+      if (messages[at] && messages[at].role === 'assistant') messages[at].content = msg.content || '';
+      if (ll.approval && j.choices[0].finish_reason === 'approval_required') approvalCard(ll.approval, at);
+    } catch (e) { add('meta', t('error') + e.message); yes.disabled = no.disabled = false; }
+    refreshStatus();
+  };
+  yes.addEventListener('click', () => decide('approve'));
+  no.addEventListener('click', () => decide('deny'));
 }
 
 document.getElementById('f').addEventListener('submit', e => {

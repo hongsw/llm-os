@@ -11,7 +11,11 @@ defmodule LlmOs.Tools do
   sent: a description cannot be swapped for a prompt by the caller. The
   order of `definitions/0` is fixed so that the prompt prefix stays the same.
 
-  None of these tools changes state, and none takes arguments.
+  The read tools take no arguments and change nothing. The change tools
+  (`changes_state?/1`) never run inside the tool loop by themselves: the loop
+  stops, the machine asks an administrator (`LlmOs.Control`, `POST
+  /v1/llmos/approvals/:id`) and only `apply_change/2` after an approval
+  touches the state. `run/3` refuses them.
   """
 
   @tools [
@@ -20,8 +24,37 @@ defmodule LlmOs.Tools do
     {"llmos_uptime",
      "How long this machine has been running since boot, right now. Use it for any question about uptime or when the machine started."},
     {"llmos_model",
-     "The language model serving this conversation: its name, how it is served (built-in engine or upstream gateway), its context window and load status."}
+     "The language model serving this conversation: its name, how it is served (built-in engine or upstream gateway), its context window and load status."},
+    {"llmos_set_generation",
+     "Changes this machine's default temperature or max_tokens (the maximum answer length): the values later requests get when they do not set their own. Use it when the user asks to set or change either one. Pass only the value the user named and leave the other out. An administrator must approve the change first; until then nothing has changed."},
+    {"llmos_revert_generation",
+     "Undoes the last approved change of the default temperature and max_tokens, back to the values before it. Use it when the user asks to undo, revert or go back on a settings change. An administrator must approve it first; until then nothing has changed."}
   ]
+
+  @change ["llmos_set_generation", "llmos_revert_generation"]
+
+  @params %{
+    "llmos_set_generation" => %{
+      "type" => "object",
+      "properties" => %{
+        "temperature" => %{
+          "type" => "number",
+          "description" =>
+            "New default sampling temperature, 0 to 2. Only if the user asked to change the temperature"
+        },
+        "max_tokens" => %{
+          "type" => "integer",
+          "description" =>
+            "New default maximum answer length in tokens, 1 to 4096. Only if the user asked to change the answer length or max_tokens"
+        }
+      },
+      "required" => []
+    }
+  }
+
+  @no_params %{"type" => "object", "properties" => %{}, "required" => []}
+
+  @max_tokens_limit 4096
 
   @names for {n, _} <- @tools, do: n
 
@@ -29,6 +62,9 @@ defmodule LlmOs.Tools do
   def names, do: @names
 
   def builtin?(name), do: name in @names
+
+  @doc "Whether a built-in tool changes the machine (and so needs an approval)."
+  def changes_state?(name), do: name in @change
 
   @doc "OpenAI-style definitions of `names` (default: all), in the fixed order."
   def definitions(names \\ @names) do
@@ -38,7 +74,7 @@ defmodule LlmOs.Tools do
         "function" => %{
           "name" => name,
           "description" => desc,
-          "parameters" => %{"type" => "object", "properties" => %{}, "required" => []}
+          "parameters" => Map.get(@params, name, @no_params)
         }
       }
     end
@@ -76,7 +112,12 @@ defmodule LlmOs.Tools do
   Returns `{:ok, pairs}` or `{:error, message}`. `pairs` is a list of
   `{key, value}` in the order the model should read them (see `encode/1`).
   """
-  def run(name, arguments, ctx \\ %{}) do
+  def run(name, arguments, ctx \\ %{})
+
+  def run(name, _arguments, _ctx) when name in @change,
+    do: {:error, "#{name} changes the machine and runs only after an administrator approves it"}
+
+  def run(name, arguments, ctx) do
     with :ok <- check_args(arguments) do
       case name do
         "llmos_memory" -> {:ok, memory()}
@@ -111,6 +152,148 @@ defmodule LlmOs.Tools do
   end
 
   defp check_args(_), do: {:error, "arguments must be a JSON object"}
+
+  # ------------------------------------------------------------ change tools
+
+  @doc """
+  Checks a change tool's call before anyone is asked to approve it.
+  `{:ok, args, summary}`: `args` normalized (what will be applied) and a
+  one-line `summary` of the change against the current state, or
+  `{:error, message}` for the model (nothing to approve then).
+  """
+  def prepare("llmos_set_generation", arguments) do
+    with {:ok, raw} <- decode_args(arguments),
+         {:ok, args} <- generation_args(raw) do
+      cur = LlmOs.Control.effective()
+      {:ok, args, describe(cur, Map.merge(cur, args))}
+    end
+  end
+
+  def prepare("llmos_revert_generation", arguments) do
+    with {:ok, _} <- decode_args(arguments) do
+      case LlmOs.Control.revert_preview() do
+        {:ok, before, after_} ->
+          {:ok, %{}, "revert: " <> describe(before, after_)}
+
+        {:error, :nothing_to_revert} ->
+          {:error, "nothing to revert: no change has been approved since boot"}
+      end
+    end
+  end
+
+  def prepare(name, _), do: {:error, "#{name} is not a change tool"}
+
+  @doc """
+  Applies an approved change: the only path from a tool call to the state.
+  Returns `{:ok, pairs}` (what the model reads) or `{:error, message}`.
+  """
+  def apply_change("llmos_set_generation", args) do
+    {:ok, before, after_} = LlmOs.Control.set(args)
+    {:ok, change_result("changed", before, after_)}
+  end
+
+  def apply_change("llmos_revert_generation", _args) do
+    case LlmOs.Control.revert() do
+      {:ok, before, after_} ->
+        {:ok, change_result("reverted", before, after_)}
+
+      {:error, :nothing_to_revert} ->
+        {:error, "nothing to revert: no change has been approved since boot"}
+    end
+  end
+
+  # The values now first: small models read the first number as the answer.
+  defp change_result(verb, before, after_) do
+    [
+      {"summary", "done, #{verb} after approval: " <> now(before, after_)},
+      {"done", true},
+      {"temperature", after_["temperature"]},
+      {"max_tokens", after_["max_tokens"]},
+      {"applies_to", "later requests that do not set their own values"}
+    ]
+  end
+
+  defp now(before, after_) do
+    Enum.map_join(LlmOs.Control.keys(), "; ", fn k ->
+      {b, a} = {show(before[k]), show(after_[k])}
+      if b == a, do: "#{k} is #{a} (unchanged)", else: "#{k} is now #{a} (was #{b})"
+    end)
+  end
+
+  @doc false
+  def describe(before, after_) do
+    Enum.map_join(LlmOs.Control.keys(), "; ", fn k ->
+      {b, a} = {show(before[k]), show(after_[k])}
+      if b == a, do: "#{k} #{a} (unchanged)", else: "#{k} #{b} -> #{a}"
+    end)
+  end
+
+  defp show(nil), do: "upstream default"
+  defp show(v), do: to_string(v)
+
+  defp decode_args(a) when a in [nil, ""], do: {:ok, %{}}
+  defp decode_args(%{} = a), do: {:ok, a}
+
+  defp decode_args(s) when is_binary(s) do
+    case JSON.decode(s) do
+      {:ok, %{} = m} -> {:ok, m}
+      _ -> {:error, "arguments must be a JSON object"}
+    end
+  end
+
+  defp decode_args(_), do: {:error, "arguments must be a JSON object"}
+
+  defp generation_args(raw) do
+    raw = Map.reject(raw, fn {_, v} -> is_nil(v) end)
+
+    case Map.keys(raw) -- ["temperature", "max_tokens"] do
+      [] ->
+        with {:ok, t} <- temperature(raw["temperature"]),
+             {:ok, m} <- max_tokens(raw["max_tokens"]) do
+          args = Map.reject(%{"temperature" => t, "max_tokens" => m}, fn {_, v} -> is_nil(v) end)
+
+          if args == %{},
+            do: {:error, "give temperature and/or max_tokens"},
+            else: {:ok, args}
+        end
+
+      extra ->
+        {:error, "unknown arguments: #{Enum.join(extra, ", ")} (only temperature and max_tokens)"}
+    end
+  end
+
+  defp temperature(nil), do: {:ok, nil}
+
+  defp temperature(v) do
+    case number(v) do
+      n when is_number(n) and n >= 0 and n <= 2 -> {:ok, n * 1.0}
+      _ -> {:error, "temperature must be a number from 0 to 2"}
+    end
+  end
+
+  defp max_tokens(nil), do: {:ok, nil}
+
+  defp max_tokens(v) do
+    case number(v) do
+      n when is_number(n) and n == trunc(n) and n >= 1 and n <= @max_tokens_limit ->
+        {:ok, trunc(n)}
+
+      _ ->
+        {:error, "max_tokens must be a whole number from 1 to #{@max_tokens_limit}"}
+    end
+  end
+
+  # Small models write "0.2" as often as 0.2.
+  defp number(n) when is_number(n), do: n
+
+  defp number(s) when is_binary(s) do
+    case Float.parse(String.trim(s)) do
+      {n, ""} -> n
+      _ -> nil
+    end
+  end
+
+  defp number(_), do: nil
 
   # ------------------------------------------------------------------ tools
 

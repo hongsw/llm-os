@@ -29,7 +29,9 @@ defmodule LlmOs.Application do
     memlog = if LlmOs.MemLog.enabled?(), do: [LlmOs.MemLog], else: []
 
     children =
-      memlog ++ engine ++
+      [LlmOs.Control] ++
+        memlog ++
+        engine ++
         [
           {Bandit,
            plug: LlmOs.Router, scheme: :http, ip: {0, 0, 0, 0}, port: port, startup_log: false},

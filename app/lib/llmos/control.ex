@@ -1,0 +1,184 @@
+defmodule LlmOs.Control do
+  @moduledoc """
+  The machine's changeable state and the changes waiting for approval.
+
+  State: the generation defaults (`temperature`, `max_tokens`) used by
+  requests that do not set them. Only overrides are kept here; a key that was
+  never changed is `nil` and means the backend's own default (the engine's
+  `0.7`/`512`, or whatever the upstream does in gateway mode). Every approved
+  change pushes the previous overrides on a stack, so a change can be undone.
+
+  Nothing here is on disk: the image is immutable and a reboot starts from
+  the defaults again (docs/PLAN.md section 5).
+
+  Approvals: a tool loop that reaches a state-changing tool stops and parks
+  itself here under a fresh id. It continues only through `take/1`, which
+  hands the parked loop out once (`LlmOs.Router`, `POST
+  /v1/llmos/approvals/:id`). Parked loops expire after #{div(300_000, 1000)} s.
+  """
+  use GenServer
+
+  @keys ["temperature", "max_tokens"]
+  @ttl_ms 300_000
+  @max_pending 32
+
+  def start_link(opts \\ []), do: GenServer.start_link(__MODULE__, opts, name: __MODULE__)
+
+  def keys, do: @keys
+  def ttl_ms, do: @ttl_ms
+
+  @doc "Current overrides: `%{\"temperature\" => nil | number, \"max_tokens\" => nil | integer}`."
+  def overrides, do: GenServer.call(__MODULE__, :overrides)
+
+  @doc """
+  The defaults a request gets, with the backend's own where nothing is
+  overridden (`nil` in gateway mode: the upstream decides).
+  """
+  def effective(overrides \\ overrides()) do
+    base =
+      case LlmOs.Upstream.backend() do
+        :builtin ->
+          d = LlmOs.Engine.default_opts()
+          %{"temperature" => d.temperature, "max_tokens" => d.max_tokens}
+
+        _ ->
+          %{"temperature" => nil, "max_tokens" => nil}
+      end
+
+    Map.merge(base, overrides, fn _k, b, o -> if is_nil(o), do: b, else: o end)
+  end
+
+  @doc """
+  Fills the overridden defaults into a chat request that does not set them.
+  The request's own values always win.
+  """
+  def fill(req) when is_map(req) do
+    o = overrides()
+
+    req
+    |> put_new(o["temperature"], "temperature", ["temperature"])
+    |> put_new(o["max_tokens"], "max_tokens", ["max_tokens", "max_completion_tokens"])
+  end
+
+  defp put_new(req, nil, _key, _set_by), do: req
+
+  defp put_new(req, v, key, set_by),
+    do: if(Enum.any?(set_by, &Map.has_key?(req, &1)), do: req, else: Map.put(req, key, v))
+
+  @doc "What `/v1/llmos/status` shows."
+  def status do
+    s = GenServer.call(__MODULE__, :status)
+
+    Map.merge(effective(s.overrides), %{
+      "overridden" => for(k <- @keys, not is_nil(s.overrides[k]), do: k),
+      "undo_depth" => s.undo_depth,
+      "changes_applied" => s.applied,
+      "pending_approvals" => s.pending
+    })
+  end
+
+  @doc "Depth of the undo stack."
+  def undo_depth, do: GenServer.call(__MODULE__, :status).undo_depth
+
+  @doc "Applies new overrides (merged into the current ones). `{:ok, before, after}`."
+  def set(changes) when is_map(changes), do: GenServer.call(__MODULE__, {:set, changes})
+
+  @doc "Undoes the last change. `{:ok, before, after}` or `{:error, :nothing_to_revert}`."
+  def revert, do: GenServer.call(__MODULE__, :revert)
+
+  @doc "What `revert/0` would do now, without doing it."
+  def revert_preview, do: GenServer.call(__MODULE__, :revert_preview)
+
+  @doc "Parks a stopped tool loop. Returns its approval id."
+  def park(entry), do: GenServer.call(__MODULE__, {:park, entry})
+
+  @doc "Looks at a parked loop without taking it."
+  def peek(id), do: GenServer.call(__MODULE__, {:peek, id})
+
+  @doc "Takes a parked loop out, once. `{:ok, entry}` or `:error` (unknown or expired)."
+  def take(id), do: GenServer.call(__MODULE__, {:take, id})
+
+  @doc false
+  def reset, do: GenServer.call(__MODULE__, :reset)
+
+  # ------------------------------------------------------------------ server
+
+  @impl true
+  def init(_), do: {:ok, fresh()}
+
+  defp fresh,
+    do: %{overrides: Map.new(@keys, &{&1, nil}), undo: [], applied: 0, pending: %{}}
+
+  @impl true
+  def handle_call(:overrides, _from, s), do: {:reply, s.overrides, s}
+
+  def handle_call(:status, _from, s) do
+    s = prune(s)
+
+    {:reply,
+     %{
+       overrides: s.overrides,
+       undo_depth: length(s.undo),
+       applied: s.applied,
+       pending: map_size(s.pending)
+     }, s}
+  end
+
+  def handle_call({:set, changes}, _from, s) do
+    new = Map.merge(s.overrides, Map.take(changes, @keys))
+
+    {:reply, {:ok, effective(s.overrides), effective(new)},
+     %{s | overrides: new, undo: [s.overrides | s.undo], applied: s.applied + 1}}
+  end
+
+  def handle_call(:revert_preview, _from, %{undo: []} = s),
+    do: {:reply, {:error, :nothing_to_revert}, s}
+
+  def handle_call(:revert_preview, _from, %{undo: [prev | _]} = s),
+    do: {:reply, {:ok, effective(s.overrides), effective(prev)}, s}
+
+  def handle_call(:revert, _from, %{undo: []} = s), do: {:reply, {:error, :nothing_to_revert}, s}
+
+  def handle_call(:revert, _from, %{undo: [prev | rest]} = s) do
+    {:reply, {:ok, effective(s.overrides), effective(prev)},
+     %{s | overrides: prev, undo: rest, applied: s.applied + 1}}
+  end
+
+  def handle_call({:park, entry}, _from, s) do
+    s = prune(s)
+    id = "apr_" <> Base.encode16(:crypto.strong_rand_bytes(12), case: :lower)
+    now = System.monotonic_time(:millisecond)
+
+    # Oldest out first when full: a flood of requests cannot grow memory.
+    pending =
+      if map_size(s.pending) >= @max_pending do
+        {old, _} = Enum.min_by(s.pending, fn {_, e} -> e.parked_at end)
+        Map.delete(s.pending, old)
+      else
+        s.pending
+      end
+
+    {:reply, id, %{s | pending: Map.put(pending, id, Map.put(entry, :parked_at, now))}}
+  end
+
+  def handle_call({:peek, id}, _from, s) do
+    s = prune(s)
+    {:reply, Map.fetch(s.pending, id), s}
+  end
+
+  def handle_call({:take, id}, _from, s) do
+    s = prune(s)
+
+    case Map.pop(s.pending, id) do
+      {nil, _} -> {:reply, :error, s}
+      {entry, rest} -> {:reply, {:ok, entry}, %{s | pending: rest}}
+    end
+  end
+
+  def handle_call(:reset, _from, _s), do: {:reply, :ok, fresh()}
+
+  defp prune(s) do
+    now = System.monotonic_time(:millisecond)
+    %{s | pending: Map.reject(s.pending, fn {_, e} -> now - e.parked_at > @ttl_ms end)}
+  end
+end
