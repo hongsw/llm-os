@@ -4,9 +4,11 @@ defmodule LlmOs.Gateway do
   (`LlmOs.Upstream`) instead of the built-in engine.
 
   Bodies pass through untouched, so whatever the upstream supports (tools,
-  images, `usage`) works; the only edits are filling in a missing `model` and,
-  for requests without a system message, the reply-language hint of
-  `LlmOs.Lang` (added by the router). SSE is forwarded as it arrives. Requests run concurrently: queueing is the
+  images, `usage`) works; the only edits are filling in a missing `model`,
+  the `temperature`/`max_tokens` defaults an administrator approved
+  (`LlmOs.Control`, only when the request has none) and, for requests
+  without a system message, the reply-language hint of `LlmOs.Lang` (both
+  added by the router). SSE is forwarded as it arrives. Requests run concurrently: queueing is the
   upstream's business.
   """
   import Plug.Conn
@@ -75,13 +77,14 @@ defmodule LlmOs.Gateway do
       upstream_round(cfg, body)
     end
 
-    case LlmOs.ToolLoop.run(req["messages"], builtin, client, backend, %{model: req["model"]}) do
-      {:ok, result} ->
-        Router.tool_reply(conn, req, result, result.extra["model"] || req["model"], %{})
-
-      {:error, status, msg, type} ->
-        Router.error(conn, status, msg, type)
+    reply = fn conn, req, result, more ->
+      Router.tool_reply(conn, req, result, result.extra["model"] || req["model"], more)
     end
+
+    outcome =
+      LlmOs.ToolLoop.run(req["messages"], builtin, client, backend, %{model: req["model"]})
+
+    Router.tool_outcome(conn, req, outcome, reply)
   end
 
   defp upstream_round(cfg, body) do

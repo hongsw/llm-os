@@ -8,13 +8,22 @@ defmodule LlmOs.Router do
       POST /v1/chat/completions    OpenAI-compatible chat, SSE when "stream": true
       GET  /v1/llmos/status        model, memory and last-generation numbers
       GET  /v1/llmos/tools         the built-in tools a request can name
+      POST /v1/llmos/approvals/:id approve or deny a change a tool asked for
 
   Chat replies follow the language the person writes in (`LlmOs.Lang`): the
   detected language comes back in the `x-llmos-lang` response header.
 
-  Built-in tools (`LlmOs.Tools`) are read-only and run inside the BEAM: a
-  request lists them by name in `tools` and gets the final answer, with what
-  ran in `llmos.tool_calls`. Client tools come back as `tool_calls`.
+  Built-in tools (`LlmOs.Tools`) run inside the BEAM: a request lists them
+  by name in `tools` and gets the final answer, with what ran in
+  `llmos.tool_calls`. Client tools come back as `tool_calls`. A tool that
+  changes the machine stops the answer with `finish_reason:
+  "approval_required"` and an `llmos.approval` id; nothing changes until
+  `POST /v1/llmos/approvals/:id` with `{"decision": "approve"}` and the
+  admin token (`x-llmos-admin-token`), which also gets the rest of the
+  answer. `{"decision": "deny"}` needs no token.
+
+  Requests that leave out `temperature` or `max_tokens` get the machine's
+  current defaults (`LlmOs.Control`).
 
   The `/v1` routes are served by the built-in engine or, in gateway mode, by
   an upstream server: see `LlmOs.Upstream` for the boot settings.
@@ -58,20 +67,43 @@ defmodule LlmOs.Router do
         erlang_total_kb: div(:erlang.memory(:total), 1024),
         meminfo_kb: LlmOs.System.meminfo()
       },
-      schedulers: System.schedulers_online()
+      schedulers: System.schedulers_online(),
+      settings: LlmOs.Control.status()
     })
   end
 
   get "/v1/llmos/tools" do
-    json(conn, 200, %{object: "list", data: LlmOs.Tools.definitions()})
+    data =
+      for d <- LlmOs.Tools.definitions() do
+        Map.put(d, "llmos", %{
+          "changes_state" => LlmOs.Tools.changes_state?(d["function"]["name"])
+        })
+      end
+
+    json(conn, 200, %{object: "list", data: data})
+  end
+
+  post "/v1/llmos/approvals/:id" do
+    with {:ok, body, conn} <- read_all(conn),
+         {:ok, %{} = b} <- decode(if(body == "", do: "{}", else: body)),
+         {:ok, decision} <- decision(b["decision"]) do
+      decide(conn, id, decision)
+    else
+      {:ok, _not_a_map} ->
+        error(conn, 400, "request body must be a JSON object", "invalid_request_error")
+
+      {:error, msg} ->
+        error(conn, 400, msg, "invalid_request_error")
+    end
   end
 
   post "/v1/chat/completions" do
     with {:ok, body, conn} <- read_all(conn),
          {:ok, %{} = req} <- decode(body) do
       # The reply follows the person's language (LlmOs.Lang, docs/UX.md).
-      {messages, lang} = LlmOs.Lang.apply_hints(req["messages"])
+      {messages, lang} = language_hint(req)
       req = if is_list(messages), do: Map.put(req, "messages", messages), else: req
+      req = LlmOs.Control.fill(req)
       conn = put_resp_header(conn, "x-llmos-lang", lang)
 
       if gateway?(), do: LlmOs.Gateway.chat(conn, req), else: builtin_chat(conn, req)
@@ -86,6 +118,25 @@ defmodule LlmOs.Router do
 
   match _ do
     error(conn, 404, "no such route", "not_found")
+  end
+
+  # With tools the hint goes into a system message (LlmOs.Lang.apply_tool_hint/2):
+  # in the user turn it kept the models from calling them. The built-in
+  # engine keeps its default system prompt in front of it; an upstream gets
+  # the hint alone, as its own default is not ours to know.
+  defp language_hint(req) do
+    tools? = match?([_ | _], req["tools"]) and req["tool_choice"] != "none"
+
+    cond do
+      not tools? ->
+        LlmOs.Lang.apply_hints(req["messages"])
+
+      gateway?() ->
+        LlmOs.Lang.apply_tool_hint(req["messages"], "")
+
+      true ->
+        LlmOs.Lang.apply_tool_hint(req["messages"], LlmOs.ChatTemplate.default_system() <> " ")
+    end
   end
 
   # A bad llmos.backend= counts as gateway: its config error is then what every
@@ -172,9 +223,109 @@ defmodule LlmOs.Router do
       end
     end
 
-    case LlmOs.ToolLoop.run(req["messages"], builtin, client, backend) do
-      {:ok, result} -> tool_reply(conn, req, result, model, result.extra["stats"] || %{})
+    reply = fn conn, req, result, more ->
+      tool_reply(conn, req, result, model, Map.merge(result.extra["stats"] || %{}, more))
+    end
+
+    tool_outcome(conn, req, LlmOs.ToolLoop.run(req["messages"], builtin, client, backend), reply)
+  end
+
+  @doc false
+  # What a tool loop ended with, for the client. `reply.(conn, req, result,
+  # extra_llmos)` writes a finished answer; a parked loop is stored with it
+  # so that the approval request can answer the same way.
+  def tool_outcome(conn, req, outcome, reply) do
+    case outcome do
+      {:ok, result} ->
+        reply.(conn, req, result, %{})
+
+      {:approval, parked} ->
+        asks = LlmOs.ToolLoop.asks(parked)
+        id = LlmOs.Control.park(%{parked: parked, req: req, reply: reply})
+        lang = conn |> get_resp_header("x-llmos-lang") |> List.first() || "en"
+        text = LlmOs.Lang.strings(lang)["approval_needed"]
+        text = text <> "\n" <> Enum.map_join(asks, "\n", &("- " <> &1.summary))
+
+        result = %{
+          message: %{"role" => "assistant", "content" => text},
+          finish_reason: "approval_required",
+          usage: LlmOs.ToolLoop.usage(parked),
+          executed: LlmOs.ToolLoop.executed(parked),
+          extra: %{}
+        }
+
+        reply.(conn, req, result, %{
+          "approval" => %{
+            "id" => id,
+            "calls" => asks,
+            "expires_in_s" => div(LlmOs.Control.ttl_ms(), 1000),
+            "decide" => "POST /v1/llmos/approvals/#{id}"
+          }
+        })
+
+      {:error, status, msg, type} ->
+        error(conn, status, msg, type)
+    end
+  end
+
+  defp decision("approve"), do: {:ok, :approve}
+  defp decision("deny"), do: {:ok, :deny}
+  defp decision(_), do: {:error, "decision must be \"approve\" or \"deny\""}
+
+  # A wrong or missing token leaves the change parked: the administrator can
+  # still approve it. Denying needs no token: it changes nothing.
+  defp decide(conn, id, decision) do
+    with {:ok, _} <- peek(id),
+         :ok <- admin_ok(conn, decision),
+         {:ok, entry} <- take(id) do
+      # The answer to an approval is JSON even if the question was streamed.
+      req = Map.drop(entry.req, ["stream", "stream_options"])
+      tool_outcome(conn, req, LlmOs.ToolLoop.resume(entry.parked, decision), entry.reply)
+    else
       {:error, status, msg, type} -> error(conn, status, msg, type)
+    end
+  end
+
+  defp peek(id) do
+    case LlmOs.Control.peek(id) do
+      {:ok, e} ->
+        {:ok, e}
+
+      :error ->
+        {:error, 404, "no such approval (unknown, already decided or expired)", "not_found"}
+    end
+  end
+
+  defp take(id) do
+    case LlmOs.Control.take(id) do
+      {:ok, e} ->
+        {:ok, e}
+
+      :error ->
+        {:error, 404, "no such approval (unknown, already decided or expired)", "not_found"}
+    end
+  end
+
+  defp admin_ok(_conn, :deny), do: :ok
+
+  defp admin_ok(conn, :approve) do
+    case secret("llmos.admin_token", "llmos.admin_token_file", "/data/llmos/admin_token") do
+      nil ->
+        {:error, 403,
+         "this machine has no admin token (llmos.admin_token=), so changes cannot be approved",
+         "permission_error"}
+
+      key ->
+        case get_req_header(conn, "x-llmos-admin-token") do
+          [supplied] when byte_size(supplied) == byte_size(key) ->
+            if Plug.Crypto.secure_compare(supplied, key),
+              do: :ok,
+              else: {:error, 403, "wrong admin token", "permission_error"}
+
+          _ ->
+            {:error, 403, "missing or wrong admin token (x-llmos-admin-token)",
+             "permission_error"}
+        end
     end
   end
 
@@ -408,13 +559,17 @@ defmodule LlmOs.Router do
     end
   end
 
-  defp configured_api_key do
-    case LlmOs.Cmdline.get("llmos.api_key") do
+  defp configured_api_key,
+    do: secret("llmos.api_key", "llmos.api_key_file", "/data/llmos/api_key")
+
+  # A secret from the command line, else from a one-line file.
+  defp secret(param, file_param, default_path) do
+    case LlmOs.Cmdline.get(param) do
       key when is_binary(key) and byte_size(key) > 0 ->
         key
 
       _ ->
-        path = LlmOs.Cmdline.get("llmos.api_key_file", "/data/llmos/api_key")
+        path = LlmOs.Cmdline.get(file_param, default_path)
 
         case File.read(path) do
           {:ok, key} ->

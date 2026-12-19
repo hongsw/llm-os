@@ -30,6 +30,9 @@ defmodule LlmOs.ChatTemplate do
                 "arguments within <tool_call></tool_call> XML tags:\n<tool_call>\n" <>
                 "{\"name\": <function-name>, \"arguments\": <args-json-object>}\n</tool_call>"
 
+  @doc "The system prompt used when the messages bring none."
+  def default_system, do: @default_system
+
   @doc """
   Renders OpenAI-style messages, optionally with OpenAI-style tool
   definitions. `{:ok, prompt} | {:error, reason}`.

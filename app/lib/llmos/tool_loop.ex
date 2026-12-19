@@ -27,68 +27,66 @@ defmodule LlmOs.ToolLoop do
   `result.finish_reason`, `result.usage` (summed over rounds), `result.executed`
   (what ran here, for the `llmos` field) and `result.extra` (the last round's
   backend extras), or the backend's `{:error, ...}`.
+
+  A turn that calls a change tool (`Tools.changes_state?/1`) runs nothing and
+  returns `{:approval, parked}` instead: the loop as it stands, to be
+  continued by `resume/2` once someone decides. Nothing has changed then.
   """
   def run(messages, builtin, client_tools, backend, ctx \\ %{}) do
     tools = Tools.definitions(builtin) ++ client_tools
-    loop(messages, tools, backend, ctx, 1, [], %{})
+
+    loop(%{
+      messages: messages,
+      tools: tools,
+      backend: backend,
+      ctx: ctx,
+      round: 1,
+      executed: [],
+      usage: %{}
+    })
   end
 
-  defp loop(messages, tools, backend, ctx, round, executed, usage) do
-    case backend.(messages, tools) do
+  @doc """
+  Continues a parked loop. `decision` is `:approve` or `:deny`; only an
+  approval lets the change tools of the parked turn touch the state. Same
+  results as `run/5`.
+  """
+  def resume(%{loop: st, reply: r, plan: plan}, decision) when decision in [:approve, :deny] do
+    execute(st, r, plan, decision)
+  end
+
+  @doc "What a parked turn asks for: `[%{name, arguments, summary}]`, change tools only."
+  def asks(%{plan: plan}) do
+    for {_id, name, args, {:change, _, summary}} <- plan,
+        do: %{name: name, arguments: args, summary: summary}
+  end
+
+  @doc "Tokens used so far by a parked loop, its stopped turn included."
+  def usage(%{loop: st, reply: r}), do: add_usage(st.usage, r.usage)
+
+  @doc "What a parked loop has run so far (read tools of earlier rounds)."
+  def executed(%{loop: st}), do: st.executed
+
+  defp loop(st) do
+    case st.backend.(st.messages, st.tools) do
       {:ok, %{calls: []} = r} ->
-        done(
-          %{"role" => "assistant", "content" => r.content},
-          r[:finish] || "stop",
-          r,
-          executed,
-          usage
-        )
+        done(%{"role" => "assistant", "content" => r.content}, r[:finish] || "stop", r, st)
 
       {:ok, %{calls: calls} = r} ->
         cond do
           not Enum.all?(calls, fn {_, name, _} -> Tools.builtin?(name) end) ->
-            done(assistant(r.content, calls), "tool_calls", r, executed, usage)
+            done(assistant(r.content, calls), "tool_calls", r, st)
 
-          round >= @max_rounds ->
+          st.round >= @max_rounds ->
             {:error, 500, "the model was still calling tools after #{@max_rounds} rounds",
              "server_error"}
 
           true ->
-            results =
-              for {id, name, args} <- calls do
-                {status, value} = Tools.run(name, args, ctx)
-                pairs = if status == :ok, do: value, else: [{"error", value}]
+            plan = for {id, name, args} <- calls, do: {id, name, args, plan(name, args)}
 
-                {id,
-                 %{
-                   round: round,
-                   name: name,
-                   arguments: args,
-                   ok: status == :ok,
-                   result: Map.new(pairs),
-                   text: Tools.encode(pairs)
-                 }}
-              end
-
-            messages =
-              messages ++
-                [assistant(r.content, calls)] ++
-                for {id, rec} <- results,
-                    do: %{
-                      "role" => "tool",
-                      "tool_call_id" => id,
-                      "content" => rec.text
-                    }
-
-            loop(
-              messages,
-              tools,
-              backend,
-              ctx,
-              round + 1,
-              executed ++ Enum.map(results, &(&1 |> elem(1) |> Map.delete(:text))),
-              add_usage(usage, r.usage)
-            )
+            if Enum.any?(plan, &match?({_, _, _, {:change, _, _}}, &1)),
+              do: {:approval, %{loop: st, reply: r, plan: plan}},
+              else: execute(st, r, plan, :none)
         end
 
       {:error, _, _, _} = e ->
@@ -96,13 +94,78 @@ defmodule LlmOs.ToolLoop do
     end
   end
 
-  defp done(message, finish, r, executed, usage) do
+  # :read, {:change, args, summary} (needs a decision) or {:invalid, message}.
+  defp plan(name, args) do
+    if Tools.changes_state?(name) do
+      case Tools.prepare(name, args) do
+        {:ok, a, summary} -> {:change, a, summary}
+        {:error, msg} -> {:invalid, msg}
+      end
+    else
+      :read
+    end
+  end
+
+  defp execute(st, r, plan, decision) do
+    results =
+      for {id, name, args, step} <- plan do
+        {status, value, approval} =
+          case {step, decision} do
+            {:read, _} ->
+              {s, v} = Tools.run(name, args, st.ctx)
+              {s, v, nil}
+
+            {{:invalid, msg}, _} ->
+              {:error, msg, nil}
+
+            {{:change, a, _}, :approve} ->
+              {s, v} = Tools.apply_change(name, a)
+              {s, v, "approved"}
+
+            {{:change, _, _}, :deny} ->
+              {:error, "an administrator denied this change; nothing was changed", "denied"}
+          end
+
+        pairs = if status == :ok, do: value, else: [{"error", value}]
+
+        rec =
+          %{
+            round: st.round,
+            name: name,
+            arguments: args,
+            ok: status == :ok,
+            result: Map.new(pairs),
+            text: Tools.encode(pairs)
+          }
+          |> then(&if(approval, do: Map.put(&1, :approval, approval), else: &1))
+
+        {id, rec}
+      end
+
+    calls = for {id, name, args, _} <- plan, do: {id, name, args}
+
+    messages =
+      st.messages ++
+        [assistant(r.content, calls)] ++
+        for {id, rec} <- results,
+            do: %{"role" => "tool", "tool_call_id" => id, "content" => rec.text}
+
+    loop(%{
+      st
+      | messages: messages,
+        round: st.round + 1,
+        executed: st.executed ++ Enum.map(results, &(&1 |> elem(1) |> Map.delete(:text))),
+        usage: add_usage(st.usage, r.usage)
+    })
+  end
+
+  defp done(message, finish, r, st) do
     {:ok,
      %{
        message: message,
        finish_reason: finish,
-       usage: add_usage(usage, r.usage),
-       executed: executed,
+       usage: add_usage(st.usage, r.usage),
+       executed: st.executed,
        extra: r[:extra] || %{}
      }}
   end

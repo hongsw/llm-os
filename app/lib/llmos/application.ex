@@ -25,7 +25,8 @@ defmodule LlmOs.Application do
     announce_backend()
 
     children =
-      engine ++
+      [LlmOs.Control] ++
+        engine ++
         [
           {Bandit,
            plug: LlmOs.Router, scheme: :http, ip: {0, 0, 0, 0}, port: port, startup_log: false},
