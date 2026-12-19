@@ -26,9 +26,9 @@ defmodule LlmOs.Tools do
     {"llmos_model",
      "The language model serving this conversation: its name, how it is served (built-in engine or upstream gateway), its context window and load status."},
     {"llmos_set_generation",
-     "Changes this machine's default temperature and/or max_tokens: the values used by later requests that do not set their own. Pass only what the user asked to change. An administrator must approve the change first; until then nothing has changed."},
+     "Changes this machine's default temperature or max_tokens (the maximum answer length): the values later requests get when they do not set their own. Use it when the user asks to set or change either one. Pass only the value the user named and leave the other out. An administrator must approve the change first; until then nothing has changed."},
     {"llmos_revert_generation",
-     "Undoes the last approved change of the default temperature and max_tokens. An administrator must approve it first; until then nothing has changed."}
+     "Undoes the last approved change of the default temperature and max_tokens, back to the values before it. Use it when the user asks to undo, revert or go back on a settings change. An administrator must approve it first; until then nothing has changed."}
   ]
 
   @change ["llmos_set_generation", "llmos_revert_generation"]
@@ -39,11 +39,13 @@ defmodule LlmOs.Tools do
       "properties" => %{
         "temperature" => %{
           "type" => "number",
-          "description" => "New default sampling temperature, 0 to 2"
+          "description" =>
+            "New default sampling temperature, 0 to 2. Only if the user asked to change the temperature"
         },
         "max_tokens" => %{
           "type" => "integer",
-          "description" => "New default maximum number of tokens in an answer, 1 to 4096"
+          "description" =>
+            "New default maximum answer length in tokens, 1 to 4096. Only if the user asked to change the answer length or max_tokens"
         }
       },
       "required" => []
@@ -200,14 +202,22 @@ defmodule LlmOs.Tools do
     end
   end
 
+  # The values now first: small models read the first number as the answer.
   defp change_result(verb, before, after_) do
     [
-      {"summary", "#{verb} after approval: " <> describe(before, after_)},
+      {"summary", "done, #{verb} after approval: " <> now(before, after_)},
       {"done", true},
       {"temperature", after_["temperature"]},
       {"max_tokens", after_["max_tokens"]},
       {"applies_to", "later requests that do not set their own values"}
     ]
+  end
+
+  defp now(before, after_) do
+    Enum.map_join(LlmOs.Control.keys(), "; ", fn k ->
+      {b, a} = {show(before[k]), show(after_[k])}
+      if b == a, do: "#{k} is #{a} (unchanged)", else: "#{k} is now #{a} (was #{b})"
+    end)
   end
 
   @doc false
