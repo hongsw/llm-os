@@ -8,6 +8,8 @@ param(
     [string]$VmName = 'llmos-nucboxg3-qwen05b-vbox',
     [string]$StateSubDir = 'virtualbox-nucboxg3-qwen05b',
     # llama.cpp threads in the guest (llmos.threads). Used when boot.iso is built.
+    # -Threads 1 matches the reference VM in docs/virtualbox.md (2 vCPUs, 3072 MB,
+    # ICH9, BIOS, NVMe data disk); the default 2 gives 3 vCPUs.
     [ValidateRange(1, 4)]
     [int]$Threads = 2,
     # Inference vCPUs. Defaults to -Threads; pass -Cpus to override. The VM gets

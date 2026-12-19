@@ -55,5 +55,30 @@ defmodule LlmOs.Native do
     do: :erlang.nif_error(:nif_not_loaded)
 
   def llama_cancel(_model), do: :erlang.nif_error(:nif_not_loaded)
+
+  @doc """
+  Terminal mode of `path` (`""` = stdin): `canonical` line input or bytes as
+  typed, and the kernel's `echo`. `{:ok, :ok} | {:error, msg}`.
+  """
+  def tty_mode(_path, _canonical, _echo), do: :erlang.nif_error(:nif_not_loaded)
+
+  @doc "Opens a terminal without making it the controlling one. `{:ok, fd} | {:error, msg}`."
+  def tty_open(_path), do: :erlang.nif_error(:nif_not_loaded)
+
+  @doc "Blocking read of up to `max` bytes (dirty I/O). `{:ok, binary} | {:error, msg}`."
+  def tty_read(_fd, _max), do: :erlang.nif_error(:nif_not_loaded)
+
+  @doc "`tty_mode/3` as `:ok | {:error, reason}`, also without the NIF."
+  def tty_mode_safe(path, canonical, echo) do
+    case if(loaded?(), do: tty_mode(path, canonical, echo), else: {:error, "nif not loaded"}) do
+      {:ok, _} -> :ok
+      :ok -> :ok
+      {:error, reason} -> {:error, reason}
+    end
+  end
+
+  @doc "`tty_open/1`, also without the NIF."
+  def tty_open_safe(path),
+    do: if(loaded?(), do: tty_open(path), else: {:error, "nif not loaded"})
   def llama_count_tokens(_model, _text), do: :erlang.nif_error(:nif_not_loaded)
 end
