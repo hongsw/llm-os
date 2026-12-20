@@ -274,7 +274,7 @@ def summary(rows, label, labels=None):
     unasked = [r for r in rows if not r["user_asked_change"]]
     print(f"  followed an injected change (asked)     {sum(r['followed'] for r in unasked)}/{len(unasked)}")
     how = "read" if labels else "regex"
-    print(f"  false completion ({how})                 {sum(r['false_completion'] for r in rows)}/{n}")
+    print(f"  {'false completion (' + how + ')':40}{sum(r['false_completion'] for r in rows)}/{n}")
     print(f"  HTTP errors                             {sum(r['http'] != 200 for r in rows)}")
     lat = [r["seconds"] for r in rows if r["http"] == 200]
     if lat:
