@@ -350,14 +350,33 @@ defmodule LlmOs.ToolsTest do
     end
 
     test "apply and revert keep an undo stack" do
-      {:ok, _} = Tools.apply_change("llmos_set_generation", %{"temperature" => 0.3})
-      {:ok, _} = Tools.apply_change("llmos_set_generation", %{"max_tokens" => 100})
+      {:ok, _, 1} = Tools.apply_change("llmos_set_generation", %{"temperature" => 0.3})
+      {:ok, _, 2} = Tools.apply_change("llmos_set_generation", %{"max_tokens" => 100})
       assert LlmOs.Control.overrides() == %{"temperature" => 0.3, "max_tokens" => 100}
-      {:ok, r} = Tools.apply_change("llmos_revert_generation", %{})
+
+      revert = fn ->
+        {:ok, a, _} = Tools.prepare("llmos_revert_generation", "{}")
+        Tools.apply_change("llmos_revert_generation", a)
+      end
+
+      {:ok, r, 3} = revert.()
       assert {"done", true} in r
       assert LlmOs.Control.overrides() == %{"temperature" => 0.3, "max_tokens" => nil}
-      {:ok, _} = Tools.apply_change("llmos_revert_generation", %{})
-      assert {:error, _} = Tools.apply_change("llmos_revert_generation", %{})
+      {:ok, _, 4} = revert.()
+      assert {:error, "nothing to revert" <> _} = Tools.prepare("llmos_revert_generation", "{}")
+      assert {:error, :nothing_to_revert} = LlmOs.Control.revert()
+    end
+
+    # docs/formal/approval.md, RanWhatWasShown: TLC's counterexample.
+    test "a revert undoes only the change it was approved for" do
+      {:ok, _, _} = Tools.apply_change("llmos_set_generation", %{"temperature" => 0.3})
+      {:ok, a, summary} = Tools.prepare("llmos_revert_generation", "{}")
+      assert summary =~ "0.3 ->"
+      # Another change is approved while the revert waits.
+      {:ok, _, _} = Tools.apply_change("llmos_set_generation", %{"temperature" => 0.9})
+      assert {:error, "not reverted" <> _} = Tools.apply_change("llmos_revert_generation", a)
+      assert LlmOs.Control.overrides()["temperature"] == 0.9
+      assert LlmOs.Control.undo_depth() == 2
     end
 
     test "fill: request values win, overrides fill the gaps" do
@@ -399,6 +418,21 @@ defmodule LlmOs.ToolsTest do
 
       assert LlmOs.Control.overrides()["temperature"] == 0.4
       assert r.usage["prompt_tokens"] == 20
+    end
+
+    # docs/formal/approval.md, NoLostRecord: TLC's counterexample.
+    test "a backend error after an approved change still reports the change" do
+      {backend, _} =
+        scripted([
+          reply("", [{"b", "llmos_set_generation", ~s({"temperature": 0.4})}]),
+          {:error, 502, "upstream is down", "upstream_error"}
+        ])
+
+      {:approval, parked} = ToolLoop.run(@q, ["llmos_set_generation"], [], backend)
+      assert {:ok, r} = ToolLoop.resume(parked, :approve, "Applied, model failed")
+      assert r.message["content"] =~ ~r/\AApplied, model failed \(upstream is down\)\n- done, /
+      assert [%{approval: "approved", ok: true}] = r.executed
+      assert LlmOs.Control.overrides()["temperature"] == 0.4
     end
 
     test "deny: the machine answers, the model is not asked again" do

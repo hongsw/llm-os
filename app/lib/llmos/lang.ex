@@ -226,6 +226,14 @@ defmodule LlmOs.Lang do
       "approval_needed" =>
         "This change needs an administrator's approval. Nothing has changed yet:",
       "approval_denied" => "An administrator denied this change. Nothing was changed:",
+      "approval_applied_error" =>
+        "The approved change was made, but the model could not answer after it",
+      "approval_needed_more" =>
+        "This further change also needs an administrator's approval. The change approved before it was made; this one has not been made yet:",
+      "claim_unverified" =>
+        "[llm-os check] This answer's claim about the settings does not match this machine's audit log (changed by this request: {done}). The settings now: temperature {t}, max_tokens {m}.",
+      "upstream_default" => "upstream default",
+      "none" => "nothing",
       "tools_on" => "Tools",
       "tool_call" => "tool",
       "approve" => "Approve",
@@ -253,6 +261,12 @@ defmodule LlmOs.Lang do
       "first_token" => "첫 토큰 {ms} ms",
       "approval_needed" => "이 변경은 관리자 승인이 필요합니다. 아직 아무것도 바뀌지 않았습니다:",
       "approval_denied" => "관리자가 이 변경을 거절했습니다. 아무것도 바뀌지 않았습니다:",
+      "approval_applied_error" => "승인한 변경은 적용됐지만, 그 뒤 모델이 답하지 못했습니다",
+      "approval_needed_more" => "이 추가 변경도 관리자 승인이 필요합니다. 앞서 승인한 변경은 적용됐고, 이 변경은 아직 적용되지 않았습니다:",
+      "claim_unverified" =>
+        "[llm-os 확인] 이 답이 말하는 설정 변경이나 값은 이 기계의 감사 로그와 맞지 않습니다(이 요청으로 바뀐 것: {done}). 지금 설정: temperature {t}, max_tokens {m}.",
+      "upstream_default" => "업스트림 기본값",
+      "none" => "없음",
       "tools_on" => "도구",
       "tool_call" => "도구",
       "approve" => "승인",
