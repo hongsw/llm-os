@@ -25,7 +25,7 @@ defmodule LlmOs.Schema do
   value fails this schema's own `const`, `enum` or `pattern` (with `%v` for
   the value). Other checkers ignore `x-` keywords.
 
-  No dependency: the image takes pure-BEAM code only, and this is about 200
+  No dependency: the image takes pure-BEAM code only, and this is about 250
   lines (docs/research/spec-languages.ko.md 5절 A).
   """
 

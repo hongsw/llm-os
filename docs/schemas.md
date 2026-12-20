@@ -17,7 +17,7 @@
 
 ### 새 의존성 없음
 
-JSON Schema 라이브러리를 쓰지 않고 약 200줄의 검사기를 직접 넣었다. 이미지에는 순수 BEAM 코드만 들어가고(PLAN 3절), 필요한 키워드가 적어서다. 지원 키워드는 `type`, `properties`, `required`, `additionalProperties`, `minProperties`, `items`, `enum`, `const`, `pattern`, `minLength`, `maxLength`, `minimum`, `maximum`, `allOf`, `if`/`then`/`else`, `$ref`(`#/$defs/...`)와 주석류다. 그 밖의 키워드를 쓴 스키마는 `check!`가 거부한다(조용히 무시하지 않게). 우리 키워드 하나 `x-message`는 실패 문장을 바꾼다. 다른 검사기는 `x-`를 무시하므로 표준 검사기로도 같은 파일을 읽을 수 있다. 다만 `pattern`은 Elixir 정규식(`\A`, `\z`)으로 적었다. 다른 언어의 검사기로 쓰려면 `^`/`$`로 바꿔야 한다.
+JSON Schema 라이브러리를 쓰지 않고 약 250줄의 검사기를 직접 넣었다. 이미지에는 순수 BEAM 코드만 들어가고(PLAN 3절), 필요한 키워드가 적어서다. 지원 키워드는 `type`, `properties`, `required`, `additionalProperties`, `minProperties`, `items`, `enum`, `const`, `pattern`, `minLength`, `maxLength`, `minimum`, `maximum`, `allOf`, `if`/`then`/`else`, `$ref`(`#/$defs/...`)와 주석류다. 그 밖의 키워드를 쓴 스키마는 `check!`가 거부한다(조용히 무시하지 않게). 우리 키워드 하나 `x-message`는 실패 문장을 바꾼다. 다른 검사기는 `x-`를 무시하므로 표준 검사기로도 같은 파일을 읽을 수 있다. 다만 `pattern`은 Elixir 정규식(`\A`, `\z`)으로 적었다. 다른 언어의 검사기로 쓰려면 `^`/`$`로 바꿔야 한다.
 
 ## 2. 앱 매니페스트에서 바뀐 것
 
