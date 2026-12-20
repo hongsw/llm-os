@@ -270,6 +270,15 @@ defmodule LlmOs.ApprovalPropertyTest do
     # LogMatchesState: replaying the log gives the setting and the stack.
     assert replay(st.log) == {st.cfg, st.undo}
 
+    # AuditMatchesLog: the machine's audit log is the model's log of the
+    # changes that ran, in order, with the same before and after.
+    audit = Control.audit().entries
+
+    assert for(e <- audit, do: {e["change"], e["before"], e["after"]}) ==
+             for({_, kind, true, from, to} <- st.log, do: {Atom.to_string(kind), from, to})
+
+    assert Enum.map(audit, & &1["seq"]) == Enum.to_list(1..length(audit)//1)
+
     for {r, q} <- st.reqs do
       ran = Enum.filter(st.log, &(elem(&1, 0) == r))
       # NoChangeWithoutApproval

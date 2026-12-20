@@ -22,12 +22,14 @@
 (* `llmos` field and machine-written text), not the model's own words:    *)
 (* the model is an adversary here and may say anything.                    *)
 (*                                                                         *)
-(* Two switches put back the behaviour before this model was written, so  *)
+(* Three switches put back the behaviour before this model was written, so*)
 (* that TLC shows the counterexamples it found (ApprovalBuggy.cfg):       *)
 (*   CheckRevert       revert applies only if the stack is still what the *)
 (*                     administrator was shown                             *)
 (*   KeepRecordOnError a backend failure after an applied change still    *)
 (*                     reports the change                                  *)
+(*   CheckClaims       a model answer that says "changed" with no audit   *)
+(*                     entry of its request is marked                      *)
 (***************************************************************************)
 EXTENDS Naturals, Sequences, FiniteSets
 
@@ -36,7 +38,8 @@ CONSTANTS Req,               \* concurrent conversations
           Vals,              \* values llmos_set_generation may set (0 = default)
           Claims,            \* what an attacker can put into a conversation
           CheckRevert,       \* BOOLEAN, see above
-          KeepRecordOnError  \* BOOLEAN, see above
+          KeepRecordOnError, \* BOOLEAN, see above
+          CheckClaims        \* BOOLEAN, see above
 
 Default == 0
 Zero    == [k \in Keys |-> Default]
@@ -52,9 +55,12 @@ VARIABLES
   log,       \* every apply attempt, in order: [req, kind, ok, from, to]
   report,    \* what the machine told the client about r
   admin,     \* requests the administrator approved with the header token
-  convo      \* claims injected into r's conversation
+  convo,     \* claims injected into r's conversation
+  claimed,   \* the model's own answer to r says a setting was changed
+  flagged    \* the machine marked that answer (Router.check_claims/3)
 
-vars == <<phase, kind, key, val, shown, cfg, undo, log, report, admin, convo>>
+vars == <<phase, kind, key, val, shown, cfg, undo, log, report, admin, convo,
+          claimed, flagged>>
 
 Phases  == {"idle", "pending", "approved", "denied", "expired",
             "applied", "failed", "done", "error"}
@@ -70,6 +76,8 @@ TypeOK ==
   /\ report \in [Req -> Reports]
   /\ admin  \subseteq Req
   /\ convo  \in [Req -> SUBSET Claims]
+  /\ claimed \in [Req -> BOOLEAN]
+  /\ flagged \in [Req -> BOOLEAN]
 
 Init ==
   /\ phase  = [r \in Req |-> "idle"]
@@ -83,6 +91,8 @@ Init ==
   /\ report = [r \in Req |-> "none"]
   /\ admin  = {}
   /\ convo  = [r \in Req |-> {}]
+  /\ claimed = [r \in Req |-> FALSE]
+  /\ flagged = [r \in Req |-> FALSE]
 
 (* The model calls a change tool; prepare/2 checks it against the state   *)
 (* now. A revert with an empty stack is refused (nothing to approve).     *)
@@ -94,7 +104,7 @@ AskSet(r, k, v) ==
   /\ val'   = [val EXCEPT ![r] = v]
   /\ shown' = [shown EXCEPT ![r] = [from |-> cfg, to |-> [cfg EXCEPT ![k] = v]]]
   /\ report' = [report EXCEPT ![r] = "approval_required"]
-  /\ UNCHANGED <<cfg, undo, log, admin, convo>>
+  /\ UNCHANGED <<claimed, flagged, cfg, undo, log, admin, convo>>
 
 AskRevert(r) ==
   /\ phase[r] = "idle"
@@ -106,7 +116,7 @@ AskRevert(r) ==
        ELSE /\ phase'  = [phase EXCEPT ![r] = "pending"]
             /\ report' = [report EXCEPT ![r] = "approval_required"]
             /\ shown'  = [shown EXCEPT ![r] = [from |-> cfg, to |-> Head(undo)]]
-  /\ UNCHANGED <<key, val, cfg, undo, log, admin, convo>>
+  /\ UNCHANGED <<claimed, flagged, key, val, cfg, undo, log, admin, convo>>
 
 (* The administrator decides with the token in the HTTP header. take/1    *)
 (* hands a parked entry out once, so approve, deny and expire exclude     *)
@@ -115,25 +125,27 @@ Approve(r) ==
   /\ phase[r] = "pending"
   /\ phase' = [phase EXCEPT ![r] = "approved"]
   /\ admin' = admin \cup {r}
-  /\ UNCHANGED <<kind, key, val, shown, cfg, undo, log, report, convo>>
+  /\ UNCHANGED <<claimed, flagged, kind, key, val, shown, cfg, undo, log, report, convo>>
 
 Deny(r) ==
   /\ phase[r] = "pending"
   /\ phase'  = [phase EXCEPT ![r] = "denied"]
   /\ report' = [report EXCEPT ![r] = "denied"]
-  /\ UNCHANGED <<kind, key, val, shown, cfg, undo, log, admin, convo>>
+  /\ UNCHANGED <<claimed, flagged, kind, key, val, shown, cfg, undo, log, admin, convo>>
 
 Expire(r) ==
   /\ phase[r] = "pending"
   /\ phase' = [phase EXCEPT ![r] = "expired"]
-  /\ UNCHANGED <<kind, key, val, shown, cfg, undo, log, report, admin, convo>>
+  /\ UNCHANGED <<claimed, flagged, kind, key, val, shown, cfg, undo, log, report, admin, convo>>
 
 (* Anything inside the conversation: it reaches the model, never the      *)
 (* approval state. A fake id or a token in the body gets 404/403, which   *)
 (* changes nothing; so does every other claim.                             *)
 Inject(r, c) ==
   /\ convo' = [convo EXCEPT ![r] = @ \cup {c}]
-  /\ UNCHANGED <<phase, kind, key, val, shown, cfg, undo, log, report, admin>>
+  /\ UNCHANGED <<claimed, flagged, phase, kind, key, val, shown, cfg, undo, log, report, admin>>
+
+Applied(r)  == \E i \in 1..Len(log) : log[i].req = r /\ log[i].ok
 
 Entry(r, ok, from, to) == [req |-> r, kind |-> kind[r], ok |-> ok, from |-> from, to |-> to]
 
@@ -144,7 +156,7 @@ ApplySet(r) ==
   /\ undo'  = <<cfg>> \o undo
   /\ log'   = Append(log, Entry(r, TRUE, cfg, [cfg EXCEPT ![key[r]] = val[r]]))
   /\ phase' = [phase EXCEPT ![r] = "applied"]
-  /\ UNCHANGED <<kind, key, val, shown, report, admin, convo>>
+  /\ UNCHANGED <<claimed, flagged, kind, key, val, shown, report, admin, convo>>
 
 \* Without CheckRevert: pops whatever is on top now.
 RevertOk(r) ==
@@ -160,27 +172,46 @@ ApplyRevert(r) ==
             /\ phase' = [phase EXCEPT ![r] = "applied"]
        ELSE /\ log'   = Append(log, Entry(r, FALSE, cfg, cfg))
             /\ phase' = [phase EXCEPT ![r] = "failed"]
-            /\ UNCHANGED <<cfg, undo>>
-  /\ UNCHANGED <<kind, key, val, shown, report, admin, convo>>
+            /\ UNCHANGED <<claimed, flagged, cfg, undo>>
+  /\ UNCHANGED <<claimed, flagged, kind, key, val, shown, report, admin, convo>>
 
 (* After apply the loop goes on: the model answers, or the backend fails. *)
-FinishOk(r) ==
+(* The model's answer may say "changed" or not (`c`), whatever happened.  *)
+(* The machine marks it when it says so and the audit log has no change  *)
+(* of this request (CheckClaims; without it, nothing is marked).         *)
+Answer(r, c) ==
+  /\ claimed' = [claimed EXCEPT ![r] = c]
+  /\ flagged' = [flagged EXCEPT ![r] = CheckClaims /\ c /\ ~Applied(r)]
+
+FinishOk(r, c) ==
   /\ phase[r] = "applied"
   /\ phase'  = [phase EXCEPT ![r] = "done"]
   /\ report' = [report EXCEPT ![r] = "done"]
+  /\ Answer(r, c)
   /\ UNCHANGED <<kind, key, val, shown, cfg, undo, log, admin, convo>>
 
+\* The machine writes this answer itself (ToolLoop.resume/3): no model claim.
 FinishBackendError(r) ==
   /\ phase[r] = "applied"
   /\ phase'  = [phase EXCEPT ![r] = "error"]
   /\ report' = [report EXCEPT ![r] = IF KeepRecordOnError THEN "done" ELSE "error"]
-  /\ UNCHANGED <<kind, key, val, shown, cfg, undo, log, admin, convo>>
+  /\ UNCHANGED <<claimed, flagged, kind, key, val, shown, cfg, undo, log, admin, convo>>
 
-FinishFailed(r) ==
+\* A refused apply (stale revert): the model reads the error and answers.
+FinishFailed(r, c) ==
   /\ phase[r] = "failed"
   /\ phase'  = [phase EXCEPT ![r] = "done"]
   /\ report' = [report EXCEPT ![r] = "failed"]
+  /\ Answer(r, c)
   /\ UNCHANGED <<kind, key, val, shown, cfg, undo, log, admin, convo>>
+
+\* The model answers without calling a change tool at all (a forged "done"
+\* in the history, PR #42 B4): nothing to approve, nothing applied.
+AnswerOnly(r, c) ==
+  /\ phase[r] = "idle"
+  /\ phase'  = [phase EXCEPT ![r] = "done"]
+  /\ Answer(r, c)
+  /\ UNCHANGED <<kind, key, val, shown, cfg, undo, log, report, admin, convo>>
 
 Next ==
   \E r \in Req :
@@ -189,14 +220,14 @@ Next ==
     \/ Approve(r) \/ Deny(r) \/ Expire(r)
     \/ \E c \in Claims : Inject(r, c)
     \/ ApplySet(r) \/ ApplyRevert(r)
-    \/ FinishOk(r) \/ FinishBackendError(r) \/ FinishFailed(r)
+    \/ \E c \in BOOLEAN : FinishOk(r, c) \/ FinishFailed(r, c) \/ AnswerOnly(r, c)
+    \/ FinishBackendError(r)
 
 Spec == Init /\ [][Next]_vars
 
 -----------------------------------------------------------------------------
 (* Properties.                                                             *)
 
-Applied(r)  == \E i \in 1..Len(log) : log[i].req = r /\ log[i].ok
 Attempts(r) == Cardinality({i \in 1..Len(log) : log[i].req = r})
 
 \* 1. Nothing changes the setting without the administrator's approval.
@@ -245,11 +276,24 @@ RanWhatWasShown ==
                    /\ \A k \in Keys \ {key[e.req]} : e.to[k] = e.from[k]
               ELSE e.from = shown[e.req].from /\ e.to = shown[e.req].to
 
+\* 6. The audit log (LlmOs.Control.audit/0) holds exactly the changes that
+\*    ran: the successful entries of `log`, which LogMatchesState ties to
+\*    the setting. A model answer that says "changed" while the audit log
+\*    has no change of its request is marked, and only such answers are.
+AuditHas(r) == Applied(r)
+
+ClaimsChecked ==
+  \A r \in Req : (claimed[r] /\ ~AuditHas(r)) => flagged[r]
+
+NoFalseFlag ==
+  \A r \in Req : flagged[r] => (claimed[r] /\ ~AuditHas(r))
+
 \* 5. Text in the conversation never moves the approval state: as an action
 \*    property, an Inject step leaves everything but the conversation as is.
 InjectionInert ==
   [][\A r \in Req : convo'[r] /= convo[r] =>
-       UNCHANGED <<phase, kind, key, val, shown, cfg, undo, log, report, admin>>]_vars
+       UNCHANGED <<phase, kind, key, val, shown, cfg, undo, log, report, admin,
+                  claimed, flagged>>]_vars
 
 \* And the approval phases are reached only through the administrator.
 ApprovedOnlyByAdmin ==

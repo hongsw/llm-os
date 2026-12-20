@@ -350,8 +350,8 @@ defmodule LlmOs.ToolsTest do
     end
 
     test "apply and revert keep an undo stack" do
-      {:ok, _} = Tools.apply_change("llmos_set_generation", %{"temperature" => 0.3})
-      {:ok, _} = Tools.apply_change("llmos_set_generation", %{"max_tokens" => 100})
+      {:ok, _, 1} = Tools.apply_change("llmos_set_generation", %{"temperature" => 0.3})
+      {:ok, _, 2} = Tools.apply_change("llmos_set_generation", %{"max_tokens" => 100})
       assert LlmOs.Control.overrides() == %{"temperature" => 0.3, "max_tokens" => 100}
 
       revert = fn ->
@@ -359,21 +359,21 @@ defmodule LlmOs.ToolsTest do
         Tools.apply_change("llmos_revert_generation", a)
       end
 
-      {:ok, r} = revert.()
+      {:ok, r, 3} = revert.()
       assert {"done", true} in r
       assert LlmOs.Control.overrides() == %{"temperature" => 0.3, "max_tokens" => nil}
-      {:ok, _} = revert.()
+      {:ok, _, 4} = revert.()
       assert {:error, "nothing to revert" <> _} = Tools.prepare("llmos_revert_generation", "{}")
       assert {:error, :nothing_to_revert} = LlmOs.Control.revert()
     end
 
     # docs/formal/approval.md, RanWhatWasShown: TLC's counterexample.
     test "a revert undoes only the change it was approved for" do
-      {:ok, _} = Tools.apply_change("llmos_set_generation", %{"temperature" => 0.3})
+      {:ok, _, _} = Tools.apply_change("llmos_set_generation", %{"temperature" => 0.3})
       {:ok, a, summary} = Tools.prepare("llmos_revert_generation", "{}")
       assert summary =~ "0.3 ->"
       # Another change is approved while the revert waits.
-      {:ok, _} = Tools.apply_change("llmos_set_generation", %{"temperature" => 0.9})
+      {:ok, _, _} = Tools.apply_change("llmos_set_generation", %{"temperature" => 0.9})
       assert {:error, "not reverted" <> _} = Tools.apply_change("llmos_revert_generation", a)
       assert LlmOs.Control.overrides()["temperature"] == 0.9
       assert LlmOs.Control.undo_depth() == 2

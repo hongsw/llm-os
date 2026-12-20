@@ -84,7 +84,8 @@ defmodule LlmOs.ToolLoop do
            finish_reason: "stop",
            usage: st.usage,
            executed: st.executed,
-           extra: %{}
+           extra: %{},
+           by: :machine
          }}
 
       other ->
@@ -133,7 +134,8 @@ defmodule LlmOs.ToolLoop do
        finish_reason: "stop",
        usage: add_usage(st.usage, r.usage),
        executed: st.executed ++ denied,
-       extra: %{}
+       extra: %{},
+       by: :machine
      }}
   end
 
@@ -234,8 +236,12 @@ defmodule LlmOs.ToolLoop do
               {:error, msg, nil}
 
             {{:change, a, _}, :approve} ->
-              {s, v} = Tools.apply_change(name, a)
-              {s, v, "approved"}
+              meta = if st.ctx[:approval], do: %{"approval" => st.ctx[:approval]}, else: %{}
+
+              case Tools.apply_change(name, a, meta) do
+                {:ok, v, seq} -> {:ok, v, {"approved", seq}}
+                {:error, v} -> {:error, v, {"approved", nil}}
+              end
           end
 
         pairs = if status == :ok, do: value, else: [{"error", value}]
@@ -249,7 +255,13 @@ defmodule LlmOs.ToolLoop do
             result: Map.new(pairs),
             text: Tools.encode(pairs)
           }
-          |> then(&if(approval, do: Map.put(&1, :approval, approval), else: &1))
+          |> then(fn rec ->
+            case approval do
+              nil -> rec
+              {a, nil} -> Map.put(rec, :approval, a)
+              {a, seq} -> Map.merge(rec, %{approval: a, audit_seq: seq})
+            end
+          end)
 
         {id, rec}
       end

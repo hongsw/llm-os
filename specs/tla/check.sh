@@ -32,5 +32,6 @@ run Approval ok || status=1
 run Approval3 ok || status=1
 run OldRevert RanWhatWasShown || status=1
 run OldError NoLostRecord || status=1
+run OldClaim ClaimsChecked || status=1
 if [ "${1:-}" = --full ]; then run ApprovalFull ok || status=1; fi
 exit $status

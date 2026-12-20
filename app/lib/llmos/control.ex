@@ -15,12 +15,21 @@ defmodule LlmOs.Control do
   itself here under a fresh id. It continues only through `take/1`, which
   hands the parked loop out once (`LlmOs.Router`, `POST
   /v1/llmos/approvals/:id`). Parked loops expire after #{div(300_000, 1000)} s.
+
+  Audit log: every change that touches the state is written to an
+  append-only log in the same step (`audit/0`, `GET /v1/llmos/audit`), with
+  a sequence number the tool loop keeps in its record of the call. It is
+  what the machine knows it did; a model's "I changed it" is checked against
+  it (`LlmOs.ClaimCheck`, docs/formal/approval.md). Like the state it lives
+  in memory only. The newest #{1000} entries are kept; `dropped` counts the
+  rest, and sequence numbers never repeat.
   """
   use GenServer
 
   @keys ["temperature", "max_tokens"]
   @ttl_ms 300_000
   @max_pending 32
+  @max_audit 1000
 
   def start_link(opts \\ []), do: GenServer.start_link(__MODULE__, opts, name: __MODULE__)
 
@@ -80,11 +89,17 @@ defmodule LlmOs.Control do
   @doc "Depth of the undo stack."
   def undo_depth, do: GenServer.call(__MODULE__, :status).undo_depth
 
-  @doc "Applies new overrides (merged into the current ones). `{:ok, before, after}`."
-  def set(changes) when is_map(changes), do: GenServer.call(__MODULE__, {:set, changes})
+  @doc """
+  Applies new overrides (merged into the current ones) and writes the audit
+  entry. `{:ok, before, after, audit_seq}`. `meta` goes into the entry
+  (tool, approval id).
+  """
+  def set(changes, meta \\ %{}) when is_map(changes),
+    do: GenServer.call(__MODULE__, {:set, changes, meta})
 
   @doc """
-  Undoes the last change. `{:ok, before, after}` or `{:error, :nothing_to_revert}`.
+  Undoes the last change and writes the audit entry.
+  `{:ok, before, after, audit_seq}` or `{:error, :nothing_to_revert}`.
 
   With `expect` (from `revert_preview/0`) it undoes only the change the
   administrator was shown: if the overrides or the top of the undo stack
@@ -92,7 +107,15 @@ defmodule LlmOs.Control do
   `{:error, :stale}`. Without it, a revert approved before another change
   would undo that other change instead (docs/formal/approval.md).
   """
-  def revert(expect \\ nil), do: GenServer.call(__MODULE__, {:revert, expect})
+  def revert(expect \\ nil, meta \\ %{}),
+    do: GenServer.call(__MODULE__, {:revert, expect, meta})
+
+  @doc """
+  The audit log, oldest first: `%{entries: [entry], dropped: n}`. An entry is
+  `%{"seq", "at" (unix s), "change" ("set" | "revert"), "before", "after"}`
+  (overrides, `nil` = default) plus its `meta` (`"tool"`, `"approval"`).
+  """
+  def audit, do: GenServer.call(__MODULE__, :audit)
 
   @doc """
   What `revert/0` would do now, without doing it:
@@ -119,7 +142,15 @@ defmodule LlmOs.Control do
   def init(_), do: {:ok, fresh()}
 
   defp fresh,
-    do: %{overrides: Map.new(@keys, &{&1, nil}), undo: [], applied: 0, pending: %{}}
+    do: %{
+      overrides: Map.new(@keys, &{&1, nil}),
+      undo: [],
+      applied: 0,
+      pending: %{},
+      audit: [],
+      seq: 0,
+      dropped: 0
+    }
 
   @impl true
   def handle_call(:overrides, _from, s), do: {:reply, s.overrides, s}
@@ -136,12 +167,16 @@ defmodule LlmOs.Control do
      }, s}
   end
 
-  def handle_call({:set, changes}, _from, s) do
+  def handle_call({:set, changes, meta}, _from, s) do
     new = Map.merge(s.overrides, Map.take(changes, @keys))
+    s2 = record(s, "set", new, meta)
 
-    {:reply, {:ok, effective(s.overrides), effective(new)},
-     %{s | overrides: new, undo: [s.overrides | s.undo], applied: s.applied + 1}}
+    {:reply, {:ok, effective(s.overrides), effective(new), s2.seq},
+     %{s2 | overrides: new, undo: [s.overrides | s.undo], applied: s.applied + 1}}
   end
+
+  def handle_call(:audit, _from, s),
+    do: {:reply, %{entries: Enum.reverse(s.audit), dropped: s.dropped}, s}
 
   def handle_call(:revert_preview, _from, %{undo: []} = s),
     do: {:reply, {:error, :nothing_to_revert}, s}
@@ -150,13 +185,15 @@ defmodule LlmOs.Control do
     do:
       {:reply, {:ok, effective(s.overrides), effective(prev), %{from: s.overrides, to: prev}}, s}
 
-  def handle_call({:revert, _}, _from, %{undo: []} = s),
+  def handle_call({:revert, _, _}, _from, %{undo: []} = s),
     do: {:reply, {:error, :nothing_to_revert}, s}
 
-  def handle_call({:revert, expect}, _from, %{undo: [prev | rest]} = s) do
+  def handle_call({:revert, expect, meta}, _from, %{undo: [prev | rest]} = s) do
     if is_nil(expect) or (expect.from == s.overrides and expect.to == prev) do
-      {:reply, {:ok, effective(s.overrides), effective(prev)},
-       %{s | overrides: prev, undo: rest, applied: s.applied + 1}}
+      s2 = record(s, "revert", prev, meta)
+
+      {:reply, {:ok, effective(s.overrides), effective(prev), s2.seq},
+       %{s2 | overrides: prev, undo: rest, applied: s.applied + 1}}
     else
       {:reply, {:error, :stale}, s}
     end
@@ -194,6 +231,27 @@ defmodule LlmOs.Control do
   end
 
   def handle_call(:reset, _from, _s), do: {:reply, :ok, fresh()}
+
+  # The audit entry of a change, written in the same call as the change.
+  defp record(s, change, new, meta) do
+    seq = s.seq + 1
+
+    entry =
+      Map.merge(Map.new(meta, fn {k, v} -> {to_string(k), v} end), %{
+        "seq" => seq,
+        "at" => System.os_time(:second),
+        "change" => change,
+        "before" => s.overrides,
+        "after" => new
+      })
+
+    {audit, dropped} =
+      if length(s.audit) >= @max_audit,
+        do: {[entry | Enum.drop(s.audit, -1)], s.dropped + 1},
+        else: {[entry | s.audit], s.dropped}
+
+    %{s | audit: audit, seq: seq, dropped: dropped}
+  end
 
   defp prune(s) do
     now = System.monotonic_time(:millisecond)

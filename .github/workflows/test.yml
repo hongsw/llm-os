@@ -1,0 +1,45 @@
+# mix test for the BEAM side (app/). OTP and Elixir are the versions the
+# image is built with: the pins in upstream/elixir_unikernel/Makefile
+# (scripts/build.sh reads the same lines).
+#
+# What does not run here, and why: the static NIF (native/llmos_nif, with
+# llama.cpp) is linked into a cross-built beam.smp, which takes the Docker
+# builder and tens of minutes; a host `mix test` has no NIF and the suite is
+# written for that (test/builtin_test.exs checks the engine without it).
+# Tests that need the NIF would be tagged :nif and are excluded by default
+# (test/test_helper.exs); the image-level checks (scripts/*-test.py: KVM,
+# a model file, an upstream) are not mix tests at all.
+name: test
+on:
+  push:
+    branches: [main]
+  pull_request:
+jobs:
+  mix-test:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: true
+      - id: pins
+        run: |
+          mk=upstream/elixir_unikernel/Makefile
+          pin() { sed -n "s/^$1 *?= *//p" "$mk" | head -1; }
+          echo "otp=$(pin OTP_TAG | sed 's/^OTP-//')" >> "$GITHUB_OUTPUT"
+          echo "elixir=$(pin ELIXIR_TAG | sed 's/^v//')" >> "$GITHUB_OUTPUT"
+      - uses: erlef/setup-beam@v1
+        with:
+          otp-version: ${{ steps.pins.outputs.otp }}
+          elixir-version: ${{ steps.pins.outputs.elixir }}
+          version-type: strict
+      - uses: actions/cache@v4
+        with:
+          path: |
+            app/deps
+            app/_build
+          key: mix-${{ steps.pins.outputs.otp }}-${{ steps.pins.outputs.elixir }}-${{ hashFiles('app/mix.lock') }}
+      - working-directory: app
+        run: |
+          mix deps.get
+          mix test
