@@ -94,6 +94,8 @@ llm-os는 다음 두 곳에서 앱을 찾는다. 같은 id가 둘 다 있으면 
 
 경로는 모두 패키지 안의 상대 경로여야 한다(`..`나 절대 경로는 거부).
 
+이 표의 기계용 원본은 JSON Schema [`app/priv/schemas/llmos-app.v1.schema.json`](../../app/priv/schemas/llmos-app.v1.schema.json)이다. `LlmOs.Apps.Manifest`가 모든 매니페스트를 이 스키마로 검사하고, 틀린 필드를 모두 이유와 함께 적어 앱을 띄우지 않는다(예: `exec.args[1] must be a string; otp is missing`). 스키마로 적을 수 없는 두 규칙(id가 디렉터리 이름과 같을 것, 경로가 패키지 밖으로 나가지 않을 것)만 Elixir 코드에 있다. 표에 없는 필드는 허용되고 무시된다. 앱을 빌드할 때 같은 스키마로 미리 검사할 수 있다. 스키마 키워드는 [docs/schemas.md](../schemas.md)의 부분집합만 쓴다.
+
 ## 2. 앱의 종류
 
 ### `otp`: llm-os의 BEAM 안에서 도는 OTP 앱 (1순위)
