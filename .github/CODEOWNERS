@@ -1,0 +1,13 @@
+# Contract files (specs/README.md). A change to any of them needs the owner's
+# review before merge (with branch protection "Require review from Code
+# Owners" on main). Change the contract in its own PR first, then the code.
+/specs/              @hongsw
+/app/priv/schemas/   @hongsw
+/docs/formal/        @hongsw
+# OpenAPI wherever it lives (specs/openapi/ today).
+**/openapi/          @hongsw
+*.openapi.yaml       @hongsw
+*.openapi.json       @hongsw
+# The gate itself, so that it cannot be loosened without the owner.
+/.github/CODEOWNERS            @hongsw
+/.github/workflows/contracts.yml @hongsw
