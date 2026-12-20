@@ -188,7 +188,7 @@ QEMU 두 값은 펌웨어·부팅 장치·vCPU가 달라 [NA]도 직접 비교�
 
 | 방식 | 다음 할 일 |
 |---|---|
-| ① linux-min | N100 실물 USB 부팅(랜 `igc`, USB 키보드, GOP 화면, 채팅). 7B를 linux-min에서 다시 재기. VirtualBox에서 `spare_cpu=last` 없이 2스레드 시험. `prompt_ms`가 부팅마다 8배 흔들리는 원인 |
+| ① linux-min | N100 실물 USB 부팅(랜 `igc`, USB 키보드, GOP 화면, 채팅). 7B를 linux-min에서 다시 재기. VirtualBox에서 `spare_cpu=last` 없이 2스레드 시험. `prompt_ms`가 부팅마다 8배 흔들리는 원인: KVM에서는 재현 안 됨. 유력 원인은 VirtualBox가 준 틀린 TSC 주파수(KVM에서 3배 느려짐, `lapic=notscdeadline`로 해소), VirtualBox 확인 남음([linux-min-prompt-jitter.md](linux-min-prompt-jitter.md)) |
 | ② Asterinas | 선택 경로로 빌드가 깨지지 않게 유지. 메모리가 빠듯한 게스트에는 패딩 볼륨 + `llmos.load=direct`. 7B 재측정(호스트 여유 7 GB 이상일 때). 페이지 캐시 회수·O_DIRECT 문제를 업스트림에 낼지 결정 |
 | ③ Nerves | `nerves_pack`을 덜어 사용자 공간 1.3초 줄이기 시험. Flutter·N100이 목표면 커스텀 시스템(fbdev·simpledrm·`igc`·AHCI/NVMe) 빌드 비용 재기. A/B 업데이트를 ①에 가져올지 검토 |
 | ④ Tyn | 더 투자하지 않고 관찰. 쓰려면 선점 스케줄러, 연결 정지 원인, 메모리 회수, 파일 mmap, 블록 장치, 프로세스 실행이 필요하다(모두 커널 기능 단위) |

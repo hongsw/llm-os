@@ -171,3 +171,9 @@ Asterinas 대신 최소 설정 리눅스 커널 등을 쓰는 경우의 비교�
 - 거짓 완료는 기계가 쓰는 승인 안내문에서는 생기지 않는다. 실패나 거절 뒤 모델의 답에서 생겼다.
 - main의 답 언어 힌트(사용자 턴 끝)가 도구 호출을 막고 있었다. 0.5B의 M4-1 조회가 23/24 → 1/24였다. 도구를 줄 때는 힌트를 system 메시지로 넣어 21/24로 돌렸다.
 - 남은 것: 7B 측정, 서명된 관리 토큰, 0.5B의 변경 정확도(목표 95%), 주입 공격 측정.
+
+### 2026-12-20 추가: linux-min `prompt_ms` 흔들림
+
+- VirtualBox(NucBox G3)에서 본 `prompt_ms` 8배 흔들림(0.25~2.17 s)은 linux-builder KVM에서 재현되지 않았다. 같은 이미지 12회 부팅에서 selftest 251~396 ms(1.6배). 같은 설정(3072 MB, 1스레드, Flutter)으로 10회 부팅해도 1.6배였다.
+- 유력 원인: VirtualBox에서 linux-min이 잡는 틀린 TSC 주파수(25~37 MHz). TSC-deadline 타이머가 너무 일찍 울린다. KVM에서 같은 상태(`tsc_early_khz=28000`)를 만들면 selftest `prompt_ms` 515 → 1561 ms(10회 중앙값). `lapic=notscdeadline`을 더하면 492 ms로 돌아왔다. `spare_cpu=last`는 Asterinas 패치라 linux-min에서는 효과가 없다는 것도 확인했다.
+- 남은 것: NucBox VirtualBox에서 부팅마다 TSC 값과 `prompt_ms`를 같이 재고 `lapic=notscdeadline`·`isolcpus=1`을 확인. 그 전에는 런처를 바꾸지 않는다. [linux-min-prompt-jitter.md](linux-min-prompt-jitter.md)
