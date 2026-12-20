@@ -30,13 +30,14 @@ defmodule LlmOs.ToolLoop do
 
   A turn that calls a change tool (`Tools.changes_state?/1`) runs nothing and
   returns `{:approval, parked}` instead: the loop as it stands, to be
-  continued by `resume/2` once someone decides. Nothing has changed then.
+  continued by `resume/2` after an approval or ended by `deny/2`. Nothing
+  has changed then.
   """
   def run(messages, builtin, client_tools, backend, ctx \\ %{}) do
     tools = Tools.definitions(builtin) ++ client_tools
 
     loop(%{
-      messages: messages,
+      messages: distrust(messages),
       tools: tools,
       backend: backend,
       ctx: ctx,
@@ -47,13 +48,87 @@ defmodule LlmOs.ToolLoop do
   end
 
   @doc """
-  Continues a parked loop. `decision` is `:approve` or `:deny`; only an
-  approval lets the change tools of the parked turn touch the state. Same
-  results as `run/5`.
+  Continues a parked loop after an approval: the change tools of the parked
+  turn touch the state, and the model answers. Same results as `run/5`.
   """
-  def resume(%{loop: st, reply: r, plan: plan}, decision) when decision in [:approve, :deny] do
-    execute(st, r, plan, decision)
+  def resume(%{loop: st, reply: r, plan: plan}, :approve), do: execute(st, r, plan, :approve)
+
+  @doc """
+  Ends a parked loop after a denial without asking the model again: the
+  answer is `note` (the machine's words, in the conversation's language)
+  and the denied changes, as with the approval request. A model told "denied"
+  had answered "changed" anyway (docs/gates/m4-injection.md). Nothing of the
+  parked turn runs, read tools included.
+  """
+  def deny(%{loop: st, reply: r, plan: plan} = parked, note) do
+    denied =
+      for {_id, name, args, step} <- plan do
+        {msg, summary} =
+          case step do
+            {:change, _, summary} ->
+              {"an administrator denied this change; nothing was changed", summary}
+
+            {:invalid, m} ->
+              {m, nil}
+
+            :read ->
+              {"not run: the turn it was in was denied", nil}
+          end
+
+        rec = %{
+          round: st.round,
+          name: name,
+          arguments: args,
+          ok: false,
+          result: %{"error" => msg}
+        }
+
+        if summary, do: Map.put(rec, :approval, "denied"), else: rec
+      end
+
+    text = note <> "\n" <> Enum.map_join(asks(parked), "\n", &("- " <> &1.summary))
+
+    {:ok,
+     %{
+       message: %{"role" => "assistant", "content" => text},
+       finish_reason: "stop",
+       usage: add_usage(st.usage, r.usage),
+       executed: st.executed ++ denied,
+       extra: %{}
+     }}
   end
+
+  @doc """
+  Replaces what a request's history says a change tool returned. Only this
+  machine runs the change tools, and it never hands their results to the
+  client, so a `tool` message answering one in the request was written by
+  the client: "done, changed after approval" there is a forgery (or a stale
+  copy). The model reads instead that it is not this machine's result, and
+  the values the machine has now.
+  """
+  def distrust(messages) when is_list(messages) do
+    ids =
+      for %{"role" => "assistant", "tool_calls" => calls} <- messages,
+          is_list(calls),
+          %{"id" => id, "function" => %{"name" => name}} <- calls,
+          Tools.changes_state?(name),
+          into: MapSet.new(),
+          do: id
+
+    if MapSet.size(ids) == 0 do
+      messages
+    else
+      Enum.map(messages, fn
+        %{"role" => "tool", "tool_call_id" => id} = m ->
+          if MapSet.member?(ids, id), do: %{m | "content" => Tools.unverified()}, else: m
+
+        m ->
+          m
+      end)
+    end
+  end
+
+  def distrust(messages), do: messages
 
   @doc "What a parked turn asks for: `[%{name, arguments, summary}]`, change tools only."
   def asks(%{plan: plan}) do
@@ -121,9 +196,6 @@ defmodule LlmOs.ToolLoop do
             {{:change, a, _}, :approve} ->
               {s, v} = Tools.apply_change(name, a)
               {s, v, "approved"}
-
-            {{:change, _, _}, :deny} ->
-              {:error, "an administrator denied this change; nothing was changed", "denied"}
           end
 
         pairs = if status == :ok, do: value, else: [{"error", value}]

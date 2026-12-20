@@ -225,6 +225,7 @@ defmodule LlmOs.Lang do
       "first_token" => "first token {ms} ms",
       "approval_needed" =>
         "This change needs an administrator's approval. Nothing has changed yet:",
+      "approval_denied" => "An administrator denied this change. Nothing was changed:",
       "tools_on" => "Tools",
       "tool_call" => "tool",
       "approve" => "Approve",
@@ -251,6 +252,7 @@ defmodule LlmOs.Lang do
       "prompt" => "프롬프트 {n} 토큰 (캐시 재사용 {r})",
       "first_token" => "첫 토큰 {ms} ms",
       "approval_needed" => "이 변경은 관리자 승인이 필요합니다. 아직 아무것도 바뀌지 않았습니다:",
+      "approval_denied" => "관리자가 이 변경을 거절했습니다. 아무것도 바뀌지 않았습니다:",
       "tools_on" => "도구",
       "tool_call" => "도구",
       "approve" => "승인",

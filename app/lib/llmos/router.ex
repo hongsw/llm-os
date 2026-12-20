@@ -297,8 +297,8 @@ defmodule LlmOs.Router do
 
       {:approval, parked} ->
         asks = LlmOs.ToolLoop.asks(parked)
-        id = LlmOs.Control.park(%{parked: parked, req: req, reply: reply})
         lang = conn |> get_resp_header("x-llmos-lang") |> List.first() || "en"
+        id = LlmOs.Control.park(%{parked: parked, req: req, reply: reply, lang: lang})
         text = LlmOs.Lang.strings(lang)["approval_needed"]
         text = text <> "\n" <> Enum.map_join(asks, "\n", &("- " <> &1.summary))
 
@@ -334,9 +334,24 @@ defmodule LlmOs.Router do
     with {:ok, _} <- peek(id),
          :ok <- admin_ok(conn, decision),
          {:ok, entry} <- take(id) do
-      # The answer to an approval is JSON even if the question was streamed.
+      # The answer to an approval is JSON even if the question was streamed,
+      # in the language of the question.
       req = Map.drop(entry.req, ["stream", "stream_options"])
-      tool_outcome(conn, req, LlmOs.ToolLoop.resume(entry.parked, decision), entry.reply)
+      lang = entry[:lang] || "en"
+      conn = put_resp_header(conn, "x-llmos-lang", lang)
+
+      outcome =
+        case decision do
+          :approve ->
+            LlmOs.ToolLoop.resume(entry.parked, :approve)
+
+          # The machine says it was denied, not the model (it had said
+          # "changed" after a denial: docs/gates/m4-injection.md).
+          :deny ->
+            LlmOs.ToolLoop.deny(entry.parked, LlmOs.Lang.strings(lang)["approval_denied"])
+        end
+
+      tool_outcome(conn, req, outcome, entry.reply)
     else
       {:error, status, msg, type} -> error(conn, status, msg, type)
     end
