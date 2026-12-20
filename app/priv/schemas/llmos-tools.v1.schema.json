@@ -1,0 +1,56 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/hongsw/llm-os/app/priv/schemas/llmos-tools.v1.schema.json",
+  "title": "llm-os built-in tool table, v1",
+  "description": "Checks llmos-tools.v1.json, the single source of the machine's built-in tools (M4): name, whether it changes the machine, what approval it needs, and the JSON Schema of its arguments. The descriptions the model reads stay in LlmOs.Tools.",
+  "type": "object",
+  "required": ["llmos_tools", "tools", "inputs"],
+  "additionalProperties": false,
+  "properties": {
+    "$schema": {"type": "string"},
+    "$comment": {"type": "string"},
+    "llmos_tools": {"const": 1},
+    "tools": {"type": "array", "items": {"$ref": "#/$defs/tool"}},
+    "inputs": {
+      "description": "Schemas for request values that reach a tool result, so that a client cannot smuggle an instruction through them.",
+      "type": "object",
+      "additionalProperties": {"type": "object"}
+    }
+  },
+  "$defs": {
+    "tool": {
+      "type": "object",
+      "required": ["name", "effect", "approval", "arguments"],
+      "additionalProperties": false,
+      "properties": {
+        "name": {"type": "string", "pattern": "\\Allmos_[a-z_]{1,40}\\z"},
+        "effect": {
+          "description": "read: looks only. change: changes the machine's state.",
+          "enum": ["read", "change"]
+        },
+        "approval": {
+          "description": "none: runs inside the tool loop. admin: the loop stops and only an administrator's approval on this machine (POST /v1/llmos/approvals/:id with the admin token) runs it.",
+          "enum": ["none", "admin"]
+        },
+        "arguments": {
+          "description": "JSON Schema of the arguments (the subset LlmOs.Schema implements). The model sees only type, description, properties and required of it; the rest is checked by the machine.",
+          "type": "object",
+          "required": ["type", "properties"],
+          "properties": {"type": {"const": "object"}}
+        }
+      },
+      "allOf": [
+        {
+          "$comment": "A tool that changes the machine never runs without an administrator.",
+          "if": {"properties": {"effect": {"const": "change"}}},
+          "then": {
+            "properties": {
+              "approval": {"const": "admin", "x-message": "must be admin for a tool that changes the machine, got %v"},
+              "arguments": {"required": ["additionalProperties"], "properties": {"additionalProperties": {"const": false, "x-message": "must be false for a tool that changes the machine"}}}
+            }
+          }
+        }
+      ]
+    }
+  }
+}

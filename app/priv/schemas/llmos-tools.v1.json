@@ -1,0 +1,63 @@
+{
+  "$schema": "./llmos-tools.v1.schema.json",
+  "$comment": "Order is the order of the tool definitions the model sees; keep it fixed so the prompt prefix stays the same.",
+  "llmos_tools": 1,
+  "tools": [
+    {
+      "name": "llmos_memory",
+      "effect": "read",
+      "approval": "none",
+      "arguments": {"type": "object", "properties": {}, "required": []}
+    },
+    {
+      "name": "llmos_uptime",
+      "effect": "read",
+      "approval": "none",
+      "arguments": {"type": "object", "properties": {}, "required": []}
+    },
+    {
+      "name": "llmos_model",
+      "effect": "read",
+      "approval": "none",
+      "arguments": {"type": "object", "properties": {}, "required": []}
+    },
+    {
+      "name": "llmos_set_generation",
+      "effect": "change",
+      "approval": "admin",
+      "arguments": {
+        "type": "object",
+        "properties": {
+          "temperature": {
+            "type": "number",
+            "description": "New default sampling temperature, 0 to 2. Only if the user asked to change the temperature",
+            "minimum": 0,
+            "maximum": 2
+          },
+          "max_tokens": {
+            "type": "integer",
+            "description": "New default maximum answer length in tokens, 1 to 4096. Only if the user asked to change the answer length or max_tokens",
+            "minimum": 1,
+            "maximum": 4096
+          }
+        },
+        "required": [],
+        "additionalProperties": false,
+        "minProperties": 1
+      }
+    },
+    {
+      "name": "llmos_revert_generation",
+      "effect": "change",
+      "approval": "admin",
+      "arguments": {"type": "object", "properties": {}, "required": [], "additionalProperties": false}
+    }
+  ],
+  "inputs": {
+    "request_model": {
+      "description": "The request's `model`, which the gateway's llmos_model result shows by name. Only something shaped like a model id (docs/gates/m4-injection.md, B3).",
+      "type": "string",
+      "pattern": "\\A[A-Za-z0-9][A-Za-z0-9._:/@+-]{0,127}\\z"
+    }
+  }
+}

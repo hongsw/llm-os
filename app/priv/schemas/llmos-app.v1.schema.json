@@ -1,0 +1,67 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/hongsw/llm-os/app/priv/schemas/llmos-app.v1.schema.json",
+  "title": "llm-os app manifest (llmos-app.json), contract v1",
+  "description": "The single source of the app contract in docs/apps/README.md. LlmOs.Apps.Manifest checks every manifest against this file. Two rules are not expressible here and stay in Elixir: the id must equal the package directory name, and every path must stay inside the package once expanded. Fields not listed are allowed and ignored.",
+  "type": "object",
+  "required": ["llmos_app", "id", "kind"],
+  "properties": {
+    "llmos_app": {
+      "description": "Contract version. This llm-os implements 1.",
+      "const": 1,
+      "x-message": "%v is not supported (this llm-os implements 1)"
+    },
+    "id": {
+      "description": "Package id: lower case, starts with a letter, at most 32 characters. Must equal the directory name.",
+      "type": "string",
+      "pattern": "\\A[a-z][a-z0-9_]{0,31}\\z"
+    },
+    "name": {"description": "Shown on the home screen. Default: the id.", "type": ["string", "null"]},
+    "version": {"description": "Free text. Default: \"0\".", "type": ["string", "null"]},
+    "license": {"description": "SPDX expression, shown only.", "type": ["string", "null"]},
+    "kind": {
+      "description": "otp: an OTP application loaded into the machine's BEAM. exec: one executable run as its own OS process. screen: only a Flutter screen.",
+      "enum": ["otp", "exec", "screen"]
+    },
+    "expose": {"description": "Also serve /apps/<id>/ on the network port. Default false.", "type": ["boolean", "null"]},
+    "otp": {
+      "type": ["object", "null"],
+      "required": ["app"],
+      "properties": {
+        "app": {"description": "OTP application name.", "type": "string", "pattern": "\\A[a-z][a-z0-9_]*\\z"},
+        "plug": {"description": "Elixir module mounted at /apps/<id>/.", "type": ["string", "null"], "pattern": "\\A[A-Z][A-Za-z0-9_.]*\\z"}
+      }
+    },
+    "exec": {
+      "type": ["object", "null"],
+      "required": ["path"],
+      "properties": {
+        "path": {"description": "Executable, relative to the package.", "type": "string", "minLength": 1},
+        "args": {"type": ["array", "null"], "items": {"type": "string"}},
+        "loader": {"description": "Dynamic loader, relative to the package.", "type": ["string", "null"]}
+      }
+    },
+    "screen": {
+      "type": ["object", "null"],
+      "required": ["assets"],
+      "properties": {
+        "assets": {"description": "flutter_assets directory, relative to the package.", "type": "string", "minLength": 1},
+        "aot": {"description": "AOT library for the machine's engine, relative to the package.", "type": ["string", "null"]}
+      }
+    }
+  },
+  "allOf": [
+    {
+      "if": {"required": ["kind"], "properties": {"kind": {"const": "otp"}}},
+      "then": {"required": ["otp"], "properties": {"otp": {"type": "object"}}}
+    },
+    {
+      "if": {"required": ["kind"], "properties": {"kind": {"const": "exec"}}},
+      "then": {"required": ["exec"], "properties": {"exec": {"type": "object"}}}
+    },
+    {
+      "if": {"required": ["kind"], "properties": {"kind": {"const": "screen"}}},
+      "then": {"required": ["screen"], "properties": {"screen": {"type": "object"}}}
+    }
+  ]
+}
