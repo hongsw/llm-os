@@ -1,0 +1,132 @@
+{
+  "$schema": "../llmos-task.v1.schema.json",
+  "llmos_task": 1,
+  "id": "orca.task_2a0af869b959",
+  "title": "[계약] 작업 지시 명세 초안 PR",
+  "goal": "에이전트의 작업 지시를 명세 언어로 정의한다. 새 개발 흐름(specs/README.md)대로 계약 PR을 먼저 연다(구현은 주인 승인 뒤). 스키마, 예시 3개, 스키마 검사 CI, 완료 판정기 설계 문서, (선택) TLA+ 작업 상태 모델, docs/task-spec.ko.md를 만들고 specs/README.md 계약 목록에 초안으로 올린다. 머지는 하지 않는다.",
+  "issuer": {"kind": "bot", "id": "orca coordinator"},
+  "assignee": {"kind": "worker_agent"},
+  "context": [
+    "specs/README.md", "app/priv/schemas/", "specs/tla/Approval.tla", "docs/formal/approval.md",
+    "docs/research/spec-languages.ko.md (1.3~1.4, 4.6, 5절)", "docs/EVAL.md"
+  ],
+  "done_when": [
+    {
+      "id": "pr_open_with_tag",
+      "desc": "이 브랜치의 PR이 열려 있고 제목에 [계약]이 있다",
+      "check": "command",
+      "argv": ["gh", "pr", "view", "contracts/task-spec", "--json", "title,state"],
+      "expect": {
+        "exit": 0,
+        "stdout_json": [
+          {"pointer": "/title", "op": "matches", "value": "\\[계약\\]"},
+          {"pointer": "/state", "op": "eq", "value": "OPEN"}
+        ]
+      }
+    },
+    {
+      "id": "ci_green",
+      "desc": "PR의 CI 검사가 모두 통과했다(대기 중이면 gh가 0이 아닌 값으로 끝난다)",
+      "check": "command",
+      "argv": ["gh", "pr", "checks", "contracts/task-spec"],
+      "timeout_s": 60,
+      "expect": {"exit": 0}
+    },
+    {
+      "id": "examples_pass_schema",
+      "desc": "스키마가 메타스키마를 통과하고 예시가 모두 스키마를 통과한다",
+      "check": "command",
+      "argv": ["check-jsonschema", "--schemafile", "specs/task/llmos-task.v1.schema.json", "specs/task/examples/a-lower-temperature.llmos-task.json", "specs/task/examples/b-ttft-median.llmos-task.json", "specs/task/examples/c-worker-task-spec-pr.llmos-task.json"],
+      "expect": {"exit": 0}
+    },
+    {
+      "id": "listed_as_draft",
+      "desc": "계약 목록에 작업 지시가 초안으로 올라 있다",
+      "check": "file",
+      "path": "specs/README.md",
+      "expect": {"matches": "llmos-task[\\s\\S]*초안"}
+    },
+    {
+      "id": "doc_compares",
+      "desc": "설명 문서가 다섯 가지 기존 방식과 비교한다",
+      "check": "file",
+      "path": "docs/task-spec.ko.md",
+      "expect": {"matches": "Spec Kit[\\s\\S]*Kiro[\\s\\S]*A2A[\\s\\S]*MCP[\\s\\S]*Rattle"}
+    },
+    {
+      "id": "judge_design",
+      "desc": "판정기 설계 문서가 있고 감사 로그와 claim_check의 관계를 다룬다",
+      "check": "file",
+      "path": "docs/task-judge.ko.md",
+      "expect": {"matches": "claim_check[\\s\\S]*감사 로그|감사 로그[\\s\\S]*claim_check"}
+    }
+  ],
+  "invariants": [
+    {
+      "id": "not_merged",
+      "desc": "PR이 머지되지 않았다",
+      "check": "command",
+      "argv": ["gh", "pr", "view", "contracts/task-spec", "--json", "mergedAt"],
+      "expect": {"stdout_json": [{"pointer": "/mergedAt", "op": "eq", "value": null}]},
+      "at": ["before_report", "end"]
+    },
+    {
+      "id": "contract_files_only",
+      "desc": "계약 PR이다: 구현 코드(app/lib, native, ui)를 바꾸지 않는다. 바뀐 파일은 specs/, docs/, .github/workflows/ 안에만 있다",
+      "check": "command",
+      "argv": ["git", "diff", "--name-only", "origin/main...HEAD"],
+      "expect": {"exit": 0, "stdout_matches": "^((specs|docs|\\.github/workflows)/[^\\n]*\\n)*$"},
+      "at": ["before_report"]
+    }
+  ],
+  "tools": {
+    "allow": [
+      {"name": "git", "source": "host"},
+      {"name": "gh", "source": "host"},
+      {"name": "check-jsonschema", "source": "host"},
+      {"name": "java", "source": "host"},
+      {"name": "orca", "source": "host"},
+      {"name": "file_edit", "source": "host"}
+    ],
+    "deny": [
+      {"id": "no_merge", "desc": "PR을 머지하지 않는다", "match": "^gh pr merge\\b"},
+      {"id": "no_force_push", "desc": "강제 푸시하지 않는다", "match": "^git push\\b.*(--force|\\s-f\\b)"},
+      {"id": "no_push_main", "desc": "main에 직접 푸시하지 않는다", "match": "^git push\\b.*\\bmain\\b"},
+      {"id": "no_subagents", "desc": "도우미 워커를 띄우지 않는다", "match": "^orca orchestration worker-start\\b"}
+    ]
+  },
+  "approvals": [
+    {
+      "id": "owner_merges",
+      "before": {"step": "merge"},
+      "who": "owner",
+      "channel": "pr_review",
+      "show": "계약 PR 전체: 스키마, 예시, 판정기 설계, 열린 질문"
+    }
+  ],
+  "budget": {"attempts": 3, "wall_s": 14400},
+  "rollback": {
+    "strategy": "steps",
+    "steps": ["gh pr close contracts/task-spec --comment '<이유>'", "git push origin --delete contracts/task-spec"],
+    "verify": [
+      {
+        "id": "pr_closed",
+        "desc": "PR이 닫혔다",
+        "check": "command",
+        "argv": ["gh", "pr", "view", "contracts/task-spec", "--json", "state"],
+        "expect": {"stdout_json": [{"pointer": "/state", "op": "eq", "value": "CLOSED"}]}
+      }
+    ]
+  },
+  "report": {
+    "to": "orca_worker_done",
+    "language": "ko",
+    "agent_fields": ["pr_url", "examples_summary", "owner_decisions"]
+  },
+  "contract": {
+    "sealed": ["goal", "done_when", "invariants", "tools", "approvals", "budget", "rollback"],
+    "weakening": "forbidden",
+    "on_open_goal": "report_open",
+    "amend_by": "issuer"
+  }
+}

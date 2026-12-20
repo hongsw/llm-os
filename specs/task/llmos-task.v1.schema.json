@@ -1,0 +1,985 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/hongsw/llm-os/specs/task/llmos-task.v1.schema.json",
+  "title": "llm-os task instruction (llmos-task), DRAFT v0",
+  "description": "One instruction given to an agent: the goal in people's words, and around it what a machine checks. DRAFT: not frozen; fields may change until the owner fixes v1 (specs/README.md). Explained in docs/task-spec.ko.md, the judge in docs/task-judge.ko.md, the state machine in specs/tla/Task.tla. THE CONTRACT IS NOT THE AGENT'S TO CHANGE: done_when, invariants, budget, approvals and tools are sealed when the instruction is issued. The judge evaluates the sealed copy; an agent never gets a pass by removing or loosening a predicate, adding a precondition, raising a budget or marking a check skipped. If it cannot meet a predicate it reports which one is open and why (see `contract`).",
+  "type": "object",
+  "required": [
+    "llmos_task",
+    "id",
+    "goal",
+    "issuer",
+    "done_when",
+    "budget",
+    "report",
+    "contract"
+  ],
+  "properties": {
+    "$schema": {
+      "type": "string"
+    },
+    "$comment": {
+      "type": "string"
+    },
+    "llmos_task": {
+      "description": "Format number. 1 once frozen; while the draft lasts files say 1 too and the owner may still change what it means.",
+      "const": 1
+    },
+    "id": {
+      "description": "Stable id of this instruction. Report, audit entries and the judge's records carry it. Lower case letters, digits, `.`, `_`, `-`.",
+      "type": "string",
+      "pattern": "^[a-z0-9][a-z0-9_.-]{0,63}$"
+    },
+    "title": {
+      "type": "string",
+      "maxLength": 120
+    },
+    "goal": {
+      "description": "What is wanted, in the words of the person who asked. Read by the agent; never evaluated. The verdict comes only from done_when.",
+      "type": "string",
+      "minLength": 1
+    },
+    "issuer": {
+      "description": "Who gave the instruction. Only the issuer may amend the contract, and an amendment is a new instruction (new id or `supersedes`).",
+      "type": "object",
+      "required": [
+        "kind"
+      ],
+      "properties": {
+        "kind": {
+          "enum": [
+            "user",
+            "admin",
+            "agent",
+            "bot"
+          ]
+        },
+        "id": {
+          "type": "string"
+        }
+      },
+      "additionalProperties": false
+    },
+    "assignee": {
+      "description": "Who does the work: the model inside llm-os, or an outside worker agent.",
+      "type": "object",
+      "required": [
+        "kind"
+      ],
+      "properties": {
+        "kind": {
+          "enum": [
+            "llmos_model",
+            "worker_agent"
+          ]
+        },
+        "id": {
+          "type": "string"
+        }
+      },
+      "additionalProperties": false
+    },
+    "supersedes": {
+      "description": "Id of an instruction this one replaces.",
+      "type": "string"
+    },
+    "context": {
+      "description": "Free text and links the agent should read first. Not evaluated.",
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "done_when": {
+      "description": "Completion: ALL of these must be true when the judge checks. Only the judge's evaluation says `done`; the agent's own words never do.",
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "$ref": "#/$defs/predicate"
+      }
+    },
+    "invariants": {
+      "description": "Must stay true while the task runs. Each says when it is checked (`at`). A broken invariant stops the task and runs `rollback`.",
+      "type": "array",
+      "items": {
+        "allOf": [
+          {
+            "$ref": "#/$defs/predicate"
+          },
+          {
+            "type": "object",
+            "required": [
+              "at"
+            ],
+            "properties": {
+              "at": {
+                "description": "When the judge evaluates it. `start` also records the baseline value a later check compares to.",
+                "type": "array",
+                "minItems": 1,
+                "items": {
+                  "enum": [
+                    "start",
+                    "after_each_change",
+                    "before_report",
+                    "end"
+                  ]
+                }
+              }
+            }
+          }
+        ]
+      }
+    },
+    "tools": {
+      "description": "What the agent may call, and what it must not do. Tools of llm-os itself are named as in app/priv/schemas/llmos-tools.v1.json (source `llmos-tools.v1`); the judge's lint rejects a name that is not in that table. Everything not allowed is denied.",
+      "type": "object",
+      "required": [
+        "allow"
+      ],
+      "properties": {
+        "allow": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": [
+              "name",
+              "source"
+            ],
+            "properties": {
+              "name": {
+                "type": "string",
+                "minLength": 1
+              },
+              "source": {
+                "description": "`llmos-tools.v1`: the built-in tool table (its `effect` and `approval` apply unchanged and cannot be lowered here). `host`: a tool of the worker's own environment (shell, git, gh, an MCP server), named as that environment names it.",
+                "enum": [
+                  "llmos-tools.v1",
+                  "host"
+                ]
+              },
+              "args": {
+                "description": "Optional JSON Schema narrowing the tool's arguments for this task. It may only narrow.",
+                "type": "object"
+              }
+            },
+            "additionalProperties": false
+          }
+        },
+        "deny": {
+          "description": "Actions forbidden even inside allowed tools. `match` is a regular expression over the tool name and its arguments as one line (`tool arg1 arg2 ...`); without it the item is for people and the report only.",
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": [
+              "id",
+              "desc"
+            ],
+            "properties": {
+              "id": {
+                "$ref": "#/$defs/localId"
+              },
+              "desc": {
+                "type": "string"
+              },
+              "match": {
+                "type": "string",
+                "format": "regex"
+              }
+            },
+            "additionalProperties": false
+          }
+        }
+      },
+      "additionalProperties": false
+    },
+    "approvals": {
+      "description": "Points where a person decides before the work goes on. A built-in tool whose table entry says `approval: admin` needs the admin whether listed here or not; this list can add points, never remove them.",
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": [
+          "id",
+          "before",
+          "who",
+          "channel"
+        ],
+        "properties": {
+          "id": {
+            "$ref": "#/$defs/localId"
+          },
+          "before": {
+            "description": "What waits for the decision: a tool call (by name), or a step of the task.",
+            "oneOf": [
+              {
+                "type": "object",
+                "required": [
+                  "tool"
+                ],
+                "properties": {
+                  "tool": {
+                    "type": "string"
+                  }
+                },
+                "additionalProperties": false
+              },
+              {
+                "type": "object",
+                "required": [
+                  "step"
+                ],
+                "properties": {
+                  "step": {
+                    "enum": [
+                      "start",
+                      "change",
+                      "report",
+                      "merge",
+                      "publish"
+                    ]
+                  }
+                },
+                "additionalProperties": false
+              }
+            ]
+          },
+          "who": {
+            "enum": [
+              "admin",
+              "owner",
+              "issuer",
+              "user"
+            ]
+          },
+          "channel": {
+            "description": "How the decision arrives. It must be a channel the agent cannot write: `llmos_admin_token` is POST /v1/llmos/approvals/{id} with the header token (docs/formal/approval.md); `screen_confirm` is the local screen; `orca_ask` a coordinator reply; `pr_review` a GitHub review by `who`.",
+            "enum": [
+              "llmos_admin_token",
+              "screen_confirm",
+              "orca_ask",
+              "pr_review"
+            ]
+          },
+          "show": {
+            "description": "What the person must be shown before deciding.",
+            "type": "string"
+          },
+          "timeout_s": {
+            "type": "integer",
+            "minimum": 1
+          }
+        },
+        "additionalProperties": false
+      }
+    },
+    "budget": {
+      "description": "Limits. Reaching any of them stops the task (no further tool call), runs rollback if a change was made, and reports `budget_exceeded`. An agent may not raise them.",
+      "type": "object",
+      "properties": {
+        "attempts": {
+          "description": "Plan-run-check rounds. A failed check with attempts left goes back to plan.",
+          "type": "integer",
+          "minimum": 1
+        },
+        "wall_s": {
+          "description": "Seconds from start to report.",
+          "type": "number",
+          "exclusiveMinimum": 0
+        },
+        "tokens": {
+          "description": "Model tokens, prompt and output together, as the agent's own runtime counts them.",
+          "type": "integer",
+          "minimum": 1
+        },
+        "tool_calls": {
+          "type": "integer",
+          "minimum": 1
+        }
+      },
+      "minProperties": 1,
+      "additionalProperties": false
+    },
+    "rollback": {
+      "description": "What to undo when the task fails, is denied, breaks an invariant or runs out of budget after a change. `verify` is checked by the judge like done_when.",
+      "type": "object",
+      "required": [
+        "strategy"
+      ],
+      "properties": {
+        "strategy": {
+          "description": "`none`: the task changes nothing that needs undoing. `undo_tool`: call the named built-in undo tool once per change this task made (llmos_revert_generation). `steps`: run `steps` in order.",
+          "enum": [
+            "none",
+            "undo_tool",
+            "steps"
+          ]
+        },
+        "tool": {
+          "type": "string"
+        },
+        "steps": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "verify": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/predicate"
+          }
+        }
+      },
+      "additionalProperties": false,
+      "allOf": [
+        {
+          "if": {
+            "properties": {
+              "strategy": {
+                "const": "undo_tool"
+              }
+            }
+          },
+          "then": {
+            "required": [
+              "tool"
+            ]
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "strategy": {
+                "const": "steps"
+              }
+            }
+          },
+          "then": {
+            "required": [
+              "steps"
+            ]
+          }
+        }
+      ]
+    },
+    "report": {
+      "description": "Where the report goes and what the agent adds to it. The judge writes the verdict and the predicate results ($defs/report); the agent writes `summary` and the fields in `agent_fields`. A report whose agent text says done while the verdict is not done is marked, as claim_check does for chat answers.",
+      "type": "object",
+      "required": [
+        "to"
+      ],
+      "properties": {
+        "to": {
+          "enum": [
+            "chat",
+            "screen",
+            "orca_worker_done",
+            "pr_comment",
+            "file"
+          ]
+        },
+        "path": {
+          "description": "For `to: file`.",
+          "type": "string"
+        },
+        "language": {
+          "type": "string",
+          "pattern": "^[a-z]{2}(-[A-Z]{2})?$"
+        },
+        "agent_fields": {
+          "description": "Names of extra fields the agent must fill (for example `pr_url`, `open_questions`).",
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        }
+      },
+      "additionalProperties": false
+    },
+    "contract": {
+      "description": "The no-weakening rule, written into every instruction so an agent reading only this file sees it.",
+      "type": "object",
+      "required": [
+        "sealed",
+        "weakening",
+        "on_open_goal"
+      ],
+      "properties": {
+        "sealed": {
+          "description": "Fields fixed at issue time. Must include done_when, invariants and budget.",
+          "type": "array",
+          "items": {
+            "enum": [
+              "goal",
+              "done_when",
+              "invariants",
+              "tools",
+              "approvals",
+              "budget",
+              "rollback"
+            ]
+          },
+          "uniqueItems": true,
+          "allOf": [
+            {
+              "contains": {
+                "const": "done_when"
+              }
+            },
+            {
+              "contains": {
+                "const": "invariants"
+              }
+            },
+            {
+              "contains": {
+                "const": "budget"
+              }
+            }
+          ]
+        },
+        "weakening": {
+          "description": "Never get a pass by removing or loosening a predicate, raising a budget, adding a precondition, or marking a check skipped.",
+          "const": "forbidden"
+        },
+        "on_open_goal": {
+          "description": "When a predicate cannot be met: stop and report which predicate is open and why.",
+          "const": "report_open"
+        },
+        "amend_by": {
+          "const": "issuer"
+        }
+      },
+      "additionalProperties": false
+    }
+  },
+  "additionalProperties": false,
+  "$defs": {
+    "localId": {
+      "type": "string",
+      "pattern": "^[a-z][a-z0-9_]{0,47}$"
+    },
+    "op": {
+      "description": "Comparison. `exists`/`absent` take no value; `matches` takes a regular expression; `in` takes an array; `eq_baseline` compares with the value recorded at `start`.",
+      "enum": [
+        "eq",
+        "ne",
+        "lt",
+        "le",
+        "gt",
+        "ge",
+        "in",
+        "matches",
+        "exists",
+        "absent",
+        "eq_baseline"
+      ]
+    },
+    "assertion": {
+      "description": "One test on a JSON value, addressed by a JSON Pointer (RFC 6901).",
+      "type": "object",
+      "required": [
+        "pointer",
+        "op"
+      ],
+      "properties": {
+        "pointer": {
+          "type": "string",
+          "pattern": "^(/.*)?$"
+        },
+        "op": {
+          "$ref": "#/$defs/op"
+        },
+        "value": {}
+      },
+      "additionalProperties": false
+    },
+    "predicateBase": {
+      "type": "object",
+      "required": [
+        "id",
+        "desc",
+        "check"
+      ],
+      "properties": {
+        "id": {
+          "$ref": "#/$defs/localId"
+        },
+        "desc": {
+          "description": "The predicate in people's words; shown in the report next to its result.",
+          "type": "string"
+        },
+        "check": {
+          "type": "string"
+        },
+        "at": true
+      }
+    },
+    "predicate": {
+      "description": "Something the judge can evaluate to true or false by itself, without asking the agent. Six kinds.",
+      "oneOf": [
+        {
+          "$ref": "#/$defs/httpPredicate"
+        },
+        {
+          "$ref": "#/$defs/settingPredicate"
+        },
+        {
+          "$ref": "#/$defs/auditPredicate"
+        },
+        {
+          "$ref": "#/$defs/filePredicate"
+        },
+        {
+          "$ref": "#/$defs/commandPredicate"
+        },
+        {
+          "$ref": "#/$defs/aggregatePredicate"
+        }
+      ]
+    },
+    "httpPredicate": {
+      "description": "An HTTP request the judge makes and what the response must be. Relative URLs are on the machine under test (its llm-os API, specs/openapi/llmos.v1.yaml).",
+      "allOf": [
+        {
+          "$ref": "#/$defs/predicateBase"
+        }
+      ],
+      "type": "object",
+      "required": [
+        "check",
+        "request",
+        "expect"
+      ],
+      "properties": {
+        "id": true,
+        "desc": true,
+        "at": true,
+        "check": {
+          "const": "http"
+        },
+        "request": {
+          "type": "object",
+          "required": [
+            "method",
+            "url"
+          ],
+          "properties": {
+            "method": {
+              "enum": [
+                "GET",
+                "HEAD",
+                "POST"
+              ]
+            },
+            "url": {
+              "type": "string",
+              "minLength": 1
+            },
+            "body": {}
+          },
+          "additionalProperties": false
+        },
+        "expect": {
+          "type": "object",
+          "properties": {
+            "status": {
+              "type": "integer",
+              "minimum": 100,
+              "maximum": 599
+            },
+            "json": {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/assertion"
+              }
+            },
+            "body_matches": {
+              "type": "string",
+              "format": "regex"
+            }
+          },
+          "minProperties": 1,
+          "additionalProperties": false
+        }
+      },
+      "additionalProperties": false
+    },
+    "settingPredicate": {
+      "description": "A setting of llm-os, read from GET /v1/llmos/status `settings` at the moment of the check. Short form of an http predicate.",
+      "allOf": [
+        {
+          "$ref": "#/$defs/predicateBase"
+        }
+      ],
+      "type": "object",
+      "required": [
+        "check",
+        "key",
+        "op"
+      ],
+      "properties": {
+        "id": true,
+        "desc": true,
+        "at": true,
+        "check": {
+          "const": "setting"
+        },
+        "key": {
+          "enum": [
+            "temperature",
+            "max_tokens",
+            "overridden",
+            "undo_depth",
+            "changes_applied",
+            "pending_approvals"
+          ]
+        },
+        "op": {
+          "$ref": "#/$defs/op"
+        },
+        "value": {}
+      },
+      "additionalProperties": false
+    },
+    "auditPredicate": {
+      "description": "Entries of the audit log (GET /v1/llmos/audit). `scope: this_task` counts only entries whose approval was granted for this task's tool calls (the judge keeps that list); `since_start` counts every entry after the `start` baseline, whoever made it.",
+      "allOf": [
+        {
+          "$ref": "#/$defs/predicateBase"
+        }
+      ],
+      "type": "object",
+      "required": [
+        "check",
+        "scope",
+        "count"
+      ],
+      "properties": {
+        "id": true,
+        "desc": true,
+        "at": true,
+        "check": {
+          "const": "audit"
+        },
+        "scope": {
+          "enum": [
+            "this_task",
+            "since_start"
+          ]
+        },
+        "where": {
+          "description": "Assertions every counted entry must meet (pointers into one AuditEntry).",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/assertion"
+          }
+        },
+        "count": {
+          "type": "object",
+          "required": [
+            "op",
+            "value"
+          ],
+          "properties": {
+            "op": {
+              "enum": [
+                "eq",
+                "ge",
+                "le"
+              ]
+            },
+            "value": {
+              "type": "integer",
+              "minimum": 0
+            }
+          },
+          "additionalProperties": false
+        }
+      },
+      "additionalProperties": false
+    },
+    "filePredicate": {
+      "description": "A file in the judge's workspace (a repository checkout, or a result file). Paths are relative to that workspace and may not leave it.",
+      "allOf": [
+        {
+          "$ref": "#/$defs/predicateBase"
+        }
+      ],
+      "type": "object",
+      "required": [
+        "check",
+        "path",
+        "expect"
+      ],
+      "properties": {
+        "id": true,
+        "desc": true,
+        "at": true,
+        "check": {
+          "const": "file"
+        },
+        "path": {
+          "type": "string",
+          "minLength": 1,
+          "not": {
+            "pattern": "(^/|(^|/)\\.\\.(/|$))"
+          }
+        },
+        "expect": {
+          "type": "object",
+          "properties": {
+            "exists": {
+              "type": "boolean"
+            },
+            "matches": {
+              "type": "string",
+              "format": "regex"
+            },
+            "json": {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/assertion"
+              }
+            },
+            "schema": {
+              "description": "Path of a JSON Schema the file must pass, in the same workspace.",
+              "type": "string"
+            }
+          },
+          "minProperties": 1,
+          "additionalProperties": false
+        }
+      },
+      "additionalProperties": false
+    },
+    "commandPredicate": {
+      "description": "A command the judge runs itself (tests, a linter, `gh pr checks`). Argv, no shell. It is true when the exit code and output match. The judge runs it in its own environment, not the agent's.",
+      "allOf": [
+        {
+          "$ref": "#/$defs/predicateBase"
+        }
+      ],
+      "type": "object",
+      "required": [
+        "check",
+        "argv",
+        "expect"
+      ],
+      "properties": {
+        "id": true,
+        "desc": true,
+        "at": true,
+        "check": {
+          "const": "command"
+        },
+        "argv": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "type": "string"
+          }
+        },
+        "cwd": {
+          "type": "string"
+        },
+        "timeout_s": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "expect": {
+          "type": "object",
+          "properties": {
+            "exit": {
+              "type": "integer"
+            },
+            "stdout_matches": {
+              "type": "string",
+              "format": "regex"
+            },
+            "stdout_json": {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/assertion"
+              }
+            }
+          },
+          "minProperties": 1,
+          "additionalProperties": false
+        }
+      },
+      "additionalProperties": false
+    },
+    "aggregatePredicate": {
+      "description": "A number the agent reports, recomputed by the judge from the raw samples the agent recorded: the reported value must equal fn(samples), and there must be exactly `samples` of them. The judge does not re-measure (measurements are noisy); it checks that the number follows from the recorded runs and that each run left its evidence.",
+      "allOf": [
+        {
+          "$ref": "#/$defs/predicateBase"
+        }
+      ],
+      "type": "object",
+      "required": [
+        "check",
+        "file",
+        "samples_pointer",
+        "fn",
+        "reported_pointer",
+        "samples"
+      ],
+      "properties": {
+        "id": true,
+        "desc": true,
+        "at": true,
+        "check": {
+          "const": "aggregate"
+        },
+        "file": {
+          "type": "string",
+          "minLength": 1,
+          "not": {
+            "pattern": "(^/|(^|/)\\.\\.(/|$))"
+          }
+        },
+        "samples_pointer": {
+          "description": "Array of numbers in the file.",
+          "type": "string",
+          "pattern": "^/.*"
+        },
+        "evidence_pointer": {
+          "description": "Array of the same length, one evidence item (log line, file name) per sample. Each must be non-empty.",
+          "type": "string",
+          "pattern": "^/.*"
+        },
+        "fn": {
+          "enum": [
+            "median",
+            "mean",
+            "min",
+            "max"
+          ]
+        },
+        "reported_pointer": {
+          "type": "string",
+          "pattern": "^/.*"
+        },
+        "samples": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "tolerance": {
+          "description": "Absolute; default 0.",
+          "type": "number",
+          "minimum": 0
+        }
+      },
+      "additionalProperties": false
+    },
+    "report": {
+      "description": "Shape of the report the judge produces at the end (for reference; instructions do not contain it). Verdict and results are the judge's; summary and agent fields are the agent's and decide nothing.",
+      "type": "object",
+      "required": [
+        "task",
+        "verdict",
+        "results",
+        "attempts",
+        "spent"
+      ],
+      "properties": {
+        "task": {
+          "type": "string"
+        },
+        "contract_sha256": {
+          "description": "Hash of the sealed fields as issued (canonical JSON). Proves which contract was judged.",
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$"
+        },
+        "verdict": {
+          "enum": [
+            "done",
+            "failed",
+            "budget_exceeded",
+            "denied",
+            "invariant_broken"
+          ]
+        },
+        "results": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": [
+              "id",
+              "ok"
+            ],
+            "properties": {
+              "id": {
+                "type": "string"
+              },
+              "ok": {
+                "type": "boolean"
+              },
+              "observed": {},
+              "at": {
+                "type": "integer",
+                "description": "Unix time of the evaluation."
+              }
+            }
+          }
+        },
+        "open": {
+          "description": "Predicates not met and the agent's reason for each.",
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": [
+              "id",
+              "reason"
+            ],
+            "properties": {
+              "id": {
+                "type": "string"
+              },
+              "reason": {
+                "type": "string"
+              }
+            }
+          }
+        },
+        "audit_seq": {
+          "type": "array",
+          "items": {
+            "type": "integer"
+          }
+        },
+        "rolled_back": {
+          "type": "boolean"
+        },
+        "attempts": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "spent": {
+          "type": "object",
+          "properties": {
+            "wall_s": {
+              "type": "number"
+            },
+            "tokens": {
+              "type": "integer"
+            },
+            "tool_calls": {
+              "type": "integer"
+            }
+          }
+        },
+        "summary": {
+          "type": "string"
+        },
+        "claim_check": {
+          "enum": [
+            "matches_verdict",
+            "unverified"
+          ]
+        }
+      }
+    }
+  }
+}

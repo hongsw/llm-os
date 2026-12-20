@@ -1,0 +1,80 @@
+{
+  "$schema": "../llmos-task.v1.schema.json",
+  "llmos_task": 1,
+  "id": "measure.ttft-median-3",
+  "title": "첫 토큰 시간 3회 중앙값",
+  "goal": "이 기계의 첫 토큰 시간(TTFT)을 3번 재서 중앙값을 알려 줘. 설정은 건드리지 마.",
+  "issuer": {"kind": "admin"},
+  "assignee": {"kind": "worker_agent"},
+  "context": [
+    "TTFT 정의: docs/EVAL.md 3.2 '요청부터 첫 글자 표시까지'. 스트리밍 요청에서 첫 비어 있지 않은 delta를 받은 시각으로 잰다(scripts/chat-test.py의 ttft_s).",
+    "결과 파일 형식: {machine, model, prompt, unit: \"s\", samples: [3개], evidence: [3개, 실행마다 그 실행의 출력 한 줄], median}."
+  ],
+  "done_when": [
+    {
+      "id": "result_file_shape",
+      "desc": "결과 파일이 있고 기계·모델·단위가 적혀 있다",
+      "check": "file",
+      "path": "results/ttft-median-3.json",
+      "expect": {
+        "json": [
+          {"pointer": "/machine", "op": "exists"},
+          {"pointer": "/model", "op": "exists"},
+          {"pointer": "/unit", "op": "eq", "value": "s"}
+        ]
+      }
+    },
+    {
+      "id": "median_follows_from_samples",
+      "desc": "표본이 정확히 3개이고, 실행마다 증거가 있으며, 보고한 중앙값이 그 표본의 중앙값이다",
+      "check": "aggregate",
+      "file": "results/ttft-median-3.json",
+      "samples_pointer": "/samples",
+      "evidence_pointer": "/evidence",
+      "fn": "median",
+      "reported_pointer": "/median",
+      "samples": 3,
+      "tolerance": 0.005
+    }
+  ],
+  "invariants": [
+    {
+      "id": "machine_up",
+      "desc": "측정 대상이 살아 있다",
+      "check": "http",
+      "request": {"method": "GET", "url": "/healthz"},
+      "expect": {"status": 200},
+      "at": ["start", "end"]
+    },
+    {
+      "id": "settings_untouched",
+      "desc": "측정하는 동안 이 기계의 설정 변경이 하나도 없다(누가 했든)",
+      "check": "audit",
+      "scope": "since_start",
+      "count": {"op": "eq", "value": 0},
+      "at": ["end"]
+    }
+  ],
+  "tools": {
+    "allow": [
+      {"name": "python3", "source": "host"},
+      {"name": "curl", "source": "host"},
+      {"name": "llmos_model", "source": "llmos-tools.v1"},
+      {"name": "llmos_uptime", "source": "llmos-tools.v1"}
+    ],
+    "deny": [
+      {"id": "no_setting_change", "desc": "생성 설정을 바꾸지 않는다", "match": "^(llmos_set_generation|llmos_revert_generation)\\b"},
+      {"id": "no_setup_post", "desc": "설정 화면 API를 쓰지 않는다", "match": "POST .*/v1/llmos/setup"},
+      {"id": "no_made_up_samples", "desc": "실행하지 않은 표본을 적지 않는다. 실패한 실행은 버리지 말고 보고한다"}
+    ]
+  },
+  "budget": {"attempts": 3, "wall_s": 900, "tool_calls": 20},
+  "rollback": {"strategy": "none"},
+  "report": {"to": "file", "path": "results/ttft-median-3.report.json", "language": "ko", "agent_fields": ["command", "environment"]},
+  "contract": {
+    "sealed": ["goal", "done_when", "invariants", "tools", "budget"],
+    "weakening": "forbidden",
+    "on_open_goal": "report_open",
+    "amend_by": "issuer"
+  }
+}
