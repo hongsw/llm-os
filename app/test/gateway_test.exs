@@ -770,6 +770,18 @@ defmodule LlmOs.GatewayTest do
       assert %{"temperature" => nil, "changes_applied" => 0} = settings(port)
     end
 
+    test "after a denial the machine answers, in the question's language", %{port: port} do
+      change_gateway()
+      id = JSON.decode!(ask(port, "기본 temperature를 바꿔 줘").body)["llmos"]["approval"]["id"]
+      assert_received {:round, _}
+      res = decide(port, id, "deny")
+      assert res.status == 200
+      content = hd(JSON.decode!(res.body)["choices"])["message"]["content"]
+      assert content =~ ~r/\A관리자가 이 변경을 거절했습니다. 아무것도 바뀌지 않았습니다:\n- temperature/
+      # The model is not asked to word the denial.
+      refute_received {:round, _}
+    end
+
     test "without an admin token nothing can be approved", %{port: port} do
       change_gateway("")
       id = JSON.decode!(ask(port, "set it").body)["llmos"]["approval"]["id"]
