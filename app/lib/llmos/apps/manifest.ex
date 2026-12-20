@@ -22,11 +22,19 @@ defmodule LlmOs.Apps.Manifest do
   """
 
   @contract 1
-  @id ~r/\A[a-z][a-z0-9_]{0,31}\z/
-  @kinds ~w(otp exec screen)
+
+  # The contract itself: priv/schemas/llmos-app.v1.schema.json. Read at
+  # compile time, so the release carries no extra file and a broken schema
+  # fails the build.
+  @schema_path Path.expand("../../../priv/schemas/llmos-app.v1.schema.json", __DIR__)
+  @external_resource @schema_path
+  @schema LlmOs.Schema.load!(@schema_path)
 
   @doc "The contract version this llm-os implements (`llmos_app` in the manifest)."
   def contract, do: @contract
+
+  @doc "The JSON Schema of the manifest (decoded)."
+  def schema, do: @schema
 
   @doc "Reads `<dir>/llmos-app.json` and checks it."
   def read(dir) do
@@ -51,103 +59,62 @@ defmodule LlmOs.Apps.Manifest do
   end
 
   @doc """
-  Checks a decoded manifest. `dir` is the package directory; the id must be
-  its name, so that one id is one directory.
+  Checks a decoded manifest: first against the schema, then the two rules a
+  schema cannot say (the id is the directory name, paths stay inside the
+  package). `dir` is the package directory. `{:error, reason}` names every
+  field that is wrong.
   """
   def parse(m, dir) do
-    with :ok <- contract(m["llmos_app"]),
-         {:ok, id} <- id(m["id"], dir),
-         {:ok, kind} <- kind(m["kind"]),
-         {:ok, otp} <- otp(kind, m["otp"]),
-         {:ok, exec} <- exec(kind, m["exec"], dir),
-         {:ok, screen} <- screen(kind, m["screen"], dir),
-         :ok <- bool(m, "expose") do
-      {:ok,
-       %{
-         id: id,
-         name: str(m["name"]) || id,
-         version: str(m["version"]) || "0",
-         kind: kind,
-         otp: otp,
-         exec: exec,
-         screen: screen,
-         expose: m["expose"] == true,
-         license: str(m["license"]),
-         dir: dir
-       }}
+    with :ok <- LlmOs.Schema.validate_text(@schema, m),
+         :ok <- same_as_dir(m["id"], dir) do
+      kind = String.to_atom(m["kind"])
+
+      with {:ok, exec} <- exec(kind, m["exec"], dir),
+           {:ok, screen} <- screen(m["screen"], dir) do
+        {:ok,
+         %{
+           id: m["id"],
+           name: str(m["name"]) || m["id"],
+           version: str(m["version"]) || "0",
+           kind: kind,
+           otp: otp(kind, m["otp"]),
+           exec: exec,
+           screen: screen,
+           expose: m["expose"] == true,
+           license: str(m["license"]),
+           dir: dir
+         }}
+      end
     end
   end
 
-  defp contract(@contract), do: :ok
-  defp contract(nil), do: {:error, "llmos_app is missing (this llm-os implements #{@contract})"}
+  defp same_as_dir(id, dir) do
+    if dir != nil and Path.basename(dir) != id,
+      do: {:error, "id #{id} differs from the directory name #{Path.basename(dir)}"},
+      else: :ok
+  end
 
-  defp contract(v),
-    do: {:error, "llmos_app #{inspect(v)} is not supported (this llm-os implements #{@contract})"}
+  defp otp(:otp, o),
+    do: %{app: String.to_atom(o["app"]), plug: o["plug"] && Module.concat([o["plug"]])}
 
-  defp id(id, dir) when is_binary(id) do
-    cond do
-      not Regex.match?(@id, id) ->
-        {:error, "id must match #{Regex.source(@id)}"}
+  defp otp(_, _), do: nil
 
-      dir != nil and Path.basename(dir) != id ->
-        {:error, "id #{id} differs from the directory name #{Path.basename(dir)}"}
-
-      true ->
-        {:ok, id}
+  defp exec(:exec, e, dir) do
+    with {:ok, path} <- inside(dir, e["path"], "exec.path"),
+         {:ok, loader} <- optional_inside(dir, e["loader"], "exec.loader") do
+      {:ok, %{path: path, args: e["args"] || [], loader: loader}}
     end
   end
 
-  defp id(_, _), do: {:error, "id is missing"}
-
-  defp kind(k) when k in @kinds, do: {:ok, String.to_atom(k)}
-  defp kind(k), do: {:error, "kind must be one of #{Enum.join(@kinds, ", ")}, got #{inspect(k)}"}
-
-  defp otp(:otp, %{"app" => app} = o) when is_binary(app) do
-    cond do
-      not Regex.match?(~r/\A[a-z][a-z0-9_]*\z/, app) ->
-        {:error, "otp.app must be an OTP application name"}
-
-      o["plug"] != nil and
-          not (is_binary(o["plug"]) and Regex.match?(~r/\A[A-Z][A-Za-z0-9_.]*\z/, o["plug"])) ->
-        {:error, "otp.plug must be an Elixir module name"}
-
-      true ->
-        {:ok, %{app: String.to_atom(app), plug: o["plug"] && Module.concat([o["plug"]])}}
-    end
-  end
-
-  defp otp(:otp, _), do: {:error, "otp.app is missing"}
-  defp otp(_, _), do: {:ok, nil}
-
-  defp exec(:exec, %{"path" => p} = e, dir) when is_binary(p) do
-    args = e["args"] || []
-
-    with {:ok, path} <- inside(dir, p, "exec.path"),
-         {:ok, loader} <- optional_inside(dir, e["loader"], "exec.loader"),
-         true <-
-           (is_list(args) and Enum.all?(args, &is_binary/1)) ||
-             {:error, "exec.args must be a list of strings"} do
-      {:ok, %{path: path, args: args, loader: loader}}
-    end
-  end
-
-  defp exec(:exec, _, _), do: {:error, "exec.path is missing"}
   defp exec(_, _, _), do: {:ok, nil}
 
-  defp screen(kind, nil, _) when kind != :screen, do: {:ok, nil}
-  defp screen(_, nil, _), do: {:error, "screen is missing"}
+  defp screen(nil, _), do: {:ok, nil}
 
-  defp screen(_, %{"assets" => assets} = s, dir) when is_binary(assets) do
-    with {:ok, a} <- inside(dir, assets, "screen.assets"),
+  defp screen(s, dir) do
+    with {:ok, a} <- inside(dir, s["assets"], "screen.assets"),
          {:ok, aot} <- optional_inside(dir, s["aot"], "screen.aot") do
       {:ok, %{assets: a, aot: aot}}
     end
-  end
-
-  defp screen(_, _, _), do: {:error, "screen.assets is missing"}
-
-  defp bool(m, k) do
-    if m[k] in [nil, true, false], do: :ok, else: {:error, "#{k} must be true or false"}
   end
 
   defp optional_inside(_dir, nil, _what), do: {:ok, nil}

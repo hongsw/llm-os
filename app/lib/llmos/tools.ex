@@ -31,35 +31,47 @@ defmodule LlmOs.Tools do
      "Undoes the last approved change of the default temperature and max_tokens, back to the values before it. Use it when the user asks to undo, revert or go back on a settings change. An administrator must approve it first; until then nothing has changed."}
   ]
 
-  @change ["llmos_set_generation", "llmos_revert_generation"]
+  # Name, effect, approval and argument schema of each tool:
+  # priv/schemas/llmos-tools.v1.json, checked against its own schema at
+  # compile time. The descriptions above stay here; the two lists must name
+  # the same tools in the same order.
+  @spec_dir Path.expand("../../priv/schemas", __DIR__)
+  @spec_path Path.join(@spec_dir, "llmos-tools.v1.json")
+  @spec_schema_path Path.join(@spec_dir, "llmos-tools.v1.schema.json")
+  @external_resource @spec_path
+  @external_resource @spec_schema_path
+  @spec_schema LlmOs.Schema.load!(@spec_schema_path)
+  @spec_doc @spec_path |> File.read!() |> JSON.decode!()
 
-  @params %{
-    "llmos_set_generation" => %{
-      "type" => "object",
-      "properties" => %{
-        "temperature" => %{
-          "type" => "number",
-          "description" =>
-            "New default sampling temperature, 0 to 2. Only if the user asked to change the temperature"
-        },
-        "max_tokens" => %{
-          "type" => "integer",
-          "description" =>
-            "New default maximum answer length in tokens, 1 to 4096. Only if the user asked to change the answer length or max_tokens"
-        }
-      },
-      "required" => []
-    }
-  }
+  case LlmOs.Schema.validate_text(@spec_schema, @spec_doc) do
+    :ok -> :ok
+    {:error, msg} -> raise CompileError, description: "llmos-tools.v1.json: " <> msg
+  end
 
-  @no_params %{"type" => "object", "properties" => %{}, "required" => []}
+  for t <- @spec_doc["tools"], do: LlmOs.Schema.check!(t["arguments"])
+  for {_, s} <- @spec_doc["inputs"], do: LlmOs.Schema.check!(s)
 
-  @max_tokens_limit 4096
+  if Enum.map(@spec_doc["tools"], & &1["name"]) != Enum.map(@tools, &elem(&1, 0)) do
+    raise CompileError,
+      description: "llmos-tools.v1.json and LlmOs.Tools descriptions name different tools"
+  end
+
+  @table Map.new(@spec_doc["tools"], &{&1["name"], &1})
+  @inputs @spec_doc["inputs"]
+
+  @change for t <- @spec_doc["tools"], t["approval"] == "admin", do: t["name"]
+
 
   @names for {n, _} <- @tools, do: n
 
   @doc "Names of the built-in tools, in their fixed order."
   def names, do: @names
+
+  @doc "The tool table (`priv/schemas/llmos-tools.v1.json`), decoded."
+  def spec, do: @spec_doc
+
+  @doc "The table's own schema (`llmos-tools.v1.schema.json`), decoded."
+  def spec_schema, do: @spec_schema
 
   def builtin?(name), do: name in @names
 
@@ -74,7 +86,7 @@ defmodule LlmOs.Tools do
         "function" => %{
           "name" => name,
           "description" => desc,
-          "parameters" => Map.get(@params, name, @no_params)
+          "parameters" => for_model(@table[name]["arguments"])
         }
       }
     end
@@ -138,6 +150,27 @@ defmodule LlmOs.Tools do
         Enum.map_join(pairs, ", ", fn {k, v} -> JSON.encode!(k) <> ": " <> JSON.encode!(v) end) <>
         "}"
 
+  # What the model sees of an argument schema: its shape and words. Limits
+  # and `additionalProperties` are the machine's to check, and leaving them
+  # out keeps the prompt as it was measured in M4.
+  defp for_model(schema) do
+    schema
+    |> Map.take(["type", "description", "properties", "required"])
+    |> Map.update("properties", %{}, &Map.new(&1, fn {k, v} -> {k, for_model(v)} end))
+    |> then(&if(Map.has_key?(schema, "required"), do: &1, else: Map.delete(&1, "required")))
+    |> then(&if(Map.has_key?(schema, "properties"), do: &1, else: Map.delete(&1, "properties")))
+  end
+
+  @doc """
+  The request's `model` if it has the shape of a model id
+  (`inputs.request_model` of the tool table), else nil. The gateway's
+  `llmos_model` result shows it to the model, so a "model name" that
+  carries an instruction never gets there.
+  """
+  def request_model(m) do
+    if LlmOs.Schema.validate(@inputs["request_model"], m) == :ok, do: m
+  end
+
   # The tools take no arguments; an empty object (or nothing) is fine, a
   # malformed or non-object value is reported to the model rather than ignored.
   defp check_args(nil), do: :ok
@@ -163,14 +196,16 @@ defmodule LlmOs.Tools do
   """
   def prepare("llmos_set_generation", arguments) do
     with {:ok, raw} <- decode_args(arguments),
-         {:ok, args} <- generation_args(raw) do
+         {:ok, args} <- checked_args("llmos_set_generation", raw) do
+      args = normalize_generation(args)
       cur = LlmOs.Control.effective()
       {:ok, args, describe(cur, Map.merge(cur, args))}
     end
   end
 
   def prepare("llmos_revert_generation", arguments) do
-    with {:ok, _} <- decode_args(arguments) do
+    with {:ok, raw} <- decode_args(arguments),
+         {:ok, _} <- checked_args("llmos_revert_generation", raw) do
       case LlmOs.Control.revert_preview() do
         {:ok, before, after_} ->
           {:ok, %{}, "revert: " <> describe(before, after_)}
@@ -243,44 +278,37 @@ defmodule LlmOs.Tools do
 
   defp decode_args(_), do: {:error, "arguments must be a JSON object"}
 
-  defp generation_args(raw) do
-    raw = Map.reject(raw, fn {_, v} -> is_nil(v) end)
+  @doc """
+  Checks a change tool's decoded arguments against its schema in the tool
+  table. Absent and null are the same; a number written as a string ("0.2",
+  small models do this) counts as the number. `{:ok, args}` or
+  `{:error, message}` naming every wrong argument.
+  """
+  def checked_args(name, raw) do
+    schema = @table[name]["arguments"]
+    props = schema["properties"] || %{}
 
-    case Map.keys(raw) -- ["temperature", "max_tokens"] do
-      [] ->
-        with {:ok, t} <- temperature(raw["temperature"]),
-             {:ok, m} <- max_tokens(raw["max_tokens"]) do
-          args = Map.reject(%{"temperature" => t, "max_tokens" => m}, fn {_, v} -> is_nil(v) end)
+    args =
+      raw
+      |> Map.reject(fn {_, v} -> is_nil(v) end)
+      |> Map.new(fn {k, v} ->
+        if props[k]["type"] in ["number", "integer"] and is_binary(v),
+          do: {k, number(v) || v},
+          else: {k, v}
+      end)
 
-          if args == %{},
-            do: {:error, "give temperature and/or max_tokens"},
-            else: {:ok, args}
-        end
-
-      extra ->
-        {:error, "unknown arguments: #{Enum.join(extra, ", ")} (only temperature and max_tokens)"}
+    case LlmOs.Schema.validate_text(schema, args) do
+      :ok -> {:ok, args}
+      {:error, msg} -> {:error, "#{name}: " <> msg}
     end
   end
 
-  defp temperature(nil), do: {:ok, nil}
-
-  defp temperature(v) do
-    case number(v) do
-      n when is_number(n) and n >= 0 and n <= 2 -> {:ok, n * 1.0}
-      _ -> {:error, "temperature must be a number from 0 to 2"}
-    end
-  end
-
-  defp max_tokens(nil), do: {:ok, nil}
-
-  defp max_tokens(v) do
-    case number(v) do
-      n when is_number(n) and n == trunc(n) and n >= 1 and n <= @max_tokens_limit ->
-        {:ok, trunc(n)}
-
-      _ ->
-        {:error, "max_tokens must be a whole number from 1 to #{@max_tokens_limit}"}
-    end
+  defp normalize_generation(args) do
+    args
+    |> Map.new(fn
+      {"temperature", t} -> {"temperature", t * 1.0}
+      {"max_tokens", m} -> {"max_tokens", trunc(m)}
+    end)
   end
 
   # Small models write "0.2" as often as 0.2.
@@ -366,7 +394,7 @@ defmodule LlmOs.Tools do
 
       _ ->
         st = LlmOs.Gateway.status()
-        name = ctx[:model] || st.model["name"]
+        name = request_model(ctx[:model]) || st.model["name"]
 
         [
           {"summary",
