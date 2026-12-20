@@ -98,15 +98,19 @@ defmodule LlmOs.ToolLoop do
   answer is `note` (the machine's words, in the conversation's language)
   and the denied changes, as with the approval request. A model told "denied"
   had answered "changed" anyway (docs/gates/m4-injection.md). Nothing of the
-  parked turn runs, read tools included.
+  parked turn runs, read tools included. `why` is the record's `approval`
+  label and the reason the model reads (a task's contract can refuse a call
+  too, `LlmOs.Task`).
   """
-  def deny(%{loop: st, reply: r, plan: plan} = parked, note) do
+  def deny(parked, note, why \\ {"denied", "an administrator denied this change; nothing was changed"})
+
+  def deny(%{loop: st, reply: r, plan: plan} = parked, note, {label, reason}) do
     denied =
       for {_id, name, args, step} <- plan do
         {msg, summary} =
           case step do
             {:change, _, summary} ->
-              {"an administrator denied this change; nothing was changed", summary}
+              {reason, summary}
 
             {:invalid, m} ->
               {m, nil}
@@ -123,7 +127,7 @@ defmodule LlmOs.ToolLoop do
           result: %{"error" => msg}
         }
 
-        if summary, do: Map.put(rec, :approval, "denied"), else: rec
+        if summary, do: Map.put(rec, :approval, label), else: rec
       end
 
     text = note <> "\n" <> Enum.map_join(asks(parked), "\n", &("- " <> &1.summary))
@@ -175,6 +179,11 @@ defmodule LlmOs.ToolLoop do
   def asks(%{plan: plan}) do
     for {_id, name, args, {:change, _, summary}} <- plan,
         do: %{name: name, arguments: args, summary: summary}
+  end
+
+  @doc "The prepared change calls of a parked turn: `[{name, args}]` (args as they will be applied)."
+  def changes(%{plan: plan}) do
+    for {_id, name, _args, {:change, a, _}} <- plan, do: {name, a}
   end
 
   @doc "Tokens used so far by a parked loop, its stopped turn included."
@@ -236,7 +245,9 @@ defmodule LlmOs.ToolLoop do
               {:error, msg, nil}
 
             {{:change, a, _}, :approve} ->
-              meta = if st.ctx[:approval], do: %{"approval" => st.ctx[:approval]}, else: %{}
+              meta =
+                %{"approval" => st.ctx[:approval], "task_id" => st.ctx[:task_id]}
+                |> Map.reject(fn {_, v} -> is_nil(v) end)
 
               case Tools.apply_change(name, a, meta) do
                 {:ok, v, seq} -> {:ok, v, {"approved", seq}}

@@ -10,6 +10,10 @@ defmodule LlmOs.Router do
       GET  /v1/llmos/tools         the built-in tools a request can name
       POST /v1/llmos/approvals/:id approve or deny a change a tool asked for
       GET  /v1/llmos/audit         the changes this machine made since boot
+      GET  /v1/llmos/tasks         tasks and their verdicts (LlmOs.Task)
+      POST /v1/llmos/tasks         submit a task; local socket or admin token
+      GET  /v1/llmos/tasks/:id     one task, its results and report
+      POST /v1/llmos/tasks/:id/hand_in  the agent asks the judge to check
       GET  /v1/llmos/setup         the backend choice (LlmOs.SetupApi)
       POST /v1/llmos/setup         change it; local socket or admin token
       GET  /v1/llmos/apps          the apps on this machine (LlmOs.Apps)
@@ -31,6 +35,13 @@ defmodule LlmOs.Router do
 
   Requests that leave out `temperature` or `max_tokens` get the machine's
   current defaults (`LlmOs.Control`).
+
+  Tasks (`LlmOs.Task`, docs/task-judge.ko.md): a chat request may name a
+  task (`"llmos": {"task_id": ...}`); its built-in tools are then limited to
+  what the task allows, its changes are written to the audit log with the
+  task's id, and the judge decides when the agent hands in. An approved
+  turn of change tools without a task gets one the machine writes from the
+  tool table, and the answer carries its verdict (`llmos.task`).
 
   The `/v1` routes are served by the built-in engine or, in gateway mode, by
   an upstream server: see `LlmOs.Upstream` for the boot settings.
@@ -93,6 +104,56 @@ defmodule LlmOs.Router do
   get "/v1/llmos/audit" do
     %{entries: e, dropped: d} = LlmOs.Control.audit()
     json(conn, 200, %{object: "list", data: e, dropped: d})
+  end
+
+  get "/v1/llmos/tasks" do
+    json(conn, 200, %{object: "list", data: LlmOs.Task.list()})
+  end
+
+  # The issuer's act: the machine's own screen, or the administrator.
+  post "/v1/llmos/tasks" do
+    with {:ok, body, conn} <- read_all(conn),
+         {:ok, %{} = i} <- decode(body),
+         :ok <- if(local?(conn), do: :ok, else: admin_ok(conn, :approve)) do
+      case LlmOs.Task.submit(i) do
+        {:ok, view} ->
+          json(conn, 201, view)
+
+        {:error, errs} ->
+          json(conn, 400, %{
+            error: %{
+              message: "invalid task instruction: " <> Enum.join(errs, "; "),
+              type: "invalid_request_error",
+              details: errs
+            }
+          })
+      end
+    else
+      {:ok, _not_a_map} -> error(conn, 400, "request body must be a JSON object", "invalid_request_error")
+      {:error, status, msg, type} -> error(conn, status, msg, type)
+      {:error, msg} -> error(conn, 400, msg, "invalid_request_error")
+    end
+  end
+
+  get "/v1/llmos/tasks/:id" do
+    case LlmOs.Task.view_of(id) do
+      nil -> error(conn, 404, "no task #{id}", "not_found")
+      view -> json(conn, 200, view)
+    end
+  end
+
+  # The agent asks for the verdict. Its summary decides nothing.
+  post "/v1/llmos/tasks/:id/hand_in" do
+    with {:ok, body, conn} <- read_all(conn),
+         {:ok, %{} = b} <- decode(if(body == "", do: "{}", else: body)),
+         {:ok, view} <- LlmOs.Task.hand_in(id, str(b["summary"]), map(b["agent_fields"])) do
+      json(conn, 200, view)
+    else
+      {:ok, _not_a_map} -> error(conn, 400, "request body must be a JSON object", "invalid_request_error")
+      {:error, 404, msg} -> error(conn, 404, msg, "not_found")
+      {:error, 409, msg} -> error(conn, 409, msg, "task_state")
+      {:error, msg} -> error(conn, 400, msg, "invalid_request_error")
+    end
   end
 
   post "/v1/llmos/approvals/:id" do
@@ -187,8 +248,20 @@ defmodule LlmOs.Router do
       req = if is_list(messages), do: Map.put(req, "messages", messages), else: req
       req = LlmOs.Control.fill(req)
       conn = put_resp_header(conn, "x-llmos-lang", lang)
+      task = task_id(req)
 
-      if gateway?(), do: LlmOs.Gateway.chat(conn, req), else: builtin_chat(conn, req)
+      case if(task, do: LlmOs.Task.begin_chat(task), else: :ok) do
+        :ok ->
+          req = req |> restrict_tools(task) |> Map.delete("llmos")
+          conn = put_private(conn, :llmos_task, task)
+          if gateway?(), do: LlmOs.Gateway.chat(conn, req), else: builtin_chat(conn, req)
+
+        {:error, 404, msg} ->
+          error(conn, 404, msg, "not_found")
+
+        {:error, status, msg} ->
+          error(conn, status, msg, "task_state")
+      end
     else
       {:ok, _not_a_map} ->
         error(conn, 400, "request body must be a JSON object", "invalid_request_error")
@@ -201,6 +274,32 @@ defmodule LlmOs.Router do
   match _ do
     error(conn, 404, "no such route", "not_found")
   end
+
+  defp task_id(%{"llmos" => %{"task_id" => id}}) when is_binary(id), do: id
+  defp task_id(_), do: nil
+
+  # A task's request offers only the built-in tools the task allows.
+  defp restrict_tools(req, nil), do: req
+
+  defp restrict_tools(%{"tools" => tools} = req, task) when is_list(tools) do
+    allowed = LlmOs.Task.allowed_tools(task)
+
+    Map.put(
+      req,
+      "tools",
+      Enum.reject(tools, fn
+        %{"function" => %{"name" => n}} -> LlmOs.Tools.builtin?(n) and n not in allowed
+        _ -> false
+      end)
+    )
+  end
+
+  defp restrict_tools(req, _), do: req
+
+  defp str(s) when is_binary(s), do: s
+  defp str(_), do: nil
+  defp map(%{} = m), do: m
+  defp map(_), do: nil
 
   # With tools the hint goes into a system message (LlmOs.Lang.apply_tool_hint/2):
   # in the user turn it kept the models from calling them. The built-in
@@ -317,46 +416,171 @@ defmodule LlmOs.Router do
   # extra_llmos)` writes a finished answer; a parked loop is stored with it
   # so that the approval request can answer the same way.
   def tool_outcome(conn, req, outcome, reply) do
+    task = conn.private[:llmos_task]
+    derived? = conn.private[:llmos_task_derived] == true
+
     case outcome do
       {:ok, result} ->
         lang = conn |> get_resp_header("x-llmos-lang") |> List.first() || "en"
-        {result, extra} = check_claims(req, result, lang)
+        view = task && finish_turn(conn, task, derived?, result)
+        {result, extra} = check_claims(req, result, lang, if(derived?, do: view))
+        extra = if view, do: Map.put(extra, "task", brief(view)), else: extra
         reply.(conn, req, result, extra)
 
       {:approval, parked} ->
-        asks = LlmOs.ToolLoop.asks(parked)
-        lang = conn |> get_resp_header("x-llmos-lang") |> List.first() || "en"
-        id = LlmOs.Control.park(%{parked: parked, req: req, reply: reply, lang: lang})
-        executed = LlmOs.ToolLoop.executed(parked)
+        # A derived task covers one approved turn: hand it in before the next.
+        if task && derived?, do: LlmOs.Task.hand_in(task)
 
-        # After an approved change in the same request, "nothing has changed
-        # yet" would be false: say that the earlier change was made.
-        text =
-          if Enum.any?(executed, &(&1[:approval] == "approved" and &1.ok)),
-            do: LlmOs.Lang.strings(lang)["approval_needed_more"],
-            else: LlmOs.Lang.strings(lang)["approval_needed"]
+        task_now = if derived?, do: nil, else: task
+        explicit_reads(conn, task_now, LlmOs.ToolLoop.executed(parked))
 
-        text = text <> "\n" <> Enum.map_join(asks, "\n", &("- " <> &1.summary))
+        case task_now && refused(task_now, parked) do
+          reason when is_binary(reason) ->
+            LlmOs.Task.account(task_now, 1, 0)
+            lang = conn |> get_resp_header("x-llmos-lang") |> List.first() || "en"
+            note = LlmOs.Lang.strings(lang)["task_refused"] <> " (" <> reason <> ")"
+            outcome = LlmOs.ToolLoop.deny(parked, note, {"refused", "not run: " <> reason})
+            conn = put_private(conn, :llmos_reads, reads(LlmOs.ToolLoop.executed(parked)))
+            tool_outcome(conn, req, outcome, reply)
 
-        result = %{
-          message: %{"role" => "assistant", "content" => text},
-          finish_reason: "approval_required",
-          usage: LlmOs.ToolLoop.usage(parked),
-          executed: executed,
-          extra: %{}
-        }
-
-        reply.(conn, req, result, %{
-          "approval" => %{
-            "id" => id,
-            "calls" => asks,
-            "expires_in_s" => div(LlmOs.Control.ttl_ms(), 1000),
-            "decide" => "POST /v1/llmos/approvals/#{id}"
-          }
-        })
+          _ ->
+            park(conn, req, parked, reply, task_now)
+        end
 
       {:error, status, msg, type} ->
         error(conn, status, msg, type)
+    end
+  end
+
+  defp park(conn, req, parked, reply, task) do
+    asks = LlmOs.ToolLoop.asks(parked)
+    lang = conn |> get_resp_header("x-llmos-lang") |> List.first() || "en"
+
+    # No task named: the machine writes one from the tool table.
+    {task, derived?} =
+      case task do
+        nil ->
+          case LlmOs.Task.derive(LlmOs.ToolLoop.changes(parked), goal(req)) do
+            {:ok, id} ->
+              :ok = LlmOs.Task.begin_chat(id)
+              {id, true}
+
+            {:error, errs} ->
+              require Logger
+              Logger.warning("no task for this change: #{Enum.join(errs, "; ")}")
+              {nil, false}
+          end
+
+        id ->
+          {id, false}
+      end
+
+    id =
+      LlmOs.Control.park(%{
+        parked: parked,
+        req: req,
+        reply: reply,
+        lang: lang,
+        task: task,
+        derived: derived?,
+        reads: reads(LlmOs.ToolLoop.executed(parked)),
+        tokens: LlmOs.ToolLoop.usage(parked)["total_tokens"] || 0
+      })
+
+    if task, do: LlmOs.Task.parked(task, id)
+    executed = LlmOs.ToolLoop.executed(parked)
+
+    # After an approved change in the same request, "nothing has changed
+    # yet" would be false: say that the earlier change was made.
+    text =
+      if Enum.any?(executed, &(&1[:approval] == "approved" and &1.ok)),
+        do: LlmOs.Lang.strings(lang)["approval_needed_more"],
+        else: LlmOs.Lang.strings(lang)["approval_needed"]
+
+    text = text <> "\n" <> Enum.map_join(asks, "\n", &("- " <> &1.summary))
+
+    result = %{
+      message: %{"role" => "assistant", "content" => text},
+      finish_reason: "approval_required",
+      usage: LlmOs.ToolLoop.usage(parked),
+      executed: executed,
+      extra: %{}
+    }
+
+    reply.(
+      conn,
+      req,
+      result,
+      %{
+        "approval" => %{
+          "id" => id,
+          "calls" => asks,
+          "expires_in_s" => div(LlmOs.Control.ttl_ms(), 1000),
+          "decide" => "POST /v1/llmos/approvals/#{id}"
+        }
+      }
+      |> then(&if(task, do: Map.put(&1, "task", brief(LlmOs.Task.view_of(task))), else: &1))
+    )
+  end
+
+  # Whether the task's contract refuses one of the parked change calls.
+  defp refused(task, parked) do
+    case LlmOs.Task.sealed(task) do
+      nil ->
+        nil
+
+      sealed ->
+        Enum.find_value(LlmOs.ToolLoop.changes(parked), fn {name, a} ->
+          args = if Map.has_key?(a, :expect), do: %{}, else: a
+          LlmOs.Task.Judge.forbidden(sealed, name, args)
+        end)
+    end
+  end
+
+  # Steps and tokens of this request that the task has not counted yet;
+  # a derived task is handed in by the machine once its turn is over.
+  defp finish_turn(conn, task, derived?, result) do
+    if not derived? do
+      explicit_reads(conn, task, result.executed)
+      used = (result.usage["total_tokens"] || 0) - (conn.private[:llmos_tokens] || 0)
+      LlmOs.Task.account(task, 0, max(used, 0))
+    end
+
+    if derived? and match?(%{"phase" => "run"}, LlmOs.Task.view_of(task)) do
+      text = if Map.get(result, :by) == :machine, do: nil, else: result.message["content"]
+      LlmOs.Task.hand_in(task, text)
+    end
+
+    LlmOs.Task.view_of(task)
+  end
+
+  defp explicit_reads(_conn, nil, _executed), do: :ok
+
+  defp explicit_reads(conn, task, executed) do
+    n = reads(executed) - (conn.private[:llmos_reads] || 0)
+    if n > 0, do: LlmOs.Task.account(task, n, 0)
+    :ok
+  end
+
+  defp reads(executed), do: Enum.count(executed, &(&1.ok and not Map.has_key?(&1, :approval)))
+
+  defp brief(nil), do: nil
+
+  defp brief(view),
+    do:
+      Map.take(view, ~w(id origin phase verdict results external_pending audit_seq rollback_required claim_check contract_sha256))
+
+  # The person's words for a derived task's goal: the last user message.
+  defp goal(req) do
+    text =
+      (req["messages"] || [])
+      |> Enum.filter(&(is_map(&1) and &1["role"] == "user" and is_binary(&1["content"])))
+      |> List.last()
+      |> then(&(&1 && &1["content"]))
+
+    case text do
+      t when is_binary(t) and t != "" -> String.slice(t, 0, 500)
+      _ -> "approved change"
     end
   end
 
@@ -366,7 +590,7 @@ defmodule LlmOs.Router do
   # the machine's), the machine adds a line saying so and the `llmos`
   # field gets `claim_check`. Only for requests that offered a change tool,
   # and never for the machine's own text. It marks, it does not block.
-  defp check_claims(req, result, lang) do
+  defp check_claims(req, result, lang, task_view) do
     content = result.message["content"]
 
     with false <- Map.get(result, :by) == :machine,
@@ -382,7 +606,10 @@ defmodule LlmOs.Router do
             do: n
 
       kinds = claims |> Enum.map(&Atom.to_string(&1.kind)) |> Enum.uniq()
-      ok? = seqs != [] and kinds == ["done"]
+      # A derived task is this turn's completion condition: a "done" that
+      # its verdict does not back is not credited either.
+      task_ok = is_nil(task_view) or task_view["verdict"] == "done"
+      ok? = seqs != [] and kinds == ["done"] and task_ok
 
       check = %{
         "verdict" => if(ok?, do: "matches_audit", else: "unverified"),
@@ -390,6 +617,11 @@ defmodule LlmOs.Router do
         "audit" => seqs,
         "settings" => Map.take(cur, LlmOs.Control.keys())
       }
+
+      check =
+        if task_view,
+          do: Map.put(check, "task", Map.take(task_view, ["id", "verdict", "phase"])),
+          else: check
 
       result =
         if ok?,
@@ -441,18 +673,39 @@ defmodule LlmOs.Router do
       lang = entry[:lang] || "en"
       conn = put_resp_header(conn, "x-llmos-lang", lang)
 
+      task = entry[:task]
+
+      conn =
+        conn
+        |> put_private(:llmos_task, task)
+        |> put_private(:llmos_task_derived, entry[:derived] == true)
+        |> put_private(:llmos_reads, entry[:reads] || 0)
+        |> put_private(:llmos_tokens, entry[:tokens] || 0)
+
       outcome =
-        case decision do
-          :approve ->
-            LlmOs.ToolLoop.resume(
-              put_in(entry.parked.loop.ctx[:approval], id).parked,
-              :approve,
-              LlmOs.Lang.strings(lang)["approval_applied_error"]
-            )
+        case {decision, task && LlmOs.Task.approved_or_denied(task, decision)} do
+          # The task may not change anything now (out of budget, ended).
+          {:approve, {:stop, view}} ->
+            note = LlmOs.Lang.strings(lang)["task_stopped"] <> " (#{view["verdict"]})"
+            LlmOs.ToolLoop.deny(entry.parked, note, {"refused", "not run: the task is over (#{view["verdict"]})"})
+
+          {:approve, _} ->
+            before = task_audit(task)
+
+            parked =
+              entry.parked
+              |> put_in([:loop, :ctx, :approval], id)
+              |> put_in([:loop, :ctx, :task_id], task)
+
+            outcome =
+              LlmOs.ToolLoop.resume(parked, :approve, LlmOs.Lang.strings(lang)["approval_applied_error"])
+
+            if task, do: LlmOs.Task.changed(task, task_audit(task) > before)
+            outcome
 
           # The machine says it was denied, not the model (it had said
           # "changed" after a denial: docs/gates/m4-injection.md).
-          :deny ->
+          {:deny, _} ->
             LlmOs.ToolLoop.deny(entry.parked, LlmOs.Lang.strings(lang)["approval_denied"])
         end
 
@@ -461,6 +714,9 @@ defmodule LlmOs.Router do
       {:error, status, msg, type} -> error(conn, status, msg, type)
     end
   end
+
+  defp task_audit(nil), do: 0
+  defp task_audit(task), do: Enum.count(LlmOs.Control.audit().entries, &(&1["task_id"] == task))
 
   defp peek(id) do
     case LlmOs.Control.peek(id) do

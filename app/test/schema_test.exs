@@ -4,7 +4,7 @@ defmodule LlmOs.SchemaTest do
 
   test "the checker refuses keywords it does not implement" do
     assert_raise ArgumentError, ~r/unsupported schema keywords/, fn ->
-      Schema.check!(%{"type" => "object", "oneOf" => [%{"type" => "string"}]})
+      Schema.check!(%{"type" => "object", "anyOf" => [%{"type" => "string"}]})
     end
 
     assert_raise ArgumentError, ~r/unknown type/, fn -> Schema.check!(%{"type" => "int"}) end

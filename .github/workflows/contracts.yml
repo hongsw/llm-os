@@ -4,8 +4,8 @@
 #   - JSON Schemas in app/priv/schemas: valid against their metaschema (2020-12)
 #   - examples/apps/*/llmos-app.json against llmos-app v1
 #   - the tool table llmos-tools.v1.json against llmos-tools v1
-#   - the task instruction schema (draft, specs/task): metaschema, examples
-#     pass, and the files in specs/task/invalid each fail
+#   - task instructions (draft): specs/task/examples pass llmos-task v1, and
+#     the files in specs/task/invalid each fail
 #   - specs/openapi/*.yaml against the OpenAPI 3.1 schema (with the 2020-12
 #     dialect for the Schema Objects)
 # The router <-> OpenAPI path check is a mix test (app/test/openapi_test.exs).
@@ -37,14 +37,12 @@ jobs:
       - name: Tool table against llmos-tools v1
         run: check-jsonschema --schemafile app/priv/schemas/llmos-tools.v1.schema.json app/priv/schemas/llmos-tools.v1.json
       - name: Task instruction schema (draft) and its examples
-        run: |
-          check-jsonschema --check-metaschema specs/task/*.schema.json
-          check-jsonschema --schemafile specs/task/llmos-task.v1.schema.json specs/task/examples/*.json
+        run: check-jsonschema --schemafile app/priv/schemas/llmos-task.v1.schema.json specs/task/examples/*.json
       - name: Task instructions that must be rejected
         run: |
           status=0
           for f in specs/task/invalid/*.json; do
-            if check-jsonschema --schemafile specs/task/llmos-task.v1.schema.json "$f" >/dev/null 2>&1; then
+            if check-jsonschema --schemafile app/priv/schemas/llmos-task.v1.schema.json "$f" >/dev/null 2>&1; then
               echo "::error file=$f::accepted, but it must be rejected"; status=1
             else
               echo "rejected as expected: $f"

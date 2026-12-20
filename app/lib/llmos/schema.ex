@@ -1,7 +1,8 @@
 defmodule LlmOs.Schema do
   @moduledoc """
   A small JSON Schema checker for the machine's own contracts
-  (`priv/schemas/*.json`): the app manifest and the built-in tool table.
+  (`priv/schemas/*.json`): the app manifest, the built-in tool table and
+  task instructions.
 
   Only the keywords below are understood. `check!/1` refuses a schema that
   uses any other one, so a schema file cannot silently ask for something
@@ -20,8 +21,10 @@ defmodule LlmOs.Schema do
       `^[a-z]+$`. Only the syntax both understand is meant to be used
       (classes, ranges, quantifiers, `^`, `$`).
     * `minLength`, `maxLength`
-    * `minimum`, `maximum`
-    * `allOf`, `if` / `then` / `else`
+    * `minimum`, `maximum`, `exclusiveMinimum`
+    * `minItems`, `uniqueItems`, `contains`
+    * `allOf`, `oneOf`, `not`, `if` / `then` / `else`
+    * `format`: only `"regex"` (the string must compile as a pattern)
     * `$ref` to `#/$defs/<name>`, and `$defs`
     * annotations that change nothing: `$schema`, `$id`, `$comment`,
       `title`, `description`, `examples`, `default`
@@ -36,8 +39,9 @@ defmodule LlmOs.Schema do
 
   @known ~w($schema $id $comment $defs $ref title description examples default
             type properties required additionalProperties minProperties items
-            enum const pattern minLength maxLength minimum maximum
-            allOf if then else x-message)
+            enum const pattern minLength maxLength minimum maximum exclusiveMinimum
+            minItems uniqueItems contains format
+            allOf oneOf not if then else x-message)
 
   @types ~w(object array string number integer boolean null)
 
@@ -70,11 +74,16 @@ defmodule LlmOs.Schema do
     for {k, sub} <- s["properties"] || %{}, do: check!(sub, root, "#{at}/properties/#{k}")
     for {k, sub} <- s["$defs"] || %{}, do: check!(sub, root, "#{at}/$defs/#{k}")
 
-    for k <- ~w(items additionalProperties if then else),
+    for k <- ~w(items additionalProperties if then else not contains),
         is_map(s[k]),
         do: check!(s[k], root, "#{at}/#{k}")
 
-    for {sub, i} <- Enum.with_index(s["allOf"] || []), do: check!(sub, root, "#{at}/allOf/#{i}")
+    for k <- ~w(allOf oneOf), {sub, i} <- Enum.with_index(s[k] || []),
+        do: check!(sub, root, "#{at}/#{k}/#{i}")
+
+    if Map.has_key?(s, "format") and s["format"] != "regex",
+      do: raise(ArgumentError, "#{at}: only format \"regex\" is understood")
+
     :ok
   end
 
@@ -123,6 +132,8 @@ defmodule LlmOs.Schema do
           object_errors(s, v, root, path),
           array_errors(s, v, root, path),
           Enum.flat_map(s["allOf"] || [], &errors(&1, v, root, path)),
+          one_of(s, v, root, path),
+          negation(s, v, root, path),
           conditional(s, v, root, path)
         ])
 
@@ -183,7 +194,11 @@ defmodule LlmOs.Schema do
       (is_number(v) and is_number(s["minimum"]) and v < s["minimum"]) &&
         msg(path, "must be at least #{s["minimum"]}"),
       (is_number(v) and is_number(s["maximum"]) and v > s["maximum"]) &&
-        msg(path, "must be at most #{s["maximum"]}")
+        msg(path, "must be at most #{s["maximum"]}"),
+      (is_number(v) and is_number(s["exclusiveMinimum"]) and v <= s["exclusiveMinimum"]) &&
+        msg(path, "must be more than #{s["exclusiveMinimum"]}"),
+      (is_binary(v) and s["format"] == "regex" and not regex?(v)) &&
+        msg(path, "must be a regular expression")
     ]
     |> Enum.filter(&is_binary/1)
   end
@@ -232,11 +247,58 @@ defmodule LlmOs.Schema do
 
   defp object_errors(_, _, _, _), do: []
 
-  defp array_errors(%{"items" => items}, v, root, path) when is_list(v) do
-    for {x, i} <- Enum.with_index(v), e <- errors(items, x, root, "#{path}[#{i}]"), do: e
+  defp array_errors(s, v, root, path) when is_list(v) do
+    items =
+      case s["items"] do
+        nil -> []
+        sub -> for {x, i} <- Enum.with_index(v), e <- errors(sub, x, root, "#{path}[#{i}]"), do: e
+      end
+
+    [
+      items,
+      if(is_integer(s["minItems"]) and length(v) < s["minItems"],
+        do: [msg(path, "needs at least #{s["minItems"]} items")],
+        else: []
+      ),
+      if(s["uniqueItems"] == true and length(Enum.uniq(v)) != length(v),
+        do: [msg(path, "must not repeat items")],
+        else: []
+      ),
+      if(Map.has_key?(s, "contains") and not Enum.any?(v, &(errors(s["contains"], &1, root, path) == [])),
+        do: [msg(path, "must contain an item that is #{describe(s["contains"])}")],
+        else: []
+      )
+    ]
+    |> Enum.concat()
   end
 
   defp array_errors(_, _, _, _), do: []
+
+  # Exactly one alternative. When none fits, the errors of the closest one
+  # (fewest errors) say why; with a `check`-style discriminator that is the
+  # alternative the value meant.
+  defp one_of(%{"oneOf" => alts}, v, root, path) do
+    errs = Enum.map(alts, &errors(&1, v, root, path))
+
+    case Enum.count(errs, &(&1 == [])) do
+      1 -> []
+      0 -> Enum.min_by(errs, &length/1)
+      n -> [msg(path, "matches #{n} alternatives where exactly one is allowed")]
+    end
+  end
+
+  defp one_of(_, _, _, _), do: []
+
+  defp negation(%{"not" => sub}, v, root, path) do
+    if errors(sub, v, root, path) == [], do: [msg(path, "is not allowed here")], else: []
+  end
+
+  defp negation(_, _, _, _), do: []
+
+  defp describe(%{"const" => c}), do: show(c)
+  defp describe(_), do: "as required"
+
+  defp regex?(v), do: match?({:ok, _}, Regex.compile(v, [:unicode]))
 
   defp conditional(%{"if" => c} = s, v, root, path) do
     if errors(c, v, root, path) == [],

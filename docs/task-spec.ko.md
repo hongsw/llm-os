@@ -1,13 +1,13 @@
 # 작업 지시 명세 `llmos-task` (초안 v0, 2026-12-21)
 
-에이전트에게 주는 작업 지시 하나를 사람 말(목표)과 기계가 검사하는 것(완료 조건, 불변식, 예산 등)으로 나눠 적는 형식이다. **초안이고 고정되지 않았다.** 주인이 승인하기 전까지 필드는 바뀔 수 있고, 판정기 구현은 없다.
+에이전트에게 주는 작업 지시 하나를 사람 말(목표)과 기계가 검사하는 것(완료 조건, 불변식, 예산 등)으로 나눠 적는 형식이다. **초안이고 고정되지 않았다.** 주인이 고정하기 전까지 필드는 바뀔 수 있다(파일 이름의 v1과 초안 표기는 주인 결정으로 유지). llm-os 안 판정기는 구현됐다([judge](task-judge.ko.md)).
 
 | 파일 | 내용 |
 |---|---|
-| [`specs/task/llmos-task.v1.schema.json`](../specs/task/llmos-task.v1.schema.json) | 형식(JSON Schema 2020-12) |
+| [`app/priv/schemas/llmos-task.v1.schema.json`](../app/priv/schemas/llmos-task.v1.schema.json) | 형식(JSON Schema 2020-12). 판정기가 컴파일 때 읽으므로 이미지에 들어가는 `app/priv/schemas/`에 둔다(처음에는 `specs/task/`에 있었다) |
 | [`specs/task/examples/`](../specs/task/examples/) | 예시 3개(5절) |
 | [`specs/task/invalid/`](../specs/task/invalid/) | 거절돼야 하는 지시 5개(계약 약화, 완료 조건 없음 등). CI가 거절되는지 본다 |
-| [`docs/task-judge.ko.md`](task-judge.ko.md) | 완료 판정기 설계: 무엇을 누가 언제 평가하나, 감사 로그·claim_check와의 관계, 인터페이스 |
+| [`docs/task-judge.ko.md`](task-judge.ko.md) | 완료 판정기: 무엇을 누가 언제 평가하나, 감사 로그·claim_check와의 관계, 인터페이스와 구현, llm-os 안/밖 경계 |
 | [`specs/tla/Task.tla`](../specs/tla/Task.tla) | 작업 상태 기계와 불변식(TLC로 전 상태 탐색) |
 
 ## 1. 왜 필요한가
@@ -29,7 +29,7 @@
 |---|---|---|
 | `goal` | 사람이 한 말 그대로 | 아무도. 에이전트가 읽기만 한다 |
 | `done_when` | 완료 조건. **모두** 참이어야 완료. 하나 이상 | 판정기 |
-| `invariants` | 작업 중 깨지면 안 되는 것. 각각 검사 시점(`start`, `after_each_change`, `before_report`, `end`) | 판정기. 깨지면 멈추고 되돌린다 |
+| `invariants` | 작업 중 깨지면 안 되는 것. 각각 검사 시점(`start`, `after_each_change`, `before_report`, `end`) | 판정기. 깨지면 멈추고 되돌림을 제안한다 |
 | `tools.allow` / `tools.deny` | 허용 도구(나머지는 금지)와 허용 도구 안의 금지 행동(정규식) | 판정기가 도구 호출마다 |
 | `approvals` | 사람이 결정하는 지점: 무엇 앞에서, 누가, 어느 경로로 | 사람. 경로는 에이전트가 쓸 수 없는 곳이어야 한다 |
 | `budget` | 시도 횟수, 시간, 토큰, 도구 호출 수 | 판정기가 센다. 닿으면 멈춘다 |
@@ -37,7 +37,7 @@
 | `report` | 보고가 갈 곳과 에이전트가 채울 필드. 판정과 술어 결과는 판정기가 쓴다(`$defs/report`) | |
 | `contract` | 봉인 필드 목록(`done_when`, `invariants`, `budget`은 반드시), `weakening: "forbidden"`, `on_open_goal: "report_open"` | 스키마가 값을 고정한다 |
 
-술어는 여섯 종류다: `setting`(llm-os 설정값), `audit`(감사 로그 항목 수), `http`(응답 상태·JSON), `file`(파일 존재·내용·JSON), `command`(명령의 종료 코드·출력, 테스트 통과 등), `aggregate`(보고한 수가 기록한 표본에서 계산되는가). 어느 것도 에이전트에게 묻지 않는다. "에이전트가 끝났다고 말함" 같은 술어는 스키마가 거절한다(`invalid/agent-claim-predicate`).
+술어는 여섯 종류다: `setting`(llm-os 설정값), `audit`(감사 로그 항목 수), `http`(응답 상태·JSON), `file`(파일 존재·내용·JSON), `command`(명령의 종료 코드·출력, 테스트 통과 등), `aggregate`(보고한 수가 기록한 표본에서 계산되는가). 어느 것도 에이전트에게 묻지 않는다. 술어마다 `judge`(`llmos` 또는 `external`)로 누가 평가하는지 적는다. llm-os 안 판정기는 `setting`·`audit`·`http`만 평가하고, `file`·`command`·`aggregate`와 화면·브라우저 조작이 필요한 검사(`check: "external"`, `how`에 할 일)는 `external`이다(주인 결정 2026-12-21: 컴퓨터 유즈·브라우저 유즈는 llm-os 밖에서). "에이전트가 끝났다고 말함" 같은 술어는 스키마가 거절한다(`invalid/agent-claim-predicate`).
 
 **계약 약화 금지**는 세 겹으로 적었다. ① 스키마: `contract.weakening`은 `"forbidden"`만, `sealed`는 `done_when`·`invariants`·`budget`을 반드시 포함(`invalid/weakening-allowed`, `invalid/unsealed-done-when`이 거절됨). ② 판정기: 발행 때 봉인 필드의 해시를 남기고 그 사본만 평가한다. 에이전트 사본은 읽지 않는다. ③ 모델: 판정기가 에이전트 사본을 읽으면 `NoFalseDone`이 깨지는 반례를 TLC가 낸다(`OldAgentCopy.cfg`). 지시를 바꿀 수 있는 것은 발행자뿐이고, 바꾸면 새 지시다(`supersedes`).
 
@@ -51,7 +51,7 @@ plan --> run <--> await(승인 대기) ; run --hand_in--> check --모두 참--> 
 어디서든 --> failed (denied | invariant_broken | budget_exceeded | 시도 다 씀)
 ```
 
-TLA+ 모델([judge](task-judge.ko.md) 6절)이 "완료 조건이 다 참이 아니면 완료 보고 없음"(`NoFalseDone`), "예산 초과 시 멈춤"(`WithinBudget`), "실패하면 되돌림"(`FailedIsClean`)을 전 상태 탐색으로 확인하고, 각 규칙을 뺀 설계가 반례를 내는 것도 CI에서 본다.
+TLA+ 모델([judge](task-judge.ko.md) 6절)이 "완료 조건이 다 참이 아니면 완료 보고 없음"(`NoFalseDone`), "예산 초과 시 멈춤"(`WithinBudget`), "바꾼 뒤 실패하면 되돌림 제안"(`FailedOffersRollback`)을 전 상태 탐색으로 확인하고, 각 규칙을 뺀 설계가 반례를 내는 것도 CI에서 본다.
 
 ## 4. 기존 것과 비교
 
@@ -105,12 +105,12 @@ TLA+ 모델([judge](task-judge.ko.md) 6절)이 "완료 조건이 다 참이 아�
 
 ## 6. 바깥 흐름과의 관계
 
-- **llm-os 안**: 사용자 요청을 모델이 도구 호출로 바꾸는 지금 흐름에서, 판정기는 BEAM 안에 둘 수 있다. 다만 `command`·`file` 술어는 쓸 수 없다(외부 프로그램 실행 불가, 쓸 디스크 없음). 거기서 쓰는 것은 `setting`, `audit`, `http`다.
+- **llm-os 안**: 판정기는 BEAM 안에 있다(`LlmOs.Task.Judge`). `command`·`file` 술어는 쓸 수 없다(외부 프로그램 실행 불가, 쓸 디스크 없음). 거기서 쓰는 것은 `setting`, `audit`, `http`다. 지시 없이 승인된 변경에는 기계가 도구 표의 `postcondition`으로 지시를 만든다(모델이 완료 조건을 정하지 않는다).
 - **바깥 워커**: 코디네이터(Orca 봇 등)가 이 형식으로 지시하고, 워커의 `worker_done`을 받으면 판정기를 돌려 판정을 붙인다. 워커 환경이 아닌 코디네이터 쪽에서 `gh`, `git`, `check-jsonschema`를 돌린다.
 
 ## 7. 열린 질문
 
-주인에게 물을 결정은 앞쪽에 두었다.
+주인에게 물을 결정은 앞쪽에 두었다. 1~5번은 2026-12-21에 정해졌다: 파일 이름 v1과 초안 표기 유지, 판정기는 llm-os 안에 먼저, 도구 표에 사후조건을 넣어 기계가 `done_when`을 만듦, 감사 항목에 `task_id`, `/v1/llmos/tasks`는 계약 먼저(모두 반영함).
 
 1. **버전 표기.** 요청대로 파일 이름을 `v1`로, `"llmos_task": 1`로 두고 계약 목록에는 "초안 v0, 고정 아님"으로 적었다. 고정 전에는 v1 안에서도 필드가 바뀐다. 이 표기가 괜찮은가, 아니면 고정 전에는 `v0` 파일 이름과 `"llmos_task": 0`을 쓸까.
 2. **판정기를 어디에 두나.** llm-os 안(BEAM, `setting`·`audit`·`http`만), 코디네이터 쪽(바깥 워커용, 모든 술어), 또는 둘 다 같은 인터페이스로. 첫 구현을 어느 쪽으로 할지.
@@ -126,7 +126,6 @@ TLA+ 모델([judge](task-judge.ko.md) 6절)이 "완료 조건이 다 참이 아�
 
 ## 8. 하지 않은 것
 
-- 판정기 구현, OpenAPI 경로, Elixir 코드. 계약 PR이라 구현은 주인 승인 뒤.
-- 도구 표 변경(사후조건 필드 등). 7절 3번.
+- 외부 판정기(코디네이터 쪽, `file`·`command`·`aggregate`·화면·브라우저). 그 결과를 llm-os 작업에 돌려주는 경로도 아직 없다.
 - A2A·MCP로의 실제 내보내기. 4절 표는 대응만 적었다.
 - Kiro는 개요 페이지만 확인했다. EARS 표기 등 세부 형식은 확인하지 않아 적지 않았다.

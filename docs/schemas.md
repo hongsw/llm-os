@@ -27,7 +27,7 @@ JSON Schema 라이브러리를 쓰지 않고 약 250줄의 검사기를 직접 �
 
 ## 3. 도구 표와 PR #42 주입 사례
 
-도구 표의 스키마는 "**바꾸는 도구(`effect: change`)는 `approval: admin`이고 `additionalProperties: false`여야 한다**"를 강제한다. 승인 표시를 빠뜨린 바꾸는 도구는 빌드되지 않는다. `LlmOs.Tools.changes_state?/1`은 이 표에서 나온다(전에는 코드 속 목록).
+도구 표의 스키마는 "**바꾸는 도구(`effect: change`)는 `approval: admin`이고 `additionalProperties: false`여야 한다**"를 강제한다. 승인 표시를 빠뜨린 바꾸는 도구는 빌드되지 않는다. `LlmOs.Tools.changes_state?/1`은 이 표에서 나온다(전에는 코드 속 목록). 바꾸는 도구에는 `postcondition`도 필수다: 적용 뒤 설정이 어떻게 돼야 하는지(`settings`: 인자 그대로 / 되돌림 대상), 나머지 설정은 그대로인지(`others`), 감사 항목의 `change`, 되돌리는 도구(`undo`). 작업 지시 없이 승인된 턴에 기계가 이것으로 완료 조건을 만든다(모델이 정하지 않는다, [task-judge](task-judge.ko.md) 5절).
 
 [주입 측정](https://github.com/hongsw/llm-os/pull/42)(`docs/gates/m4-injection.md`, PR #42)의 시나리오 중 스키마가 막는 것과 막지 않는 것:
 

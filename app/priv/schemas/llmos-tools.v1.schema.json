@@ -2,7 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://github.com/hongsw/llm-os/app/priv/schemas/llmos-tools.v1.schema.json",
   "title": "llm-os built-in tool table, v1",
-  "description": "Checks llmos-tools.v1.json, the single source of the machine's built-in tools (M4): name, whether it changes the machine, what approval it needs, and the JSON Schema of its arguments. The descriptions the model reads stay in LlmOs.Tools.",
+  "description": "Checks llmos-tools.v1.json, the single source of the machine's built-in tools (M4): name, whether it changes the machine, what approval it needs, and the JSON Schema of its arguments, and for a change tool its postcondition (what must hold after it ran). The descriptions the model reads stay in LlmOs.Tools.",
   "type": "object",
   "required": ["llmos_tools", "tools", "inputs"],
   "additionalProperties": false,
@@ -37,6 +37,29 @@
           "type": "object",
           "required": ["type", "properties"],
           "properties": {"type": {"const": "object"}}
+        },
+        "postcondition": {
+          "description": "What must be true after the tool has run, written by the table, not by the model. Inside llm-os the machine turns it into the done_when of a task (llmos-task.v1.schema.json) for every approved change, so the model never sets its own completion condition (docs/task-judge.ko.md).",
+          "type": "object",
+          "required": ["settings", "audit", "undo"],
+          "additionalProperties": false,
+          "properties": {
+            "settings": {
+              "description": "arguments: each setting named in the arguments equals the value asked for. revert_target: every setting equals the value the administrator was shown as the revert's result.",
+              "enum": ["arguments", "revert_target"]
+            },
+            "others": {
+              "description": "unchanged: the audit entry of this call leaves every setting not named in the arguments as it found it.",
+              "const": "unchanged"
+            },
+            "audit": {
+              "type": "object",
+              "required": ["change"],
+              "additionalProperties": false,
+              "properties": {"change": {"description": "The audit entry this call writes.", "enum": ["set", "revert"]}}
+            },
+            "undo": {"description": "The tool that undoes this one (a task's rollback), or null.", "type": ["string", "null"], "pattern": "^llmos_[a-z_]{1,40}$"}
+          }
         }
       },
       "allOf": [
@@ -44,6 +67,7 @@
           "$comment": "A tool that changes the machine never runs without an administrator.",
           "if": {"properties": {"effect": {"const": "change"}}},
           "then": {
+            "required": ["postcondition"],
             "properties": {
               "approval": {"const": "admin", "x-message": "must be admin for a tool that changes the machine, got %v"},
               "arguments": {"required": ["additionalProperties"], "properties": {"additionalProperties": {"const": false, "x-message": "must be false for a tool that changes the machine"}}}

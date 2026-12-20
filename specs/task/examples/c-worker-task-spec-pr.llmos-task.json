@@ -1,5 +1,5 @@
 {
-  "$schema": "../llmos-task.v1.schema.json",
+  "$schema": "../../../app/priv/schemas/llmos-task.v1.schema.json",
   "llmos_task": 1,
   "id": "orca.task_2a0af869b959",
   "title": "[계약] 작업 지시 명세 초안 PR",
@@ -36,7 +36,7 @@
       "id": "examples_pass_schema",
       "desc": "스키마가 메타스키마를 통과하고 예시가 모두 스키마를 통과한다",
       "check": "command",
-      "argv": ["check-jsonschema", "--schemafile", "specs/task/llmos-task.v1.schema.json", "specs/task/examples/a-lower-temperature.llmos-task.json", "specs/task/examples/b-ttft-median.llmos-task.json", "specs/task/examples/c-worker-task-spec-pr.llmos-task.json"],
+      "argv": ["check-jsonschema", "--schemafile", "app/priv/schemas/llmos-task.v1.schema.json", "specs/task/examples/a-lower-temperature.llmos-task.json", "specs/task/examples/b-ttft-median.llmos-task.json", "specs/task/examples/c-worker-task-spec-pr.llmos-task.json"],
       "expect": {"exit": 0}
     },
     {

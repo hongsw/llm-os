@@ -34,7 +34,7 @@ defmodule LlmOs.Application do
     apps = if apps?, do: [LlmOs.Apps], else: []
 
     children =
-      [LlmOs.Control] ++
+      [LlmOs.Control, LlmOs.Task] ++
         memlog ++
         engine ++
         [

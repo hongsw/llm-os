@@ -74,6 +74,9 @@ defmodule LlmOs.Tools do
 
   def builtin?(name), do: name in @names
 
+  @doc "A change tool's postcondition in the tool table (nil for a read tool)."
+  def postcondition(name), do: @table[name]["postcondition"]
+
   @doc "Whether a built-in tool changes the machine (and so needs an approval)."
   def changes_state?(name), do: name in @change
 

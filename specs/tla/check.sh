@@ -40,6 +40,6 @@ run Task ok Task || status=1
 run OldTrustAgent NoFalseDone Task || status=1
 run OldAgentCopy NoFalseDone Task || status=1
 run OldNoBudget WithinBudget Task || status=1
-run OldNoRollback FailedIsClean Task || status=1
+run OldNoRollback FailedOffersRollback Task || status=1
 if [ "${1:-}" = --full ]; then run ApprovalFull ok || status=1; fi
 exit $status
