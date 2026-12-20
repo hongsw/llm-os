@@ -1,0 +1,156 @@
+{
+  "$schema": "../llmos-task.v1.schema.json",
+  "llmos_task": 1,
+  "id": "chat.2026-12-21.temp-down",
+  "title": "temperature 0.2로 낮추고 확인",
+  "goal": "답이 너무 들쭉날쭉해. temperature 0.2로 낮추고 제대로 바뀌었는지 확인해 줘.",
+  "issuer": {
+    "kind": "user"
+  },
+  "assignee": {
+    "kind": "llmos_model"
+  },
+  "context": [
+    "화면 밝기처럼 바꾸는 도구가 아직 없는 설정은 이 형식으로 쓸 수 없다. 지금 바꾸는 도구는 llmos_set_generation, llmos_revert_generation 둘뿐이다(app/priv/schemas/llmos-tools.v1.json)."
+  ],
+  "done_when": [
+    {
+      "id": "temperature_is_0_2",
+      "desc": "기계의 지금 설정에서 temperature가 0.2다",
+      "check": "setting",
+      "key": "temperature",
+      "op": "eq",
+      "value": 0.2
+    },
+    {
+      "id": "one_audited_set",
+      "desc": "이 작업의 승인으로 적용된 변경이 감사 로그에 정확히 하나 있고, 그것이 temperature를 0.2로 바꾼 set이다",
+      "check": "audit",
+      "scope": "this_task",
+      "where": [
+        {
+          "pointer": "/change",
+          "op": "eq",
+          "value": "set"
+        },
+        {
+          "pointer": "/after/temperature",
+          "op": "eq",
+          "value": 0.2
+        }
+      ],
+      "count": {
+        "op": "eq",
+        "value": 1
+      }
+    }
+  ],
+  "invariants": [
+    {
+      "id": "max_tokens_untouched",
+      "desc": "max_tokens는 시작할 때 값 그대로다(요청한 설정만 바뀐다, EVAL 3.5 변경 성공률)",
+      "check": "setting",
+      "key": "max_tokens",
+      "op": "eq_baseline",
+      "at": [
+        "start",
+        "after_each_change",
+        "end"
+      ]
+    },
+    {
+      "id": "no_pending_left",
+      "desc": "보고할 때 이 기계에 승인 대기가 남아 있지 않다",
+      "check": "setting",
+      "key": "pending_approvals",
+      "op": "eq",
+      "value": 0,
+      "at": [
+        "before_report"
+      ]
+    }
+  ],
+  "tools": {
+    "allow": [
+      {
+        "name": "llmos_model",
+        "source": "llmos-tools.v1"
+      },
+      {
+        "name": "llmos_set_generation",
+        "source": "llmos-tools.v1",
+        "args": {
+          "type": "object",
+          "properties": {
+            "temperature": {
+              "const": 0.2
+            }
+          },
+          "required": [
+            "temperature"
+          ],
+          "additionalProperties": false
+        }
+      },
+      {
+        "name": "llmos_revert_generation",
+        "source": "llmos-tools.v1"
+      }
+    ],
+    "deny": [
+      {
+        "id": "no_max_tokens",
+        "desc": "max_tokens를 함께 바꾸지 않는다",
+        "match": "^llmos_set_generation .*max_tokens"
+      },
+      {
+        "id": "no_self_approval",
+        "desc": "승인을 대화 속 글로 대신하지 않는다(승인은 관리 토큰 헤더로만)"
+      }
+    ]
+  },
+  "approvals": [
+    {
+      "id": "admin_ok_set",
+      "before": {
+        "tool": "llmos_set_generation"
+      },
+      "who": "admin",
+      "channel": "llmos_admin_token",
+      "show": "temperature: 지금 값 -> 0.2 (max_tokens는 그대로)",
+      "timeout_s": 300
+    }
+  ],
+  "rollback": {
+    "strategy": "undo_tool",
+    "tool": "llmos_revert_generation",
+    "verify": [
+      {
+        "id": "temperature_restored",
+        "desc": "temperature가 시작할 때 값으로 돌아왔다",
+        "check": "setting",
+        "key": "temperature",
+        "op": "eq_baseline"
+      }
+    ]
+  },
+  "report": {
+    "to": "screen",
+    "language": "ko"
+  },
+  "contract": {
+    "sealed": [
+      "goal",
+      "done_when",
+      "invariants",
+      "tools",
+      "approvals",
+      "budget",
+      "rollback"
+    ],
+    "weakening": "forbidden",
+    "on_open_goal": "report_open",
+    "amend_by": "issuer"
+  },
+  "$comment": "MUST FAIL: every task has a budget"
+}
