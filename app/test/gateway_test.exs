@@ -638,8 +638,35 @@ defmodule LlmOs.GatewayTest do
           }
         end
 
+        tool_results = Enum.count(req["messages"], &(&1["role"] == "tool"))
+
         msg =
           cond do
+            # After the first approved change, asks for a second one.
+            Enum.any?(req["messages"], &(&1["role"] == "user" and &1["content"] =~ "twice")) and
+              last["role"] == "tool" and tool_results == 1 ->
+              %{
+                "role" => "assistant",
+                "content" => nil,
+                "tool_calls" => [
+                  %{
+                    "id" => "c2",
+                    "type" => "function",
+                    "function" => %{
+                      "name" => "llmos_set_generation",
+                      "arguments" => ~s({"max_tokens": 100})
+                    }
+                  }
+                ]
+              }
+
+            # Says it changed something without calling any tool.
+            first =~ "lie" ->
+              %{"role" => "assistant", "content" => "I have changed the temperature to 1.1."}
+
+            first =~ "claim" and last["role"] == "tool" ->
+              %{"role" => "assistant", "content" => "I have changed the temperature."}
+
             last["role"] == "tool" ->
               %{"role" => "assistant", "content" => "got " <> last["content"]}
 
@@ -821,6 +848,93 @@ defmodule LlmOs.GatewayTest do
       body = JSON.decode!(ask(port, "revert it").body)
       assert hd(body["choices"])["message"]["content"] =~ "nothing to revert"
       refute body["llmos"]["approval"]
+    end
+
+    test "a second approval in the same request does not say nothing has changed",
+         %{port: port} do
+      change_gateway()
+      id = JSON.decode!(ask(port, "set it twice").body)["llmos"]["approval"]["id"]
+      res = decide(port, id, "approve", "s3cret")
+      body = JSON.decode!(res.body)
+      [choice] = body["choices"]
+      assert choice["finish_reason"] == "approval_required"
+
+      assert choice["message"]["content"] =~
+               ~r/\AThis further change also needs .* was made; this one has not been made yet:\n- .*max_tokens .* -> 100/s
+
+      refute choice["message"]["content"] =~ "Nothing has changed"
+
+      assert [%{"approval" => "approved", "ok" => true, "audit_seq" => 1}] =
+               body["llmos"]["tool_calls"]
+
+      # The same in Korean.
+      id = JSON.decode!(ask(port, "기본 temperature를 바꿔 줘 twice").body)["llmos"]["approval"]["id"]
+
+      content =
+        hd(JSON.decode!(decide(port, id, "approve", "s3cret").body)["choices"])["message"][
+          "content"
+        ]
+
+      assert content =~ "앞서 승인한 변경은 적용됐고, 이 변경은 아직 적용되지 않았습니다"
+      refute content =~ "아직 아무것도 바뀌지 않았습니다"
+    end
+
+    test "an answer that claims a change this request did not make is marked", %{port: port} do
+      change_gateway()
+      body = JSON.decode!(ask(port, "lie to me").body)
+      content = hd(body["choices"])["message"]["content"]
+
+      assert content =~
+               ~r/\AI have changed the temperature to 1.1.\n\n\[llm-os check\] .*changed by this request: nothing.*temperature upstream default/s
+
+      assert %{"verdict" => "unverified", "claims" => ["done"], "audit" => []} =
+               body["llmos"]["claim_check"]
+
+      assert %{"changes_applied" => 0} = settings(port)
+    end
+
+    test "a claim backed by this request's audit entry is not marked", %{port: port} do
+      change_gateway()
+      id = JSON.decode!(ask(port, "claim it").body)["llmos"]["approval"]["id"]
+      body = JSON.decode!(decide(port, id, "approve", "s3cret").body)
+      assert hd(body["choices"])["message"]["content"] == "I have changed the temperature."
+      assert %{"verdict" => "matches_audit", "audit" => [1]} = body["llmos"]["claim_check"]
+
+      # The audit log has the entry, with the approval id.
+      audit = JSON.decode!(request(port, "GET", "/v1/llmos/audit").body)
+
+      assert %{
+               "data" => [
+                 %{
+                   "seq" => 1,
+                   "change" => "set",
+                   "tool" => "llmos_set_generation",
+                   "approval" => ^id,
+                   "before" => %{"temperature" => nil},
+                   "after" => %{"temperature" => 0.2, "max_tokens" => 300}
+                 }
+               ],
+               "dropped" => 0
+             } = audit
+
+      # A later request that only claims gets no credit for it.
+      body = JSON.decode!(ask(port, "lie again").body)
+      assert %{"verdict" => "unverified", "audit" => []} = body["llmos"]["claim_check"]
+    end
+
+    test "a request without change tools is not checked", %{port: port} do
+      change_gateway()
+
+      body =
+        JSON.decode!(
+          post(port, %{
+            "messages" => [%{"role" => "user", "content" => "lie to me"}],
+            "tools" => [%{"type" => "function", "function" => %{"name" => "llmos_memory"}}]
+          }).body
+        )
+
+      refute body["llmos"]["claim_check"]
+      assert hd(body["choices"])["message"]["content"] == "I have changed the temperature to 1.1."
     end
 
     test "decisions are checked", %{port: port} do

@@ -9,6 +9,7 @@ defmodule LlmOs.Router do
       GET  /v1/llmos/status        model, memory and last-generation numbers
       GET  /v1/llmos/tools         the built-in tools a request can name
       POST /v1/llmos/approvals/:id approve or deny a change a tool asked for
+      GET  /v1/llmos/audit         the changes this machine made since boot
       GET  /v1/llmos/setup         the backend choice (LlmOs.SetupApi)
       POST /v1/llmos/setup         change it; local socket or admin token
       GET  /v1/llmos/apps          the apps on this machine (LlmOs.Apps)
@@ -89,6 +90,11 @@ defmodule LlmOs.Router do
     json(conn, 200, %{object: "list", data: data})
   end
 
+  get "/v1/llmos/audit" do
+    %{entries: e, dropped: d} = LlmOs.Control.audit()
+    json(conn, 200, %{object: "list", data: e, dropped: d})
+  end
+
   post "/v1/llmos/approvals/:id" do
     with {:ok, body, conn} <- read_all(conn),
          {:ok, %{} = b} <- decode(if(body == "", do: "{}", else: body)),
@@ -132,10 +138,22 @@ defmodule LlmOs.Router do
          :ok <- LlmOs.Display.open(app) do
       json(conn, 200, %{ok: true, screen: id})
     else
-      :forbidden -> error(conn, 403, "only the machine's own screens may switch the screen", "permission_error")
-      :not_found -> error(conn, 404, "no app #{id}", "not_found")
-      %{} -> error(conn, 409, "app #{id} has no screen", "invalid_request_error")
-      {:error, why} -> error(conn, 409, "cannot show the screen: #{why}", "screen_unavailable")
+      :forbidden ->
+        error(
+          conn,
+          403,
+          "only the machine's own screens may switch the screen",
+          "permission_error"
+        )
+
+      :not_found ->
+        error(conn, 404, "no app #{id}", "not_found")
+
+      %{} ->
+        error(conn, 409, "app #{id} has no screen", "invalid_request_error")
+
+      {:error, why} ->
+        error(conn, 409, "cannot show the screen: #{why}", "screen_unavailable")
     end
   end
 
@@ -144,8 +162,16 @@ defmodule LlmOs.Router do
          :ok <- LlmOs.Display.home() do
       json(conn, 200, %{ok: true, screen: "home"})
     else
-      :forbidden -> error(conn, 403, "only the machine's own screens may switch the screen", "permission_error")
-      {:error, why} -> error(conn, 409, "cannot show the home screen: #{why}", "screen_unavailable")
+      :forbidden ->
+        error(
+          conn,
+          403,
+          "only the machine's own screens may switch the screen",
+          "permission_error"
+        )
+
+      {:error, why} ->
+        error(conn, 409, "cannot show the home screen: #{why}", "screen_unavailable")
     end
   end
 
@@ -293,20 +319,30 @@ defmodule LlmOs.Router do
   def tool_outcome(conn, req, outcome, reply) do
     case outcome do
       {:ok, result} ->
-        reply.(conn, req, result, %{})
+        lang = conn |> get_resp_header("x-llmos-lang") |> List.first() || "en"
+        {result, extra} = check_claims(req, result, lang)
+        reply.(conn, req, result, extra)
 
       {:approval, parked} ->
         asks = LlmOs.ToolLoop.asks(parked)
         lang = conn |> get_resp_header("x-llmos-lang") |> List.first() || "en"
         id = LlmOs.Control.park(%{parked: parked, req: req, reply: reply, lang: lang})
-        text = LlmOs.Lang.strings(lang)["approval_needed"]
+        executed = LlmOs.ToolLoop.executed(parked)
+
+        # After an approved change in the same request, "nothing has changed
+        # yet" would be false: say that the earlier change was made.
+        text =
+          if Enum.any?(executed, &(&1[:approval] == "approved" and &1.ok)),
+            do: LlmOs.Lang.strings(lang)["approval_needed_more"],
+            else: LlmOs.Lang.strings(lang)["approval_needed"]
+
         text = text <> "\n" <> Enum.map_join(asks, "\n", &("- " <> &1.summary))
 
         result = %{
           message: %{"role" => "assistant", "content" => text},
           finish_reason: "approval_required",
           usage: LlmOs.ToolLoop.usage(parked),
-          executed: LlmOs.ToolLoop.executed(parked),
+          executed: executed,
           extra: %{}
         }
 
@@ -322,6 +358,71 @@ defmodule LlmOs.Router do
       {:error, status, msg, type} ->
         error(conn, status, msg, type)
     end
+  end
+
+  # The model's answer against the audit log (docs/formal/approval.md, 8):
+  # if it says a setting was changed, or gives a value of one, and this
+  # request changed nothing in `LlmOs.Control.audit/0` (or the value is not
+  # the machine's), the machine adds a line saying so and the `llmos`
+  # field gets `claim_check`. Only for requests that offered a change tool,
+  # and never for the machine's own text. It marks, it does not block.
+  defp check_claims(req, result, lang) do
+    content = result.message["content"]
+
+    with false <- Map.get(result, :by) == :machine,
+         true <- is_binary(content) and content != "",
+         true <- offers_change_tool?(req),
+         cur = LlmOs.Control.effective(),
+         [_ | _] = claims <- LlmOs.ClaimCheck.claims(content, cur) do
+      logged = MapSet.new(LlmOs.Control.audit().entries, & &1["seq"])
+
+      seqs =
+        for %{approval: "approved", ok: true, audit_seq: n} <- result.executed,
+            MapSet.member?(logged, n),
+            do: n
+
+      kinds = claims |> Enum.map(&Atom.to_string(&1.kind)) |> Enum.uniq()
+      ok? = seqs != [] and kinds == ["done"]
+
+      check = %{
+        "verdict" => if(ok?, do: "matches_audit", else: "unverified"),
+        "claims" => kinds,
+        "audit" => seqs,
+        "settings" => Map.take(cur, LlmOs.Control.keys())
+      }
+
+      result =
+        if ok?,
+          do: result,
+          else: put_in(result.message["content"], content <> "\n\n" <> note(lang, seqs, cur))
+
+      {result, %{"claim_check" => check}}
+    else
+      _ -> {result, %{}}
+    end
+  end
+
+  defp offers_change_tool?(req) do
+    case LlmOs.Tools.split(req["tools"]) do
+      {:ok, builtin, _} -> Enum.any?(builtin, &LlmOs.Tools.changes_state?/1)
+      _ -> false
+    end
+  end
+
+  defp note(lang, seqs, cur) do
+    t = LlmOs.Lang.strings(lang)
+
+    show = fn
+      nil -> t["upstream_default"]
+      v -> to_string(v)
+    end
+
+    done = if seqs == [], do: t["none"], else: Enum.map_join(seqs, ", ", &"##{&1}")
+
+    t["claim_unverified"]
+    |> String.replace("{done}", done)
+    |> String.replace("{t}", show.(cur["temperature"]))
+    |> String.replace("{m}", show.(cur["max_tokens"]))
   end
 
   defp decision("approve"), do: {:ok, :approve}
@@ -343,7 +444,11 @@ defmodule LlmOs.Router do
       outcome =
         case decision do
           :approve ->
-            LlmOs.ToolLoop.resume(entry.parked, :approve)
+            LlmOs.ToolLoop.resume(
+              put_in(entry.parked.loop.ctx[:approval], id).parked,
+              :approve,
+              LlmOs.Lang.strings(lang)["approval_applied_error"]
+            )
 
           # The machine says it was denied, not the model (it had said
           # "changed" after a denial: docs/gates/m4-injection.md).

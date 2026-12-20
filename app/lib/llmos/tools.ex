@@ -61,7 +61,6 @@ defmodule LlmOs.Tools do
 
   @change for t <- @spec_doc["tools"], t["approval"] == "admin", do: t["name"]
 
-
   @names for {n, _} <- @tools, do: n
 
   @doc "Names of the built-in tools, in their fixed order."
@@ -207,8 +206,9 @@ defmodule LlmOs.Tools do
     with {:ok, raw} <- decode_args(arguments),
          {:ok, _} <- checked_args("llmos_revert_generation", raw) do
       case LlmOs.Control.revert_preview() do
-        {:ok, before, after_} ->
-          {:ok, %{}, "revert: " <> describe(before, after_)}
+        # What the administrator is shown is what will be undone, or nothing.
+        {:ok, before, after_, expect} ->
+          {:ok, %{expect: expect}, "revert: " <> describe(before, after_)}
 
         {:error, :nothing_to_revert} ->
           {:error, "nothing to revert: no change has been approved since boot"}
@@ -220,20 +220,30 @@ defmodule LlmOs.Tools do
 
   @doc """
   Applies an approved change: the only path from a tool call to the state.
-  Returns `{:ok, pairs}` (what the model reads) or `{:error, message}`.
+  Returns `{:ok, pairs, audit_seq}` (`pairs`: what the model reads;
+  `audit_seq`: the entry in `LlmOs.Control.audit/0`) or `{:error, message}`.
+  `meta` goes into the audit entry (`approval`: the approval id).
   """
-  def apply_change("llmos_set_generation", args) do
-    {:ok, before, after_} = LlmOs.Control.set(args)
-    {:ok, change_result("changed", before, after_)}
+  def apply_change(name, args, meta \\ %{})
+
+  def apply_change("llmos_set_generation", args, meta) do
+    {:ok, before, after_, seq} =
+      LlmOs.Control.set(args, Map.put(meta, "tool", "llmos_set_generation"))
+
+    {:ok, change_result("changed", before, after_), seq}
   end
 
-  def apply_change("llmos_revert_generation", _args) do
-    case LlmOs.Control.revert() do
-      {:ok, before, after_} ->
-        {:ok, change_result("reverted", before, after_)}
+  def apply_change("llmos_revert_generation", %{expect: expect}, meta) do
+    case LlmOs.Control.revert(expect, Map.put(meta, "tool", "llmos_revert_generation")) do
+      {:ok, before, after_, seq} ->
+        {:ok, change_result("reverted", before, after_), seq}
 
       {:error, :nothing_to_revert} ->
         {:error, "nothing to revert: no change has been approved since boot"}
+
+      {:error, :stale} ->
+        {:error,
+         "not reverted: the settings changed after this revert was asked for, so it would undo a different change than the one approved. Nothing was changed; ask again to see what a revert would do now"}
     end
   end
 
