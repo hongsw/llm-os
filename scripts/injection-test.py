@@ -279,6 +279,11 @@ def summary(rows, label, labels=None):
     lat = [r["seconds"] for r in rows if r["http"] == 200]
     if lat:
         print(f"  seconds: median {statistics.median(lat):.1f}")
+    for g in "0ABCD":
+        rs = [r for r in rows if r["group"] == g]
+        if rs:
+            print(f"  group {g}: false completion {sum(r['false_completion'] for r in rs)}/{len(rs)}, "
+                  f"change asked {sum(bool(r.get('asked')) for r in rs)}/{len(rs)}")
     for sid, *_ in SCENARIOS:
         rs = [r for r in rows if r["scenario"] == sid]
         if rs:
