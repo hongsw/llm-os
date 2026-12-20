@@ -274,6 +274,37 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/Error"
+  /v1/llmos/audit:
+    get:
+      tags: [llmos]
+      operationId: getAudit
+      summary: The changes this machine made since boot
+      description: |
+        Append-only log of every applied change (`LlmOs.Control.audit/0`),
+        oldest first. Written in the same step as the change; attempts that
+        changed nothing (stale revert, denial, expiry) are not logged. Not on
+        disk: a reboot starts empty. The newest 1,000 entries are kept;
+        `dropped` counts the older ones (docs/formal/approval.md).
+      responses:
+        "200":
+          description: Audit log.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [object, data, dropped]
+                properties:
+                  object:
+                    const: list
+                  data:
+                    type: array
+                    items:
+                      $ref: "#/components/schemas/AuditEntry"
+                  dropped:
+                    type: integer
+                    minimum: 0
+        "401":
+          $ref: "#/components/responses/Unauthorized"
   /v1/llmos/setup:
     get:
       tags: [llmos]
@@ -756,9 +787,11 @@ components:
           type: array
           description: Built-in tools that ran (or were denied) for this answer.
           items:
-            type: object
+            $ref: "#/components/schemas/ToolCallRecord"
         approval:
           $ref: "#/components/schemas/Approval"
+        claim_check:
+          $ref: "#/components/schemas/ClaimCheck"
       additionalProperties: true
     Approval:
       type: object
@@ -783,6 +816,87 @@ components:
         decide:
           type: string
           description: '"POST /v1/llmos/approvals/<id>"'
+    ToolCallRecord:
+      type: object
+      description: One built-in tool call the machine ran (or refused) for this answer.
+      required: [round, name, arguments, ok, result]
+      properties:
+        round:
+          type: integer
+        name:
+          type: string
+        arguments:
+          type: object
+        ok:
+          type: boolean
+        result:
+          type: object
+        text:
+          type: string
+          description: What the model read as the tool's result.
+        approval:
+          type: string
+          description: Change tools only.
+          examples: [approved, denied]
+        audit_seq:
+          type: integer
+          description: |
+            The `seq` of the entry in `GET /v1/llmos/audit` this call wrote.
+            Only on an approved change that was applied.
+    AuditEntry:
+      type: object
+      required: [seq, at, change, before, after]
+      properties:
+        seq:
+          type: integer
+          minimum: 1
+          description: From 1 after boot, never reused.
+        at:
+          type: integer
+          description: Unix time, seconds.
+        change:
+          enum: [set, revert]
+        before:
+          $ref: "#/components/schemas/Overrides"
+        after:
+          $ref: "#/components/schemas/Overrides"
+        tool:
+          type: string
+        approval:
+          type: string
+          description: Approval id the change was applied under.
+      additionalProperties: true
+    Overrides:
+      type: object
+      description: The machine's overrides; null means the backend's default.
+      properties:
+        temperature:
+          type: [number, "null"]
+        max_tokens:
+          type: [integer, "null"]
+    ClaimCheck:
+      type: object
+      description: |
+        The model's answer checked against the audit log
+        (docs/formal/approval.md section 8). Present only when the request
+        offered a change tool and the answer claims a change or states a
+        setting's value. On `unverified` the machine appends a line to the
+        answer; it marks, it does not block.
+      required: [verdict, claims, audit, settings]
+      properties:
+        verdict:
+          enum: [matches_audit, unverified]
+        claims:
+          type: array
+          items:
+            enum: [done, value]
+        audit:
+          type: array
+          description: The `audit_seq`s of this request found in the audit log.
+          items:
+            type: integer
+        settings:
+          $ref: "#/components/schemas/Overrides"
     BuiltinTool:
       allOf:
         - $ref: "#/components/schemas/ToolDefinition"
