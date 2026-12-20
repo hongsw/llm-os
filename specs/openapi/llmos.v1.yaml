@@ -1,0 +1,901 @@
+openapi: 3.1.0
+# Contract: llm-os HTTP API v1. The router (app/lib/llmos/router.ex) is the
+# implementation; app/test/openapi_test.exs fails when a route is in one and
+# not the other. Change this file first (owner approval, specs/README.md),
+# then the code.
+#
+# Layout rule the test relies on: under `paths:`, a path is a key indented
+# exactly 2 spaces and starting with "/", its operations are keys indented
+# exactly 4 spaces (get, post, put, patch, delete, head, options).
+info:
+  title: llm-os HTTP API
+  version: 1.0.0
+  license:
+    name: Apache-2.0
+    identifier: Apache-2.0
+  description: |
+    The machine's only interface (`LlmOs.Router`). The same router answers on
+    three listeners:
+
+    - the network port `http://<host>:8080` (`llmos.port`). `/v1/*` and
+      `/apps/*` need `Authorization: Bearer <llmos.api_key>` when an API key
+      is configured; without one they are open.
+    - the screen's Unix socket `/tmp/llmos.sock` (`LlmOs.Display.Local`):
+      the same routes, marked local, no API key. The Flutter screen
+      (`ui/flutter/lib/api.dart`) and apps use it.
+    - the apps' loopback listener `http://127.0.0.1:8081` (`llmos.app_port`),
+      also local, for app clients that cannot speak HTTP over a Unix socket.
+
+    Some routes behave differently when local (see each operation).
+
+    Every error body is `{"error": {"message", "type"}}`.
+
+    The OpenAI-compatible routes (`/v1/models`, `/v1/chat/completions`) are
+    served by the built-in engine or, in gateway mode, proxied to an upstream
+    OpenAI-compatible server (`LlmOs.Upstream`). In gateway mode the upstream's
+    body is passed through, so only the fields listed here are promised.
+servers:
+  - url: http://localhost:8080
+    description: network port (llmos.port, default 8080)
+  - url: http://127.0.0.1:8081
+    description: apps' loopback listener (llmos.app_port, default 8081), local
+security:
+  - {}
+  - bearer: []
+tags:
+  - name: openai
+    description: OpenAI-compatible
+  - name: llmos
+    description: llm-os's own API under /v1/llmos
+  - name: machine
+    description: page, liveness and apps
+paths:
+  /:
+    get:
+      tags: [machine]
+      operationId: getIndex
+      summary: Built-in chat page
+      security: []
+      responses:
+        "200":
+          description: The chat page (HTML).
+          content:
+            text/html:
+              schema:
+                type: string
+  /healthz:
+    get:
+      tags: [machine]
+      operationId: getHealthz
+      summary: Liveness, 200 as soon as the server is up
+      security: []
+      responses:
+        "200":
+          description: Always `ok\n`.
+          content:
+            text/plain:
+              schema:
+                type: string
+                const: "ok\n"
+  /v1/models:
+    get:
+      tags: [openai]
+      operationId: listModels
+      summary: OpenAI-compatible model list
+      description: |
+        Built-in engine: one entry once the model is loaded, none while it
+        loads or after it failed. Gateway mode: the upstream's `/models`
+        answer, passed through.
+      responses:
+        "200":
+          description: Model list.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ModelList"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "502":
+          $ref: "#/components/responses/UpstreamError"
+        "503":
+          $ref: "#/components/responses/Error"
+        "504":
+          $ref: "#/components/responses/UpstreamError"
+  /v1/chat/completions:
+    post:
+      tags: [openai]
+      operationId: createChatCompletion
+      summary: OpenAI-compatible chat, SSE when "stream" is true
+      description: |
+        The reply follows the language the person writes in (`LlmOs.Lang`);
+        the detected language is in the `x-llmos-lang` response header.
+        Requests that leave out `temperature` or `max_tokens` get the
+        machine's current defaults (`LlmOs.Control`).
+
+        Built-in tools (`GET /v1/llmos/tools`) named in `tools` run inside the
+        machine; the answer carries what ran in `llmos.tool_calls`. Client
+        tools come back as `tool_calls`. A tool that changes the machine
+        stops the answer with `finish_reason: "approval_required"` and
+        `llmos.approval`; nothing changes until
+        `POST /v1/llmos/approvals/{id}`.
+
+        With built-in tools the answer is generated in one piece and, when
+        `stream` is true, sent as a short SSE sequence at the end.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/ChatRequest"
+      responses:
+        "200":
+          description: The answer, as JSON or as server-sent events.
+          headers:
+            x-llmos-lang:
+              $ref: "#/components/headers/Lang"
+            x-llmos-queue-position:
+              description: Built-in engine, no tools. Place in the generation queue.
+              schema:
+                type: integer
+            x-llmos-estimated-wait-ms:
+              description: Built-in engine, no tools. Estimated wait before generation starts.
+              schema:
+                type: integer
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ChatCompletion"
+            text/event-stream:
+              schema:
+                type: string
+                description: |
+                  `data: <ChatCompletionChunk JSON>\n\n` events, then
+                  `data: [DONE]\n\n`. The last chunk with a `finish_reason`
+                  carries `llmos`. With `stream_options.include_usage` a
+                  final chunk has empty `choices` and `usage`.
+        "400":
+          $ref: "#/components/responses/Error"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "429":
+          description: The built-in engine's generation queue is full.
+          headers:
+            retry-after:
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "500":
+          $ref: "#/components/responses/Error"
+        "502":
+          $ref: "#/components/responses/UpstreamError"
+        "503":
+          description: Model loading (`model_loading`) or unavailable (`model_unavailable`).
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "504":
+          $ref: "#/components/responses/UpstreamError"
+  /v1/llmos/status:
+    get:
+      tags: [llmos]
+      operationId: getStatus
+      summary: Model, memory and last-generation numbers
+      responses:
+        "200":
+          description: Status.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Status"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+  /v1/llmos/tools:
+    get:
+      tags: [llmos]
+      operationId: listTools
+      summary: The built-in tools a request can name
+      description: |
+        Definitions in the OpenAI `tools` format, from the tool table
+        `app/priv/schemas/llmos-tools.v1.json`.
+      responses:
+        "200":
+          description: Tool list.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [object, data]
+                properties:
+                  object:
+                    const: list
+                  data:
+                    type: array
+                    items:
+                      $ref: "#/components/schemas/BuiltinTool"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+  /v1/llmos/approvals/{id}:
+    post:
+      tags: [llmos]
+      operationId: decideApproval
+      summary: Approve or deny a change a tool asked for
+      description: |
+        `approve` needs the admin token in `x-llmos-admin-token` (also on the
+        local socket). A wrong or missing token leaves the change waiting.
+        `deny` needs no token. The answer is the rest of the chat answer, as
+        JSON, in the language of the question; it can ask for another
+        approval.
+      parameters:
+        - name: id
+          in: path
+          required: true
+          description: The `llmos.approval.id` of the stopped answer.
+          schema:
+            type: string
+        - $ref: "#/components/parameters/AdminToken"
+      requestBody:
+        required: false
+        description: An empty body counts as `{}` (and so is rejected).
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [decision]
+              properties:
+                decision:
+                  enum: [approve, deny]
+      responses:
+        "200":
+          description: The rest of the answer.
+          headers:
+            x-llmos-lang:
+              $ref: "#/components/headers/Lang"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ChatCompletion"
+        "400":
+          $ref: "#/components/responses/Error"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          description: Approve without the right admin token, or the machine has none.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "404":
+          description: Unknown, already decided or expired.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+  /v1/llmos/setup:
+    get:
+      tags: [llmos]
+      operationId: getSetup
+      summary: The backend choice
+      responses:
+        "200":
+          description: Current choice.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [needed, configured_by, current, has_api_key, models]
+                properties:
+                  needed:
+                    type: boolean
+                  configured_by:
+                    enum: [cmdline, saved, null]
+                  current:
+                    oneOf:
+                      - $ref: "#/components/schemas/SetupCurrent"
+                      - type: "null"
+                  has_api_key:
+                    type: boolean
+                  models:
+                    type: array
+                    items:
+                      type: string
+                    examples:
+                      - ["/data/models/x.gguf"]
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+    post:
+      tags: [llmos]
+      operationId: postSetup
+      summary: Change the backend choice
+      description: |
+        Allowed from the local socket, or over the network with the admin
+        token in `x-llmos-admin-token`. Applies at once. The API key never
+        comes back. `saved` is false when there is no data volume.
+      parameters:
+        - $ref: "#/components/parameters/AdminToken"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              oneOf:
+                - type: object
+                  required: [backend, upstream]
+                  properties:
+                    backend:
+                      const: gateway
+                    upstream:
+                      type: string
+                      description: http:// or https:// URL
+                    model:
+                      type: string
+                    api_key:
+                      type: string
+                      description: Absent keeps the saved key, "" deletes it.
+                    lang:
+                      enum: [ko, en]
+                - type: object
+                  required: [backend]
+                  properties:
+                    backend:
+                      const: builtin
+                    model:
+                      type: string
+                      description: One of `models` from GET.
+                    lang:
+                      enum: [ko, en]
+                  not:
+                    required: [api_key]
+      responses:
+        "200":
+          description: Saved and applied.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [saved, applies, current]
+                properties:
+                  saved:
+                    type: boolean
+                  applies:
+                    const: now
+                  current:
+                    $ref: "#/components/schemas/SetupCurrent"
+        "400":
+          $ref: "#/components/responses/Error"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          description: Asked over the network without the admin token.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "409":
+          description: The kernel command line chooses the backend (`configured_by_cmdline`).
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+  /v1/llmos/apps:
+    get:
+      tags: [llmos]
+      operationId: listApps
+      summary: The apps on this machine
+      responses:
+        "200":
+          description: App list.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [object, data]
+                properties:
+                  object:
+                    const: list
+                  data:
+                    type: array
+                    items:
+                      $ref: "#/components/schemas/App"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+  /v1/llmos/apps/{id}/open:
+    post:
+      tags: [llmos]
+      operationId: openApp
+      summary: Show an app's screen (local only)
+      parameters:
+        - $ref: "#/components/parameters/AppId"
+      responses:
+        "200":
+          description: The screen is switching.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ScreenSwitched"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          description: Asked over the network.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "404":
+          description: No such app.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "409":
+          description: The app has no screen, or the screen cannot switch.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+  /v1/llmos/screen/home:
+    post:
+      tags: [llmos]
+      operationId: screenHome
+      summary: Back to the home screen (local only)
+      responses:
+        "200":
+          description: The screen is switching.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ScreenSwitched"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          description: Asked over the network.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "409":
+          description: This boot has no Flutter screen, or it is not running.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+  /apps/{id}/{path}:
+    description: |
+      Served by the app `id` (`LlmOs.Apps.Mount`), any method; the router
+      matches `/apps/:id/*` (also `/apps/:id` with nothing after it).
+      `{path}` stands for the rest of the path and may contain slashes, which
+      OpenAPI path parameters cannot express. An `otp` app's Plug answers in
+      place; an `exec` app gets the request on its Unix socket and its answer
+      is streamed back. From the network an app answers only when its
+      manifest says `"expose": true`, else 404.
+    parameters:
+      - $ref: "#/components/parameters/AppId"
+      - name: path
+        in: path
+        required: true
+        description: Rest of the path, passed to the app. May contain slashes.
+        schema:
+          type: string
+    get: &app-operation
+      tags: [machine]
+      summary: Served by the app
+      responses:
+        default:
+          description: Whatever the app answers.
+        "404":
+          description: No such app, or not exposed to the network.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "413":
+          description: Body larger than 8 MB (exec apps).
+        "502":
+          description: The app is not listening or closed the connection (`app_unavailable`).
+        "503":
+          description: The app is not running (`app_unavailable`).
+    post: *app-operation
+    put: *app-operation
+    patch: *app-operation
+    delete: *app-operation
+    head: *app-operation
+    options: *app-operation
+components:
+  securitySchemes:
+    bearer:
+      type: http
+      scheme: bearer
+      description: |
+        `llmos.api_key` (kernel command line) or `/data/llmos/api_key`.
+        Guards `/v1/*` and `/apps/*` on the network port when set. Not used
+        on the local socket or the apps' loopback listener.
+  parameters:
+    AdminToken:
+      name: x-llmos-admin-token
+      in: header
+      required: false
+      description: |
+        `llmos.admin_token` or `/data/llmos/admin_token`. Approves tool
+        changes and lets the network change the backend.
+      schema:
+        type: string
+    AppId:
+      name: id
+      in: path
+      required: true
+      description: App id from its manifest (llmos-app v1).
+      schema:
+        type: string
+        pattern: "^[a-z][a-z0-9_]{0,31}$"
+  headers:
+    Lang:
+      description: Language the answer follows.
+      schema:
+        enum: [ko, en]
+  responses:
+    Error:
+      description: Error.
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/Error"
+    Unauthorized:
+      description: An API key is configured and the bearer token is missing or wrong (network port only).
+      headers:
+        www-authenticate:
+          schema:
+            const: Bearer
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/Error"
+    UpstreamError:
+      description: Gateway mode, the upstream failed (`upstream_error`, `upstream_timeout`).
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/Error"
+  schemas:
+    Error:
+      type: object
+      required: [error]
+      properties:
+        error:
+          type: object
+          required: [message, type]
+          properties:
+            message:
+              type: string
+            type:
+              type: string
+              examples:
+                - invalid_request_error
+                - authentication_error
+                - permission_error
+                - not_found
+                - rate_limit_error
+                - model_loading
+                - model_unavailable
+                - server_error
+                - upstream_error
+                - upstream_timeout
+                - app_unavailable
+                - screen_unavailable
+                - configured_by_cmdline
+    ModelList:
+      type: object
+      required: [object, data]
+      properties:
+        object:
+          const: list
+        data:
+          type: array
+          items:
+            type: object
+            required: [id, object]
+            properties:
+              id:
+                type: string
+              object:
+                const: model
+              created:
+                type: integer
+              owned_by:
+                type: string
+    Message:
+      type: object
+      required: [role]
+      properties:
+        role:
+          enum: [system, user, assistant, tool]
+        content:
+          type: [string, "null"]
+        tool_calls:
+          type: array
+          items:
+            $ref: "#/components/schemas/ToolCall"
+        tool_call_id:
+          type: string
+    ToolCall:
+      type: object
+      required: [id, type, function]
+      properties:
+        id:
+          type: string
+        type:
+          const: function
+        function:
+          type: object
+          required: [name, arguments]
+          properties:
+            name:
+              type: string
+            arguments:
+              type: string
+              description: JSON text.
+    ToolDefinition:
+      type: object
+      required: [type, function]
+      properties:
+        type:
+          const: function
+        function:
+          type: object
+          required: [name]
+          properties:
+            name:
+              type: string
+            description:
+              type: string
+            parameters:
+              type: object
+    ChatRequest:
+      type: object
+      required: [messages]
+      description: |
+        OpenAI chat completion request. Fields not listed are ignored by the
+        built-in engine and passed through in gateway mode.
+      properties:
+        model:
+          type: string
+          description: Built-in engine ignores it. Gateway mode uses it, or llmos.upstream_model.
+        messages:
+          type: array
+          items:
+            $ref: "#/components/schemas/Message"
+        stream:
+          type: boolean
+        stream_options:
+          type: object
+          properties:
+            include_usage:
+              type: boolean
+        max_tokens:
+          type: integer
+          minimum: 1
+        max_completion_tokens:
+          type: integer
+          minimum: 1
+        temperature:
+          type: number
+          minimum: 0
+        top_p:
+          type: number
+          exclusiveMinimum: 0
+          maximum: 1
+        top_k:
+          type: integer
+          minimum: 0
+          description: llm-os extension (built-in engine).
+        seed:
+          type: integer
+          minimum: 0
+        repeat_penalty:
+          type: number
+          exclusiveMinimum: 0
+          description: llm-os extension (built-in engine).
+        tools:
+          type: array
+          description: |
+            Client tool definitions, and/or built-in tools by name: a string,
+            or a definition whose function name is a built-in tool.
+          items:
+            oneOf:
+              - type: string
+              - $ref: "#/components/schemas/ToolDefinition"
+        tool_choice:
+          description: The built-in engine supports "auto" and "none" only.
+    ChatCompletion:
+      type: object
+      required: [id, object, created, model, choices]
+      properties:
+        id:
+          type: string
+          pattern: "^chatcmpl-"
+        object:
+          const: chat.completion
+        created:
+          type: integer
+        model:
+          type: string
+        choices:
+          type: array
+          items:
+            type: object
+            required: [index, message, finish_reason]
+            properties:
+              index:
+                type: integer
+              message:
+                $ref: "#/components/schemas/Message"
+              finish_reason:
+                enum: [stop, length, tool_calls, approval_required]
+        usage:
+          $ref: "#/components/schemas/Usage"
+        llmos:
+          $ref: "#/components/schemas/LlmosExtra"
+    Usage:
+      type: object
+      properties:
+        prompt_tokens:
+          type: integer
+        completion_tokens:
+          type: integer
+        total_tokens:
+          type: integer
+    LlmosExtra:
+      type: object
+      description: |
+        llm-os extension on the answer: engine statistics (built-in engine),
+        what the machine ran, and the approval to ask for.
+      properties:
+        tool_calls:
+          type: array
+          description: Built-in tools that ran (or were denied) for this answer.
+          items:
+            type: object
+        approval:
+          $ref: "#/components/schemas/Approval"
+      additionalProperties: true
+    Approval:
+      type: object
+      required: [id, calls, expires_in_s, decide]
+      properties:
+        id:
+          type: string
+        calls:
+          type: array
+          items:
+            type: object
+            required: [name, arguments, summary]
+            properties:
+              name:
+                type: string
+              arguments:
+                type: object
+              summary:
+                type: string
+        expires_in_s:
+          type: integer
+        decide:
+          type: string
+          description: '"POST /v1/llmos/approvals/<id>"'
+    BuiltinTool:
+      allOf:
+        - $ref: "#/components/schemas/ToolDefinition"
+        - type: object
+          required: [llmos]
+          properties:
+            llmos:
+              type: object
+              required: [changes_state]
+              properties:
+                changes_state:
+                  type: boolean
+    Status:
+      type: object
+      required: [engine, nif, uptime_s, memory, schedulers, settings]
+      properties:
+        engine:
+          type: object
+          required: [status, error, model]
+          description: |
+            Built-in engine (`LlmOs.Engine.status/0`) adds `model_path`,
+            `busy`, `queued`, `queue_limit`, `last_generation`, `totals`.
+            Gateway mode has `model.engine` "gateway" and `model.upstream`.
+          properties:
+            status:
+              enum: [loading, ready, error]
+            error:
+              type: [string, "null"]
+            model:
+              type: object
+          additionalProperties: true
+        nif:
+          type: [object, "null"]
+        uptime_s:
+          type: number
+        memory:
+          type: object
+          properties:
+            rss_kb:
+              type: [integer, "null"]
+            peak_rss_kb:
+              type: [integer, "null"]
+            erlang_total_kb:
+              type: integer
+            meminfo_kb:
+              type: [object, "null"]
+        schedulers:
+          type: integer
+        settings:
+          type: object
+          required: [temperature, max_tokens, overridden, undo_depth, changes_applied, pending_approvals]
+          properties:
+            temperature:
+              type: [number, "null"]
+            max_tokens:
+              type: [integer, "null"]
+            overridden:
+              type: array
+              items:
+                enum: [temperature, max_tokens]
+            undo_depth:
+              type: integer
+            changes_applied:
+              type: integer
+            pending_approvals:
+              type: integer
+    SetupCurrent:
+      type: object
+      required: [backend]
+      properties:
+        backend:
+          enum: [builtin, gateway]
+        upstream:
+          type: string
+        model:
+          type: string
+        lang:
+          enum: [ko, en]
+    App:
+      type: object
+      required: [id, name, version, kind, state, screen, mount, expose, license]
+      properties:
+        id:
+          type: string
+        name:
+          type: string
+        version:
+          type: string
+        kind:
+          enum: [otp, exec, screen]
+        state:
+          type: string
+          enum: [loaded, running, restarting, failed]
+        error:
+          type: [string, "null"]
+        screen:
+          type: boolean
+          description: The app has a screen (`POST /v1/llmos/apps/{id}/open`).
+        mount:
+          type: [string, "null"]
+          description: '"/apps/<id>/" when the app serves HTTP.'
+        expose:
+          type: boolean
+        license:
+          type: [string, "null"]
+        rss_kb:
+          type: [integer, "null"]
+    ScreenSwitched:
+      type: object
+      required: [ok, screen]
+      properties:
+        ok:
+          const: true
+        screen:
+          type: string
+          description: The app id, or "home".
