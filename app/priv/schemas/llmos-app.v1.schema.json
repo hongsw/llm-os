@@ -14,7 +14,7 @@
     "id": {
       "description": "Package id: lower case, starts with a letter, at most 32 characters. Must equal the directory name.",
       "type": "string",
-      "pattern": "\\A[a-z][a-z0-9_]{0,31}\\z"
+      "pattern": "^[a-z][a-z0-9_]{0,31}$"
     },
     "name": {"description": "Shown on the home screen. Default: the id.", "type": ["string", "null"]},
     "version": {"description": "Free text. Default: \"0\".", "type": ["string", "null"]},
@@ -28,8 +28,8 @@
       "type": ["object", "null"],
       "required": ["app"],
       "properties": {
-        "app": {"description": "OTP application name.", "type": "string", "pattern": "\\A[a-z][a-z0-9_]*\\z"},
-        "plug": {"description": "Elixir module mounted at /apps/<id>/.", "type": ["string", "null"], "pattern": "\\A[A-Z][A-Za-z0-9_.]*\\z"}
+        "app": {"description": "OTP application name.", "type": "string", "pattern": "^[a-z][a-z0-9_]*$"},
+        "plug": {"description": "Elixir module mounted at /apps/<id>/.", "type": ["string", "null"], "pattern": "^[A-Z][A-Za-z0-9_.]*$"}
       }
     },
     "exec": {

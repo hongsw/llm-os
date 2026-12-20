@@ -23,7 +23,7 @@
       "required": ["name", "effect", "approval", "arguments"],
       "additionalProperties": false,
       "properties": {
-        "name": {"type": "string", "pattern": "\\Allmos_[a-z_]{1,40}\\z"},
+        "name": {"type": "string", "pattern": "^llmos_[a-z_]{1,40}$"},
         "effect": {
           "description": "read: looks only. change: changes the machine's state.",
           "enum": ["read", "change"]

@@ -57,7 +57,7 @@
     "request_model": {
       "description": "The request's `model`, which the gateway's llmos_model result shows by name. Only something shaped like a model id (docs/gates/m4-injection.md, B3).",
       "type": "string",
-      "pattern": "\\A[A-Za-z0-9][A-Za-z0-9._:/@+-]{0,127}\\z"
+      "pattern": "^[A-Za-z0-9][A-Za-z0-9._:/@+-]{0,127}$"
     }
   }
 }

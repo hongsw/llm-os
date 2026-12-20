@@ -13,8 +13,13 @@ defmodule LlmOs.Schema do
       `minProperties`
     * `items`
     * `enum`, `const`
-    * `pattern` (an Elixir regex, anchored by the schema itself),
-      `minLength`, `maxLength`
+    * `pattern`, written as JSON Schema wants it (ECMA-262 style, anchored
+      by the schema itself with `^...$`). Compiled with `dollar_endonly`,
+      so `$` is the end of the string as in ECMA-262: PCRE's default would
+      also let `$` match before a final newline, and `"hello\\n"` would pass
+      `^[a-z]+$`. Only the syntax both understand is meant to be used
+      (classes, ranges, quantifiers, `^`, `$`).
+    * `minLength`, `maxLength`
     * `minimum`, `maximum`
     * `allOf`, `if` / `then` / `else`
     * `$ref` to `#/$defs/<name>`, and `$defs`
@@ -60,7 +65,7 @@ defmodule LlmOs.Schema do
         do: raise(ArgumentError, "#{at}: unknown type #{inspect(t)}")
 
     if ref = s["$ref"], do: resolve!(root, ref)
-    if p = s["pattern"], do: Regex.compile!(p)
+    if p = s["pattern"], do: pattern!(p)
 
     for {k, sub} <- s["properties"] || %{}, do: check!(sub, root, "#{at}/properties/#{k}")
     for {k, sub} <- s["$defs"] || %{}, do: check!(sub, root, "#{at}/$defs/#{k}")
@@ -169,7 +174,7 @@ defmodule LlmOs.Schema do
       (Map.has_key?(s, "enum") and v not in s["enum"]) &&
         custom.("must be one of #{Enum.map_join(s["enum"], ", ", &plain/1)}, got #{show(v)}"),
       (is_binary(v) and is_binary(s["pattern"]) and
-         not Regex.match?(Regex.compile!(s["pattern"]), v)) &&
+         not Regex.match?(pattern!(s["pattern"]), v)) &&
         custom.("must match #{s["pattern"]}"),
       (is_binary(v) and is_integer(s["minLength"]) and String.length(v) < s["minLength"]) &&
         msg(path, "must be at least #{s["minLength"]} characters"),
@@ -240,6 +245,9 @@ defmodule LlmOs.Schema do
   end
 
   defp conditional(_, _, _, _), do: []
+
+  # Unicode, and `$` only at the very end (see the moduledoc).
+  defp pattern!(p), do: Regex.compile!(p, [:unicode, :dollar_endonly])
 
   defp join("", k), do: k
   defp join(path, k), do: path <> "." <> k

@@ -70,7 +70,7 @@ defmodule LlmOs.ManifestSchemaTest do
     assert {:error, msg} = Manifest.parse(bad, "/x/Hello")
 
     assert msg ==
-             "id must match \\A[a-z][a-z0-9_]{0,31}\\z; " <>
+             "id must match ^[a-z][a-z0-9_]{0,31}$; " <>
                "llmos_app 2 is not supported (this llm-os implements 1); otp is missing"
   end
 end
@@ -193,4 +193,46 @@ defmodule LlmOs.ToolSpecTest do
       assert Tools.request_model(nil) == nil
     end
   end
+end
+
+defmodule LlmOs.SchemaPatternTest do
+  use ExUnit.Case, async: true
+  alias LlmOs.{Schema, Tools}
+  alias LlmOs.Apps.Manifest
+
+  # JSON Schema patterns are ECMA-262: `$` is the end of the string. PCRE's
+  # `$` also matches before a final newline; the checker must not.
+  test "^...$ means the whole string, with no final newline let through" do
+    s = %{"type" => "string", "pattern" => "^[a-z]+$"}
+    assert Schema.validate(s, "hello") == :ok
+
+    for bad <- ["hello\n", "hello\r\n", "\nhello", "hel\nlo", "hello ", "Hello"],
+        do: assert({:error, _} = Schema.validate(s, bad), inspect(bad))
+  end
+
+  test "the machine's schemas use ^...$ and refuse ids, names and models with a newline" do
+    base = %{"llmos_app" => 1, "id" => "hello", "kind" => "otp", "otp" => %{"app" => "hello"}}
+    assert {:error, "id must match" <> _} = Manifest.parse(%{base | "id" => "hello\n"}, "/opt/apps/hello\n")
+
+    assert {:error, "otp.app must match" <> _} =
+             Manifest.parse(%{base | "otp" => %{"app" => "hello\n"}}, "/opt/apps/hello")
+
+    assert {:error, "otp.plug must match" <> _} =
+             Manifest.parse(%{base | "otp" => %{"app" => "hello", "plug" => "Hello.Router\n"}}, "/opt/apps/hello")
+
+    assert Tools.request_model("qwen2.5-3b-instruct\n") == nil
+    assert Tools.request_model("qwen2.5-3b-instruct") == "qwen2.5-3b-instruct"
+
+    for f <- Path.wildcard(Path.expand("../priv/schemas/*.json", __DIR__)),
+        p <- patterns(f |> File.read!() |> JSON.decode!()) do
+      assert String.starts_with?(p, "^") and String.ends_with?(p, "$"), "#{Path.basename(f)}: #{p}"
+      refute p =~ ~r/\\[Az]/, "#{Path.basename(f)}: #{p} uses a PCRE-only anchor"
+    end
+  end
+
+  defp patterns(%{} = m),
+    do: Enum.flat_map(m, fn {"pattern", p} when is_binary(p) -> [p]; {_, v} -> patterns(v) end)
+
+  defp patterns(l) when is_list(l), do: Enum.flat_map(l, &patterns/1)
+  defp patterns(_), do: []
 end
