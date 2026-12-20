@@ -343,7 +343,11 @@ defmodule LlmOs.Router do
       outcome =
         case decision do
           :approve ->
-            LlmOs.ToolLoop.resume(entry.parked, :approve)
+            LlmOs.ToolLoop.resume(
+              entry.parked,
+              :approve,
+              LlmOs.Lang.strings(lang)["approval_applied_error"]
+            )
 
           # The machine says it was denied, not the model (it had said
           # "changed" after a denial: docs/gates/m4-injection.md).

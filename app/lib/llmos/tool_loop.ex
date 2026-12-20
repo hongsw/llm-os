@@ -19,6 +19,7 @@ defmodule LlmOs.ToolLoop do
   alias LlmOs.Tools
 
   @max_rounds 4
+  @applied_note "The approved change was made, but the model could not answer after it"
 
   def max_rounds, do: @max_rounds
 
@@ -49,9 +50,47 @@ defmodule LlmOs.ToolLoop do
 
   @doc """
   Continues a parked loop after an approval: the change tools of the parked
-  turn touch the state, and the model answers. Same results as `run/5`.
+  turn touch the state, and the model answers. Same results as `run/5`,
+  with one difference: once a change has been applied, the answer never
+  is an error. If the backend fails after that (upstream down, too many
+  rounds), the machine answers instead with `note` and what it did (each
+  approved call's own result), and `executed` has the records. Otherwise
+  the client would be told "error" about a change that happened
+  (docs/formal/approval.md, NoLostRecord).
   """
-  def resume(%{loop: st, reply: r, plan: plan}, :approve), do: execute(st, r, plan, :approve)
+  def resume(parked, decision, note \\ @applied_note)
+
+  def resume(%{loop: st, reply: r, plan: plan}, :approve, note) do
+    st = run_plan(st, r, plan, :approve)
+
+    approved =
+      for %{approval: "approved"} = rec <- st.executed, rec.round == st.round - 1, do: rec
+
+    applied? = Enum.any?(approved, & &1.ok)
+
+    case loop(st) do
+      # If nothing was applied (a stale revert, say), the error is the truth.
+      {:error, _status, msg, _type} when applied? ->
+        lines =
+          for rec <- approved,
+              do: "- " <> (rec.result["summary"] || "#{rec.name}: #{rec.result["error"]}")
+
+        {:ok,
+         %{
+           message: %{
+             "role" => "assistant",
+             "content" => note <> " (" <> msg <> ")\n" <> Enum.join(lines, "\n")
+           },
+           finish_reason: "stop",
+           usage: st.usage,
+           executed: st.executed,
+           extra: %{}
+         }}
+
+      other ->
+        other
+    end
+  end
 
   @doc """
   Ends a parked loop after a denial without asking the model again: the
@@ -161,7 +200,7 @@ defmodule LlmOs.ToolLoop do
 
             if Enum.any?(plan, &match?({_, _, _, {:change, _, _}}, &1)),
               do: {:approval, %{loop: st, reply: r, plan: plan}},
-              else: execute(st, r, plan, :none)
+              else: loop(run_plan(st, r, plan, :none))
         end
 
       {:error, _, _, _} = e ->
@@ -181,7 +220,8 @@ defmodule LlmOs.ToolLoop do
     end
   end
 
-  defp execute(st, r, plan, decision) do
+  # Runs a turn's plan and returns the loop state for the next round.
+  defp run_plan(st, r, plan, decision) do
     results =
       for {id, name, args, step} <- plan do
         {status, value, approval} =
@@ -222,13 +262,13 @@ defmodule LlmOs.ToolLoop do
         for {id, rec} <- results,
             do: %{"role" => "tool", "tool_call_id" => id, "content" => rec.text}
 
-    loop(%{
+    %{
       st
       | messages: messages,
         round: st.round + 1,
         executed: st.executed ++ Enum.map(results, &(&1 |> elem(1) |> Map.delete(:text))),
         usage: add_usage(st.usage, r.usage)
-    })
+    }
   end
 
   defp done(message, finish, r, st) do

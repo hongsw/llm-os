@@ -61,7 +61,6 @@ defmodule LlmOs.Tools do
 
   @change for t <- @spec_doc["tools"], t["approval"] == "admin", do: t["name"]
 
-
   @names for {n, _} <- @tools, do: n
 
   @doc "Names of the built-in tools, in their fixed order."
@@ -207,8 +206,9 @@ defmodule LlmOs.Tools do
     with {:ok, raw} <- decode_args(arguments),
          {:ok, _} <- checked_args("llmos_revert_generation", raw) do
       case LlmOs.Control.revert_preview() do
-        {:ok, before, after_} ->
-          {:ok, %{}, "revert: " <> describe(before, after_)}
+        # What the administrator is shown is what will be undone, or nothing.
+        {:ok, before, after_, expect} ->
+          {:ok, %{expect: expect}, "revert: " <> describe(before, after_)}
 
         {:error, :nothing_to_revert} ->
           {:error, "nothing to revert: no change has been approved since boot"}
@@ -227,13 +227,17 @@ defmodule LlmOs.Tools do
     {:ok, change_result("changed", before, after_)}
   end
 
-  def apply_change("llmos_revert_generation", _args) do
-    case LlmOs.Control.revert() do
+  def apply_change("llmos_revert_generation", %{expect: expect}) do
+    case LlmOs.Control.revert(expect) do
       {:ok, before, after_} ->
         {:ok, change_result("reverted", before, after_)}
 
       {:error, :nothing_to_revert} ->
         {:error, "nothing to revert: no change has been approved since boot"}
+
+      {:error, :stale} ->
+        {:error,
+         "not reverted: the settings changed after this revert was asked for, so it would undo a different change than the one approved. Nothing was changed; ask again to see what a revert would do now"}
     end
   end
 

@@ -83,10 +83,22 @@ defmodule LlmOs.Control do
   @doc "Applies new overrides (merged into the current ones). `{:ok, before, after}`."
   def set(changes) when is_map(changes), do: GenServer.call(__MODULE__, {:set, changes})
 
-  @doc "Undoes the last change. `{:ok, before, after}` or `{:error, :nothing_to_revert}`."
-  def revert, do: GenServer.call(__MODULE__, :revert)
+  @doc """
+  Undoes the last change. `{:ok, before, after}` or `{:error, :nothing_to_revert}`.
 
-  @doc "What `revert/0` would do now, without doing it."
+  With `expect` (from `revert_preview/0`) it undoes only the change the
+  administrator was shown: if the overrides or the top of the undo stack
+  are no longer what they were then, nothing happens and the answer is
+  `{:error, :stale}`. Without it, a revert approved before another change
+  would undo that other change instead (docs/formal/approval.md).
+  """
+  def revert(expect \\ nil), do: GenServer.call(__MODULE__, {:revert, expect})
+
+  @doc """
+  What `revert/0` would do now, without doing it:
+  `{:ok, before, after, expect}` (`expect` for `revert/1`) or
+  `{:error, :nothing_to_revert}`.
+  """
   def revert_preview, do: GenServer.call(__MODULE__, :revert_preview)
 
   @doc "Parks a stopped tool loop. Returns its approval id."
@@ -135,13 +147,19 @@ defmodule LlmOs.Control do
     do: {:reply, {:error, :nothing_to_revert}, s}
 
   def handle_call(:revert_preview, _from, %{undo: [prev | _]} = s),
-    do: {:reply, {:ok, effective(s.overrides), effective(prev)}, s}
+    do:
+      {:reply, {:ok, effective(s.overrides), effective(prev), %{from: s.overrides, to: prev}}, s}
 
-  def handle_call(:revert, _from, %{undo: []} = s), do: {:reply, {:error, :nothing_to_revert}, s}
+  def handle_call({:revert, _}, _from, %{undo: []} = s),
+    do: {:reply, {:error, :nothing_to_revert}, s}
 
-  def handle_call(:revert, _from, %{undo: [prev | rest]} = s) do
-    {:reply, {:ok, effective(s.overrides), effective(prev)},
-     %{s | overrides: prev, undo: rest, applied: s.applied + 1}}
+  def handle_call({:revert, expect}, _from, %{undo: [prev | rest]} = s) do
+    if is_nil(expect) or (expect.from == s.overrides and expect.to == prev) do
+      {:reply, {:ok, effective(s.overrides), effective(prev)},
+       %{s | overrides: prev, undo: rest, applied: s.applied + 1}}
+    else
+      {:reply, {:error, :stale}, s}
+    end
   end
 
   def handle_call({:park, entry}, _from, s) do

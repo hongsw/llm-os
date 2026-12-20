@@ -1,0 +1,23 @@
+# TLC on the approval model (docs/formal/approval.md). Only the model: the
+# Elixir side (mix test) is not in CI yet.
+name: tla
+on:
+  push:
+    paths: ["specs/tla/**", ".github/workflows/tla.yml"]
+  pull_request:
+    paths: ["specs/tla/**", ".github/workflows/tla.yml"]
+jobs:
+  tlc:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "21"
+      - uses: actions/cache@v4
+        with:
+          path: ~/.cache/llmos/tla
+          key: tla2tools-${{ hashFiles('specs/tla/fetch-tla2tools.sh') }}
+      - run: specs/tla/check.sh
