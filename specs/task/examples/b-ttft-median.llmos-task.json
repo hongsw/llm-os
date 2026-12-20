@@ -1,5 +1,5 @@
 {
-  "$schema": "../llmos-task.v1.schema.json",
+  "$schema": "../../../app/priv/schemas/llmos-task.v1.schema.json",
   "llmos_task": 1,
   "id": "measure.ttft-median-3",
   "title": "첫 토큰 시간 3회 중앙값",
@@ -15,6 +15,7 @@
       "id": "result_file_shape",
       "desc": "결과 파일이 있고 기계·모델·단위가 적혀 있다",
       "check": "file",
+      "judge": "external",
       "path": "results/ttft-median-3.json",
       "expect": {
         "json": [
@@ -28,6 +29,7 @@
       "id": "median_follows_from_samples",
       "desc": "표본이 정확히 3개이고, 실행마다 증거가 있으며, 보고한 중앙값이 그 표본의 중앙값이다",
       "check": "aggregate",
+      "judge": "external",
       "file": "results/ttft-median-3.json",
       "samples_pointer": "/samples",
       "evidence_pointer": "/evidence",

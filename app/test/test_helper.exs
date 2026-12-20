@@ -1,6 +1,8 @@
 for app <- [:bandit, :mint, :public_key], do: {:ok, _} = Application.ensure_all_started(app)
 # Settings and parked approvals; tests that change them call LlmOs.Control.reset/0.
 {:ok, _} = GenServer.start(LlmOs.Control, [], name: LlmOs.Control)
+# Tasks and their verdicts (LlmOs.Task); tests that use them call LlmOs.Task.reset/0.
+{:ok, _} = GenServer.start(LlmOs.Task, [], name: LlmOs.Task)
 # :nif marks a test that needs the static NIF linked into beam.smp (built
 # only by scripts/build.sh, in Docker); a host has none, so such tests are
 # left out unless asked for: `mix test --include nif` on a machine that has

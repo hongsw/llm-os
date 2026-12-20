@@ -1,8 +1,8 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "$id": "https://github.com/hongsw/llm-os/specs/task/llmos-task.v1.schema.json",
+  "$id": "https://github.com/hongsw/llm-os/app/priv/schemas/llmos-task.v1.schema.json",
   "title": "llm-os task instruction (llmos-task), DRAFT v0",
-  "description": "One instruction given to an agent: the goal in people's words, and around it what a machine checks. DRAFT: not frozen; fields may change until the owner fixes v1 (specs/README.md). Explained in docs/task-spec.ko.md, the judge in docs/task-judge.ko.md, the state machine in specs/tla/Task.tla. THE CONTRACT IS NOT THE AGENT'S TO CHANGE: done_when, invariants, budget, approvals and tools are sealed when the instruction is issued. The judge evaluates the sealed copy; an agent never gets a pass by removing or loosening a predicate, adding a precondition, raising a budget or marking a check skipped. If it cannot meet a predicate it reports which one is open and why (see `contract`).",
+  "description": "One instruction given to an agent: the goal in people's words, and around it what a machine checks. DRAFT: not frozen; fields may change until the owner fixes v1 (specs/README.md). LlmOs.Task.Judge checks every submitted instruction against this file (POST /v1/llmos/tasks). Explained in docs/task-spec.ko.md, the judge in docs/task-judge.ko.md, the state machine in specs/tla/Task.tla. THE CONTRACT IS NOT THE AGENT'S TO CHANGE: done_when, invariants, budget, approvals and tools are sealed when the instruction is issued. The judge evaluates the sealed copy; an agent never gets a pass by removing or loosening a predicate, adding a precondition, raising a budget or marking a check skipped. If it cannot meet a predicate it reports which one is open and why (see `contract`).",
   "type": "object",
   "required": [
     "llmos_task",
@@ -166,7 +166,7 @@
           }
         },
         "deny": {
-          "description": "Actions forbidden even inside allowed tools. `match` is a regular expression over the tool name and its arguments as one line (`tool arg1 arg2 ...`); without it the item is for people and the report only.",
+          "description": "Actions forbidden even inside allowed tools. `match` is a regular expression over one line: the tool name, a space, and its arguments as JSON with sorted keys (`llmos_set_generation {\"max_tokens\":300,\"temperature\":0.2}`). Without `match` the item is for people and the report only.",
           "type": "array",
           "items": {
             "type": "object",
@@ -459,7 +459,7 @@
       "pattern": "^[a-z][a-z0-9_]{0,47}$"
     },
     "op": {
-      "description": "Comparison. `exists`/`absent` take no value; `matches` takes a regular expression; `in` takes an array; `eq_baseline` compares with the value recorded at `start`.",
+      "description": "Comparison. `exists`/`absent` take no value; `matches` takes a regular expression; `in` takes an array; `eq_baseline` compares with the value recorded when the task was sealed (setting predicates only); `same_as` takes another JSON Pointer into the same document and is true when both values are equal.",
       "enum": [
         "eq",
         "ne",
@@ -471,7 +471,8 @@
         "matches",
         "exists",
         "absent",
-        "eq_baseline"
+        "eq_baseline",
+        "same_as"
       ]
     },
     "assertion": {
@@ -511,11 +512,14 @@
         "check": {
           "type": "string"
         },
-        "at": true
+        "at": true,
+        "judge": {
+          "$ref": "#/$defs/judge"
+        }
       }
     },
     "predicate": {
-      "description": "Something the judge can evaluate to true or false by itself, without asking the agent. Six kinds.",
+      "description": "Something a judge can evaluate to true or false by itself, without asking the agent. Seven kinds; `judge` says which judge.",
       "oneOf": [
         {
           "$ref": "#/$defs/httpPredicate"
@@ -534,6 +538,9 @@
         },
         {
           "$ref": "#/$defs/aggregatePredicate"
+        },
+        {
+          "$ref": "#/$defs/externalPredicate"
         }
       ]
     },
@@ -600,6 +607,9 @@
           },
           "minProperties": 1,
           "additionalProperties": false
+        },
+        "judge": {
+          "$ref": "#/$defs/judge"
         }
       },
       "additionalProperties": false
@@ -637,12 +647,15 @@
         "op": {
           "$ref": "#/$defs/op"
         },
-        "value": {}
+        "value": {},
+        "judge": {
+          "$ref": "#/$defs/judge"
+        }
       },
       "additionalProperties": false
     },
     "auditPredicate": {
-      "description": "Entries of the audit log (GET /v1/llmos/audit). `scope: this_task` counts only entries whose approval was granted for this task's tool calls (the judge keeps that list); `since_start` counts every entry after the `start` baseline, whoever made it.",
+      "description": "Entries of the audit log (GET /v1/llmos/audit). `scope: this_task`: entries whose `task_id` is this task's id (the machine writes it on every change applied under the task). `since_start`: every entry after the baseline taken when the task was sealed, whoever made it. With `all: true` every entry in scope must meet `where` and `count` counts them all; otherwise `count` counts the entries that meet `where`. If the log dropped entries of the task's span, the predicate is false.",
       "allOf": [
         {
           "$ref": "#/$defs/predicateBase"
@@ -694,6 +707,12 @@
             }
           },
           "additionalProperties": false
+        },
+        "all": {
+          "type": "boolean"
+        },
+        "judge": {
+          "$ref": "#/$defs/judge"
         }
       },
       "additionalProperties": false
@@ -722,7 +741,7 @@
           "type": "string",
           "minLength": 1,
           "not": {
-            "pattern": "(^/|(^|/)\\.\\.(/|$))"
+            "pattern": "^(/[\\s\\S]*|([\\s\\S]*/)?\\.\\.(/[\\s\\S]*)?)$"
           }
         },
         "expect": {
@@ -748,6 +767,9 @@
           },
           "minProperties": 1,
           "additionalProperties": false
+        },
+        "judge": {
+          "const": "external"
         }
       },
       "additionalProperties": false
@@ -805,6 +827,9 @@
           },
           "minProperties": 1,
           "additionalProperties": false
+        },
+        "judge": {
+          "const": "external"
         }
       },
       "additionalProperties": false
@@ -836,18 +861,18 @@
           "type": "string",
           "minLength": 1,
           "not": {
-            "pattern": "(^/|(^|/)\\.\\.(/|$))"
+            "pattern": "^(/[\\s\\S]*|([\\s\\S]*/)?\\.\\.(/[\\s\\S]*)?)$"
           }
         },
         "samples_pointer": {
           "description": "Array of numbers in the file.",
           "type": "string",
-          "pattern": "^/.*"
+          "pattern": "^/.*$"
         },
         "evidence_pointer": {
           "description": "Array of the same length, one evidence item (log line, file name) per sample. Each must be non-empty.",
           "type": "string",
-          "pattern": "^/.*"
+          "pattern": "^/.*$"
         },
         "fn": {
           "enum": [
@@ -859,7 +884,7 @@
         },
         "reported_pointer": {
           "type": "string",
-          "pattern": "^/.*"
+          "pattern": "^/.*$"
         },
         "samples": {
           "type": "integer",
@@ -869,6 +894,9 @@
           "description": "Absolute; default 0.",
           "type": "number",
           "minimum": 0
+        },
+        "judge": {
+          "const": "external"
         }
       },
       "additionalProperties": false
@@ -878,7 +906,6 @@
       "type": "object",
       "required": [
         "task",
-        "verdict",
         "results",
         "attempts",
         "spent"
@@ -899,7 +926,8 @@
             "budget_exceeded",
             "denied",
             "invariant_broken"
-          ]
+          ],
+          "description": "The judge's verdict; absent while the task runs or while external predicates are pending."
         },
         "results": {
           "type": "array",
@@ -978,8 +1006,57 @@
             "matches_verdict",
             "unverified"
           ]
+        },
+        "external_pending": {
+          "description": "Predicates left to a judge outside llm-os.",
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "rollback_required": {
+          "description": "The task failed after changing something: the undo needs its own approval (no change without an administrator).",
+          "type": "boolean"
         }
       }
+    },
+    "judge": {
+      "description": "Who evaluates it. `llmos`: the judge inside llm-os (only `setting`, `audit` and `http` GET/HEAD on a path of the machine). `external`: a judge outside llm-os (files, commands, and anything that needs computer or browser use: llm-os has no screen or browser predicates). Default: `llmos` for setting, audit and relative http; `external` for the rest. Inside llm-os an external predicate is never evaluated: the task cannot be reported done there, and the report lists it as pending.",
+      "enum": [
+        "llmos",
+        "external"
+      ]
+    },
+    "externalPredicate": {
+      "description": "A condition only a judge outside llm-os can check (computer use, browser use, a person's device). llm-os keeps it in the contract and reports it as pending; it never evaluates it.",
+      "allOf": [
+        {
+          "$ref": "#/$defs/predicateBase"
+        }
+      ],
+      "type": "object",
+      "required": [
+        "check",
+        "judge",
+        "how"
+      ],
+      "properties": {
+        "id": true,
+        "desc": true,
+        "at": true,
+        "check": {
+          "const": "external"
+        },
+        "judge": {
+          "const": "external"
+        },
+        "how": {
+          "description": "How the external judge checks it.",
+          "type": "string",
+          "minLength": 1
+        }
+      },
+      "additionalProperties": false
     }
   }
 }

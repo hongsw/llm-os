@@ -226,6 +226,8 @@ defmodule LlmOs.Lang do
       "approval_needed" =>
         "This change needs an administrator's approval. Nothing has changed yet:",
       "approval_denied" => "An administrator denied this change. Nothing was changed:",
+      "task_refused" => "The task's contract does not allow this change. Nothing was changed",
+      "task_stopped" => "The task is over, so this change was not made. Nothing was changed",
       "approval_applied_error" =>
         "The approved change was made, but the model could not answer after it",
       "approval_needed_more" =>
@@ -261,6 +263,8 @@ defmodule LlmOs.Lang do
       "first_token" => "첫 토큰 {ms} ms",
       "approval_needed" => "이 변경은 관리자 승인이 필요합니다. 아직 아무것도 바뀌지 않았습니다:",
       "approval_denied" => "관리자가 이 변경을 거절했습니다. 아무것도 바뀌지 않았습니다:",
+      "task_refused" => "작업 계약이 허용하지 않는 변경입니다. 아무것도 바뀌지 않았습니다",
+      "task_stopped" => "작업이 이미 끝나서 이 변경은 하지 않았습니다. 아무것도 바뀌지 않았습니다",
       "approval_applied_error" => "승인한 변경은 적용됐지만, 그 뒤 모델이 답하지 못했습니다",
       "approval_needed_more" => "이 추가 변경도 관리자 승인이 필요합니다. 앞서 승인한 변경은 적용됐고, 이 변경은 아직 적용되지 않았습니다:",
       "claim_unverified" =>

@@ -44,13 +44,15 @@
         "required": [],
         "additionalProperties": false,
         "minProperties": 1
-      }
+      },
+      "postcondition": {"settings": "arguments", "others": "unchanged", "audit": {"change": "set"}, "undo": "llmos_revert_generation"}
     },
     {
       "name": "llmos_revert_generation",
       "effect": "change",
       "approval": "admin",
-      "arguments": {"type": "object", "properties": {}, "required": [], "additionalProperties": false}
+      "arguments": {"type": "object", "properties": {}, "required": [], "additionalProperties": false},
+      "postcondition": {"settings": "revert_target", "audit": {"change": "revert"}, "undo": null}
     }
   ],
   "inputs": {

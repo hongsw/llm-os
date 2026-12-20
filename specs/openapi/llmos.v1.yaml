@@ -305,6 +305,150 @@ paths:
                     minimum: 0
         "401":
           $ref: "#/components/responses/Unauthorized"
+  /v1/llmos/tasks:
+    get:
+      tags: [llmos]
+      operationId: listTasks
+      summary: Tasks and their verdicts
+      description: |
+        Tasks this machine has sealed since boot (`LlmOs.Task`), oldest
+        first; not on disk. At most 256 are kept, the oldest finished one
+        leaving first. docs/task-judge.ko.md.
+      responses:
+        "200":
+          description: Tasks.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [object, data]
+                properties:
+                  object:
+                    const: list
+                  data:
+                    type: array
+                    items:
+                      $ref: "#/components/schemas/Task"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+    post:
+      tags: [llmos]
+      operationId: submitTask
+      summary: Submit a task instruction
+      description: |
+        The issuer's act. Allowed from the local socket, or over the network
+        with the admin token. The body is a task instruction
+        (`app/priv/schemas/llmos-task.v1.schema.json`, draft); the machine
+        checks it against the schema and the tool table, seals it (its
+        `contract_sha256`) and takes the baseline of the settings it names.
+        The task starts in `plan`; a chat request naming it
+        (`llmos.task_id`) runs it. Predicates marked `judge: external`
+        (files, commands, aggregates, screen and browser checks) are not
+        evaluated here.
+      parameters:
+        - $ref: "#/components/parameters/AdminToken"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              description: A task instruction (llmos-task v1, draft).
+      responses:
+        "201":
+          description: Sealed.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Task"
+        "400":
+          description: |
+            Not a valid instruction: the schema, an unknown tool, arguments
+            the tool's schema refuses, a rollback tool the task may not call,
+            a predicate the machine cannot evaluate without `judge:
+            external`, or an id already used. `details` lists every reason.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          description: Over the network without the right admin token, or the machine has none.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+  /v1/llmos/tasks/{id}:
+    get:
+      tags: [llmos]
+      operationId: getTask
+      summary: One task, its results and report
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        "200":
+          description: The task.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Task"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "404":
+          $ref: "#/components/responses/Error"
+  /v1/llmos/tasks/{id}/hand_in:
+    post:
+      tags: [llmos]
+      operationId: handInTask
+      summary: The agent asks for the verdict
+      description: |
+        The judge evaluates `done_when` and the `before_report`/`end`
+        invariants and answers with the task. The agent's `summary` decides
+        nothing: it is read only to know whether it claims "done"; a claim
+        the verdict does not back is marked (`claim_check: unverified`).
+        With predicates left to an external judge the task stays in
+        `awaiting_external_judge`.
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                summary:
+                  type: string
+                agent_fields:
+                  type: object
+      responses:
+        "200":
+          description: The task after judging.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Task"
+        "400":
+          $ref: "#/components/responses/Error"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "404":
+          $ref: "#/components/responses/Error"
+        "409":
+          description: The task is not running (`task_state`).
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
   /v1/llmos/setup:
     get:
       tags: [llmos]
@@ -616,6 +760,12 @@ components:
                 - app_unavailable
                 - screen_unavailable
                 - configured_by_cmdline
+                - task_state
+            details:
+              type: array
+              description: Every reason, when there are several (task submission).
+              items:
+                type: string
     ModelList:
       type: object
       required: [object, data]
@@ -739,6 +889,17 @@ components:
               - $ref: "#/components/schemas/ToolDefinition"
         tool_choice:
           description: The built-in engine supports "auto" and "none" only.
+        llmos:
+          type: object
+          description: llm-os extension; never sent upstream.
+          properties:
+            task_id:
+              type: string
+              description: |
+                Run under this task (`POST /v1/llmos/tasks`): only the
+                built-in tools it allows are offered, a change it forbids is
+                refused before any approval, and its changes are logged
+                with its id. 404 if unknown, 409 if it is not runnable.
     ChatCompletion:
       type: object
       required: [id, object, created, model, choices]
@@ -792,6 +953,8 @@ components:
           $ref: "#/components/schemas/Approval"
         claim_check:
           $ref: "#/components/schemas/ClaimCheck"
+        task:
+          $ref: "#/components/schemas/TaskBrief"
       additionalProperties: true
     Approval:
       type: object
@@ -836,8 +999,10 @@ components:
           description: What the model read as the tool's result.
         approval:
           type: string
-          description: Change tools only.
-          examples: [approved, denied]
+          description: |
+            Change tools only. `refused`: the task's contract does not allow
+            the call, or the task is over; nothing ran.
+          examples: [approved, denied, refused]
         audit_seq:
           type: integer
           description: |
@@ -865,6 +1030,12 @@ components:
         approval:
           type: string
           description: Approval id the change was applied under.
+        task_id:
+          type: string
+          description: |
+            The task the change was made under (`GET /v1/llmos/tasks/{id}`),
+            given or derived. Audit predicates with `scope: this_task` read
+            these entries.
       additionalProperties: true
     Overrides:
       type: object
@@ -897,6 +1068,144 @@ components:
             type: integer
         settings:
           $ref: "#/components/schemas/Overrides"
+        task:
+          type: object
+          description: |
+            The derived task of this turn. A "done" claim is credited only
+            when its verdict is `done`.
+          properties:
+            id:
+              type: string
+            verdict:
+              type: string
+            phase:
+              type: string
+    Task:
+      type: object
+      description: |
+        A sealed task and where it is (`LlmOs.Task`, docs/task-judge.ko.md).
+        `phase` follows specs/tla/Task.tla; `verdict` is set once the task is
+        over and comes from the predicates, not from the agent.
+      required: [id, origin, goal, phase, contract_sha256, attempts, spent, budget, approvals, approval_points, results, external_pending, audit_seq, rollback_required]
+      properties:
+        id:
+          type: string
+        origin:
+          enum: [submitted, derived]
+          description: |
+            `derived`: the machine wrote it from the tool table's
+            postconditions for an approved turn that named no task.
+        title:
+          type: string
+        goal:
+          type: string
+        phase:
+          enum: [plan, run, await, check, awaiting_external_judge, done, failed]
+        verdict:
+          enum: [done, failed, budget_exceeded, denied, invariant_broken]
+        contract_sha256:
+          type: string
+          pattern: "^[0-9a-f]{64}$"
+        attempts:
+          type: integer
+          minimum: 0
+        spent:
+          type: object
+          required: [tool_calls, tokens, wall_s]
+          properties:
+            tool_calls:
+              type: integer
+            tokens:
+              type: integer
+            wall_s:
+              type: integer
+        budget:
+          type: object
+        approvals:
+          type: array
+          description: Approval ids asked under this task.
+          items:
+            type: string
+        approval_points:
+          type: array
+          items:
+            type: object
+        results:
+          type: array
+          description: The latest result of every predicate evaluated here.
+          items:
+            $ref: "#/components/schemas/PredicateResult"
+        external_pending:
+          type: array
+          description: Ids of predicates left to an external judge.
+          items:
+            type: string
+        audit_seq:
+          type: array
+          description: Audit entries written under this task.
+          items:
+            type: integer
+        rollback_required:
+          type: boolean
+          description: |
+            Failed after a change: the rollback in `rollback` is offered. The
+            machine does not run it by itself (that would be a change
+            without approval).
+        rollback:
+          type: object
+        claim_check:
+          enum: [matches_verdict, unverified]
+          description: Present when the agent's summary claims "done".
+        summary:
+          type: string
+        agent_fields:
+          type: object
+    TaskBrief:
+      type: object
+      description: The task of this answer (a subset of `Task`).
+      required: [id, origin, phase]
+      properties:
+        id:
+          type: string
+        origin:
+          enum: [submitted, derived]
+        phase:
+          type: string
+        verdict:
+          type: string
+        results:
+          type: array
+          items:
+            $ref: "#/components/schemas/PredicateResult"
+        external_pending:
+          type: array
+          items:
+            type: string
+        audit_seq:
+          type: array
+          items:
+            type: integer
+        rollback_required:
+          type: boolean
+        claim_check:
+          enum: [matches_verdict, unverified]
+        contract_sha256:
+          type: string
+    PredicateResult:
+      type: object
+      required: [id, ok, observed, at, judge]
+      properties:
+        id:
+          type: string
+        ok:
+          type: boolean
+        observed:
+          description: What the judge read (fail-closed reasons are strings).
+        at:
+          type: integer
+          description: Unix time, seconds.
+        judge:
+          const: llmos
     BuiltinTool:
       allOf:
         - $ref: "#/components/schemas/ToolDefinition"
