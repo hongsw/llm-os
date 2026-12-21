@@ -130,7 +130,10 @@ defmodule LlmOs.AppsTest do
   end
 
   setup do
+    # unique_integer starts over in every `mix test` run, so the same name
+    # comes back across runs: clear whatever an earlier run left there.
     root = Path.join(System.tmp_dir!(), "apps-#{System.unique_integer([:positive])}")
+    File.rm_rf!(root)
     File.mkdir_p!(root)
     System.put_env("LLMOS_APPS_ROOT", root)
 
@@ -238,8 +241,11 @@ defmodule LlmOs.AppsTest do
     assert Application.spec(:plug, :vsn) == before
   end
 
-  test "an exec app's answers are relayed from its Unix socket, streaming included" do
-    sock = Path.join(System.tmp_dir!(), "app-#{System.unique_integer([:positive])}.sock")
+  test "an exec app's answers are relayed from its Unix socket, streaming included", %{root: root} do
+    # Inside this test's own directory, which on_exit removes: a socket file
+    # left in the shared tmp dir by an earlier run made Bandit fail with
+    # :eaddrinuse when unique_integer gave the same number again.
+    sock = Path.join(root, "app.sock")
 
     defmodule Echo do
       import Plug.Conn
