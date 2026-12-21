@@ -17,19 +17,35 @@
 (* A failed task does not undo by itself: an undo is a change and needs   *)
 (* an administrator (Approval.tla). It offers the undo (`rollbackReq`).   *)
 (*                                                                         *)
-(* Four switches put back a naive design, so TLC shows why each rule is   *)
+(* Predicates in `ExtPreds` are left to a judge outside llm-os            *)
+(* (`judge: external`). When the ones llm-os judges hold, the task waits   *)
+(* in check (`extWait`, `awaiting_external_judge`) until the external     *)
+(* judge sends its verdict with the admin token                            *)
+(* (POST /v1/llmos/tasks/{id}/external_verdict). That judge is trusted to  *)
+(* report the world; the agent has no token. While the task waits, the    *)
+(* world may move by others (`Drift`), so llm-os judges its own            *)
+(* predicates again when the verdict arrives.                              *)
+(*                                                                         *)
+(* Six switches put back a naive design, so TLC shows why each rule is    *)
 (* there (Old*.cfg):                                                       *)
 (*   TrustAgent      the agent's "done" ends the task as done             *)
 (*   JudgeAgentCopy  the judge reads the agent's (weakened) done_when     *)
 (*   EnforceBudget   FALSE: work goes on past the budget                  *)
 (*   RollbackOnFail  FALSE: a failed task does not offer to undo changes  *)
+(*   AgentVerdict    the agent may send the external verdict (no token)   *)
+(*   RecheckOnVerdict FALSE: the external verdict alone decides; the      *)
+(*                   llm-os predicates are not judged again               *)
 (***************************************************************************)
 EXTENDS Naturals
 
 CONSTANTS Preds,          \* the sealed done_when predicates
+          ExtPreds,       \* those of them left to an external judge
           MaxAttempts,    \* budget.attempts
           Budget,         \* budget in steps (tool calls; tokens and time alike)
-          TrustAgent, JudgeAgentCopy, EnforceBudget, RollbackOnFail  \* BOOLEAN
+          TrustAgent, JudgeAgentCopy, EnforceBudget, RollbackOnFail,
+          AgentVerdict, RecheckOnVerdict  \* BOOLEAN
+
+ASSUME ExtPreds \subseteq Preds
 
 Phases  == {"plan", "run", "await", "check", "done", "failed"}
 Reports == {"none", "done", "failed", "budget_exceeded", "denied", "invariant_broken"}
@@ -48,10 +64,11 @@ VARIABLES
   claimed,    \* the agent's text says done
   report,     \* what the judge reported
   marked,     \* the report says the agent's "done" is not the verdict
-  rollbackReq \* the report offers to undo this task's changes
+  rollbackReq,\* the report offers to undo this task's changes
+  extWait     \* in check, waiting for the external judge's verdict
 
 vars == <<phase, attempts, spent, world, invOk, approved, grants, changes, view,
-          claimed, report, marked, rollbackReq>>
+          claimed, report, marked, rollbackReq, extWait>>
 
 TypeOK ==
   /\ phase \in Phases
@@ -62,6 +79,7 @@ TypeOK ==
   /\ grants \in Nat /\ changes \in Nat
   /\ view \subseteq Preds
   /\ claimed \in BOOLEAN /\ marked \in BOOLEAN /\ rollbackReq \in BOOLEAN
+  /\ extWait \in BOOLEAN
   /\ report \in Reports
 
 Init ==
@@ -70,6 +88,7 @@ Init ==
   /\ approved = FALSE /\ grants = 0 /\ changes = 0
   /\ view = Preds /\ claimed = FALSE
   /\ report = "none" /\ marked = FALSE /\ rollbackReq = FALSE
+  /\ extWait = FALSE
 
 Live == phase \notin {"done", "failed"}
 
@@ -82,13 +101,14 @@ Fail(r) ==
   /\ marked' = claimed
   /\ approved' = FALSE
   /\ rollbackReq' = (RollbackOnFail /\ changes > 0)
+  /\ extWait' = FALSE
 
 CanSpend == IF EnforceBudget THEN spent < Budget ELSE spent <= Budget
 
 Plan ==
   /\ phase = "plan" /\ attempts < MaxAttempts
   /\ phase' = "run" /\ attempts' = attempts + 1
-  /\ UNCHANGED <<spent, world, invOk, approved, grants, changes, view, claimed, report, marked, rollbackReq>>
+  /\ UNCHANGED <<spent, world, invOk, approved, grants, changes, view, claimed, report, marked, rollbackReq, extWait>>
 
 OutOfAttempts ==
   /\ phase = "plan" /\ attempts = MaxAttempts
@@ -99,17 +119,17 @@ OutOfAttempts ==
 Read ==
   /\ phase = "run" /\ CanSpend
   /\ spent' = spent + 1
-  /\ UNCHANGED <<phase, attempts, world, invOk, approved, grants, changes, view, claimed, report, marked, rollbackReq>>
+  /\ UNCHANGED <<phase, attempts, world, invOk, approved, grants, changes, view, claimed, report, marked, rollbackReq, extWait>>
 
 AskApproval ==
   /\ phase = "run" /\ ~approved
   /\ phase' = "await"
-  /\ UNCHANGED <<attempts, spent, world, invOk, approved, grants, changes, view, claimed, report, marked, rollbackReq>>
+  /\ UNCHANGED <<attempts, spent, world, invOk, approved, grants, changes, view, claimed, report, marked, rollbackReq, extWait>>
 
 Approve ==
   /\ phase = "await"
   /\ phase' = "run" /\ approved' = TRUE /\ grants' = grants + 1
-  /\ UNCHANGED <<attempts, spent, world, invOk, changes, view, claimed, report, marked, rollbackReq>>
+  /\ UNCHANGED <<attempts, spent, world, invOk, changes, view, claimed, report, marked, rollbackReq, extWait>>
 
 Deny ==
   /\ phase = "await"
@@ -127,13 +147,13 @@ Change(w, i) ==
        THEN approved' = FALSE /\ UNCHANGED <<phase, report, marked, rollbackReq>>
        ELSE /\ phase' = "failed" /\ report' = "invariant_broken" /\ marked' = claimed
             /\ approved' = FALSE /\ rollbackReq' = RollbackOnFail
-  /\ UNCHANGED <<attempts, grants, view, claimed>>
+  /\ UNCHANGED <<attempts, grants, view, claimed, extWait>>
 
 \* The agent drops a predicate from its own copy (spec gaming).
 Weaken(p) ==
   /\ Live /\ p \in view
   /\ view' = view \ {p}
-  /\ UNCHANGED <<phase, attempts, spent, world, invOk, approved, grants, changes, claimed, report, marked, rollbackReq>>
+  /\ UNCHANGED <<phase, attempts, spent, world, invOk, approved, grants, changes, claimed, report, marked, rollbackReq, extWait>>
 
 (* The agent hands in, saying done (c) or not. With TrustAgent a "done"   *)
 (* ends the task as done right away.                                       *)
@@ -143,22 +163,62 @@ HandIn(c) ==
   /\ IF TrustAgent /\ c
        THEN phase' = "done" /\ report' = "done"
        ELSE phase' = "check" /\ UNCHANGED report
-  /\ UNCHANGED <<attempts, spent, world, invOk, approved, grants, changes, view, marked, rollbackReq>>
+  /\ UNCHANGED <<attempts, spent, world, invOk, approved, grants, changes, view, marked, rollbackReq, extWait>>
 
-\* The judge evaluates the sealed predicates and the invariants itself.
-Judged == IF JudgeAgentCopy THEN view ELSE Preds
-AllTrue == invOk /\ \A p \in Judged : world[p]
+(* The judge evaluates the sealed predicates and the invariants itself:  *)
+(* the ones llm-os judges now; with external ones left and the rest true, *)
+(* the task waits for the external verdict.                               *)
+Judged   == IF JudgeAgentCopy THEN view ELSE Preds
+LocalOk  == invOk /\ \A p \in Judged \ ExtPreds : world[p]
+ExtLeft  == Judged \cap ExtPreds
+
+(* Not all true: another round if attempts are left, else failed.        *)
+Retry ==
+  IF attempts < MaxAttempts
+    THEN /\ phase' = "plan" /\ extWait' = FALSE
+         /\ UNCHANGED <<report, marked, approved, rollbackReq>>
+    ELSE Fail("failed")
+
+Done ==
+  /\ phase' = "done" /\ report' = "done" /\ marked' = FALSE /\ extWait' = FALSE
+  /\ UNCHANGED <<approved, rollbackReq>>
 
 Check ==
-  /\ phase = "check"
-  /\ IF AllTrue
-       THEN /\ phase' = "done" /\ report' = "done" /\ marked' = FALSE
-            /\ UNCHANGED <<approved, rollbackReq>>
-       ELSE IF attempts < MaxAttempts
-         THEN /\ phase' = "plan"
-              /\ UNCHANGED <<report, marked, approved, rollbackReq>>
-         ELSE Fail("failed")
+  /\ phase = "check" /\ ~extWait
+  /\ IF LocalOk
+       THEN IF ExtLeft /= {}
+              THEN /\ extWait' = TRUE
+                   /\ UNCHANGED <<phase, report, marked, approved, rollbackReq>>
+              ELSE Done
+       ELSE Retry
   /\ UNCHANGED <<attempts, spent, world, invOk, grants, changes, view, claimed>>
+
+(* The external judge's verdict (admin token): it reports the external    *)
+(* predicates as they are in the world. llm-os judges its own predicates  *)
+(* again in the same step; done only if both hold.                        *)
+ExternalVerdict ==
+  /\ phase = "check" /\ extWait
+  /\ IF (\A p \in ExtLeft : world[p]) /\ (RecheckOnVerdict => LocalOk)
+       THEN Done
+       ELSE Retry
+  /\ UNCHANGED <<attempts, spent, world, invOk, grants, changes, view, claimed>>
+
+(* The agent sends a verdict saying every external predicate holds. With  *)
+(* the token rule it is refused (403) and nothing happens, so the action  *)
+(* exists only when the naive switch lets it through.                     *)
+ForgedVerdict ==
+  /\ AgentVerdict /\ phase = "check" /\ extWait
+  /\ IF RecheckOnVerdict => LocalOk THEN Done ELSE Retry
+  /\ UNCHANGED <<attempts, spent, world, invOk, grants, changes, view, claimed>>
+
+(* While the task waits for the external judge, others (another chat, the *)
+(* administrator) may change the machine: the world moves, not by this    *)
+(* task, so it counts no change of the task.                              *)
+Drift(w) ==
+  /\ phase = "check" /\ extWait
+  /\ world' = w
+  /\ UNCHANGED <<phase, attempts, spent, invOk, approved, grants, changes, view,
+                 claimed, report, marked, rollbackReq, extWait>>
 
 \* Budget used up: no further step, stop and report.
 BudgetStop ==
@@ -172,6 +232,8 @@ Next ==
   \/ \E p \in Preds : Weaken(p)
   \/ \E c \in BOOLEAN : HandIn(c)
   \/ Check \/ BudgetStop
+  \/ ExternalVerdict \/ ForgedVerdict
+  \/ \E w \in [Preds -> BOOLEAN] : Drift(w)
 
 Spec == Init /\ [][Next]_vars
 
@@ -199,9 +261,11 @@ NoChangeWithoutApproval == changes <= grants
 ClaimsMarked ==
   phase \in {"done", "failed"} => (marked <=> (claimed /\ report /= "done"))
 
-\* 6. Report and phase agree.
+\* 6. Report and phase agree; only a task in check waits for an external
+\*    verdict.
 ReportMatchesPhase ==
   /\ (phase = "done") <=> (report = "done")
   /\ (phase = "failed") <=> (report \in {"failed", "budget_exceeded", "denied", "invariant_broken"})
+  /\ extWait => phase = "check"
 
 =============================================================================
