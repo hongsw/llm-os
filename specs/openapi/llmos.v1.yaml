@@ -172,7 +172,11 @@ paths:
         "502":
           $ref: "#/components/responses/UpstreamError"
         "503":
-          description: Model loading (`model_loading`) or unavailable (`model_unavailable`).
+          description: |
+            Model loading (`model_loading`) or unavailable
+            (`model_unavailable`), or the request names a task
+            (`llmos.task_id`) and the machine cannot record its steps
+            (`persistence_degraded`, see that response).
           content:
             application/json:
               schema:
@@ -269,7 +273,10 @@ paths:
               schema:
                 $ref: "#/components/schemas/Error"
         "404":
-          description: Unknown, already decided or expired.
+          description: |
+            Unknown, already decided or expired. A reboot drops every
+            waiting change (the parked answer is not on disk), so an id from
+            before the reboot is unknown (docs/persistence.ko.md).
           content:
             application/json:
               schema:
@@ -278,13 +285,23 @@ paths:
     get:
       tags: [llmos]
       operationId: getAudit
-      summary: The changes this machine made since boot
+      summary: The changes this machine made, across reboots
       description: |
         Append-only log of every applied change (`LlmOs.Control.audit/0`),
         oldest first. Written in the same step as the change; attempts that
-        changed nothing (stale revert, denial, expiry) are not logged. Not on
-        disk: a reboot starts empty. The newest 1,000 entries are kept;
-        `dropped` counts the older ones (docs/formal/approval.md).
+        changed nothing (stale revert, denial, expiry) are not logged
+        (docs/formal/approval.md).
+
+        On the data disk (`<data>/llmos/state/audit.jsonl`, the format in
+        `app/priv/schemas/llmos-state.v1.schema.json`): each entry is on
+        disk (fsync) before the change it records takes effect, and a
+        reboot keeps it. Every boot writes a `boot` entry. Without a data
+        disk the log is in memory and a reboot starts empty, as before
+        (`persistence.mode` says which). docs/persistence.ko.md.
+
+        The newest 1,000 entries are served; `dropped` counts the older
+        ones (`seq` of the newest minus the entries served). The file keeps
+        more (two segments of up to 1 MiB) for whoever reads the disk.
       responses:
         "200":
           description: Audit log.
@@ -292,7 +309,7 @@ paths:
             application/json:
               schema:
                 type: object
-                required: [object, data, dropped]
+                required: [object, data, dropped, head, integrity, persistence]
                 properties:
                   object:
                     const: list
@@ -303,6 +320,20 @@ paths:
                   dropped:
                     type: integer
                     minimum: 0
+                  head:
+                    type: string
+                    pattern: "^[0-9a-f]{64}$"
+                    description: |
+                      SHA-256 of the newest line of the audit file (the
+                      chain head, `llmos-state` v1). Someone outside the
+                      machine can write it down with the newest `seq` and
+                      later check that the file still leads to it: the chain
+                      alone does not stop a person who can rewrite the disk.
+                      64 zeros when the log is empty.
+                  integrity:
+                    $ref: "#/components/schemas/Integrity"
+                  persistence:
+                    $ref: "#/components/schemas/Persistence"
         "401":
           $ref: "#/components/responses/Unauthorized"
   /v1/llmos/tasks:
@@ -311,9 +342,13 @@ paths:
       operationId: listTasks
       summary: Tasks and their verdicts
       description: |
-        Tasks this machine has sealed since boot (`LlmOs.Task`), oldest
-        first; not on disk. At most 256 are kept, the oldest finished one
-        leaving first. docs/task-judge.ko.md.
+        Tasks this machine has sealed (`LlmOs.Task`), oldest first. On the
+        data disk (`<data>/llmos/state/tasks.jsonl`), written before each
+        step of a task is answered, so a reboot brings every task back
+        where it was (`restore` says what the reboot changed). Without a
+        data disk they are in memory and a reboot forgets them. At most 256
+        are kept, the oldest finished one leaving first, on disk too.
+        docs/task-judge.ko.md, docs/persistence.ko.md.
       responses:
         "200":
           description: Tasks.
@@ -379,6 +414,8 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/Error"
+        "503":
+          $ref: "#/components/responses/PersistenceDegraded"
   /v1/llmos/tasks/{id}:
     get:
       tags: [llmos]
@@ -450,6 +487,8 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/Error"
+        "503":
+          $ref: "#/components/responses/PersistenceDegraded"
   /v1/llmos/tasks/{id}/external_verdict:
     post:
       tags: [llmos]
@@ -528,6 +567,8 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/Error"
+        "503":
+          $ref: "#/components/responses/PersistenceDegraded"
   /v1/llmos/setup:
     get:
       tags: [llmos]
@@ -802,6 +843,20 @@ components:
         www-authenticate:
           schema:
             const: Bearer
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/Error"
+    PersistenceDegraded:
+      description: |
+        `persistence_degraded`: the machine has a data disk but cannot write
+        its state there (full, read-only, I/O error; `persistence.reason`
+        in `/v1/llmos/status`). Nothing that must be recorded happens until
+        the next boot: no new task, no step of a task (a chat naming it,
+        hand in, external verdict), and change tools answer with an error
+        instead of changing the setting. Reads and chats without a task go
+        on. So what the machine did is never ahead of what is on disk
+        (docs/persistence.ko.md).
       content:
         application/json:
           schema:
@@ -1090,10 +1145,13 @@ components:
     AuditEntry:
       type: object
       description: |
-        A change of the machine (`set`, `revert`), or the verdict of an
+        A change of the machine (`set`, `revert`), the verdict of an
         external judge on a task (`external_verdict`, which changes no
-        setting: it decides a task, with the admin token). Audit
-        predicates of tasks read only `set` and `revert` entries.
+        setting: it decides a task, with the admin token), or a boot
+        (`boot`: the setting went back to the defaults, `before` is what it
+        was in the last entry before, `after` the defaults; `restored` says
+        what was read back from the disk). Audit predicates of tasks and
+        claim checks read only `set` and `revert` entries.
       required: [seq, at, change]
       if:
         properties:
@@ -1102,17 +1160,26 @@ components:
       then:
         required: [before, after]
       else:
-        required: [task_id, judge, results, contract_sha256]
+        if:
+          properties:
+            change:
+              const: boot
+        then:
+          required: [before, after, restored]
+        else:
+          required: [task_id, judge, results, contract_sha256]
       properties:
         seq:
           type: integer
           minimum: 1
-          description: From 1 after boot, never reused.
+          description: |
+            From 1, never reused, across reboots while the log is on the
+            data disk (from 1 after every boot without one).
         at:
           type: integer
-          description: Unix time, seconds.
+          description: Unix time, seconds (the machine's clock).
         change:
-          enum: [set, revert, external_verdict]
+          enum: [set, revert, external_verdict, boot]
         before:
           $ref: "#/components/schemas/Overrides"
         after:
@@ -1152,6 +1219,35 @@ components:
           description: |
             `external_verdict`: where the task went (`done`, `plan` for
             another round, `failed`).
+        restored:
+          type: object
+          description: "`boot`: what this boot read back from the data disk."
+          required: [mode, tasks, audit_entries, integrity, truncated_tail, approvals_lost]
+          properties:
+            mode:
+              enum: [disk, memory, degraded]
+            tasks:
+              type: integer
+              minimum: 0
+              description: Tasks read back.
+            audit_entries:
+              type: integer
+              minimum: 0
+              description: Audit entries read back (both segments).
+            integrity:
+              $ref: "#/components/schemas/Integrity"
+            truncated_tail:
+              type: array
+              description: |
+                Files whose last line was cut short (power lost while it was
+                written) and was dropped: `audit`, `tasks`. Such a line was
+                never acknowledged, so nothing it recorded took effect.
+              items:
+                enum: [audit, tasks]
+            approvals_lost:
+              type: integer
+              minimum: 0
+              description: Tasks that were waiting for an approval and went back to `run`.
       additionalProperties: true
     Overrides:
       type: object
@@ -1235,6 +1331,10 @@ components:
               type: integer
             wall_s:
               type: integer
+              description: |
+                Seconds since the task was sealed, by the machine's clock
+                (`started_at`), so time while the machine was off counts.
+                Never less than the last value written to disk.
         budget:
           type: object
         approvals:
@@ -1278,6 +1378,20 @@ components:
           type: string
         agent_fields:
           type: object
+        restore:
+          type: array
+          description: |
+            What a reboot changed in this task, oldest first
+            (docs/persistence.ko.md): `approval_lost` (it was waiting for an
+            approval, or held one not used yet; the parked answer is gone
+            and the task is back in `run`), `change_reconciled` (the audit
+            log has a change of this task its record did not have yet; it
+            is counted as the change step), `rechecked` (the reboot came
+            while the judge was evaluating; it evaluated again),
+            `corrupt_record` (its record on disk failed the check; the task
+            is `failed` and its verdict, if any, is not trusted).
+          items:
+            enum: [approval_lost, change_reconciled, rechecked, corrupt_record]
     TaskBrief:
       type: object
       description: The task of this answer (a subset of `Task`).
@@ -1395,8 +1509,10 @@ components:
                   type: boolean
     Status:
       type: object
-      required: [engine, nif, uptime_s, memory, schedulers, settings]
+      required: [engine, nif, uptime_s, memory, schedulers, settings, persistence]
       properties:
+        persistence:
+          $ref: "#/components/schemas/Persistence"
         engine:
           type: object
           required: [status, error, model]
@@ -1447,6 +1563,49 @@ components:
               type: integer
             pending_approvals:
               type: integer
+    Persistence:
+      type: object
+      description: |
+        Where tasks and the audit log are kept (docs/persistence.ko.md).
+        `disk`: on the data disk, every record written (fsync) before it is
+        acknowledged. `memory`: no data disk (or `llmos.persist=off`); a
+        reboot forgets them, as before. `degraded`: there is a data disk
+        but writing failed (or the directory is not writable at boot);
+        until the next boot nothing that must be recorded happens (see
+        `PersistenceDegraded`).
+      required: [mode, integrity]
+      properties:
+        mode:
+          enum: [disk, memory, degraded]
+        dir:
+          type: string
+          description: "`disk`, `degraded`: the directory, `<data>/llmos/state`."
+        reason:
+          type: string
+          description: "`degraded`: why (for example `enospc`, `erofs`, `eio`)."
+        integrity:
+          $ref: "#/components/schemas/Integrity"
+    Integrity:
+      type: object
+      description: |
+        The result of checking the files' hash chains at boot
+        (`llmos-state` v1). `ok`: every line leads to the next. `broken`:
+        a line does not match the line before (damage, or an edit by hand).
+        Audit entries after it are still read and served; a task with a
+        line at or after it comes back `failed` (`restore:
+        corrupt_record`). The files are left as they are for whoever looks,
+        and new lines continue from the last line on disk. The chain catches damage and careless edits, not a
+        person who rewrites the whole file: for that, compare `head` with a
+        value written down outside the machine.
+      required: [audit, tasks]
+      properties:
+        audit:
+          enum: [ok, broken]
+        tasks:
+          enum: [ok, broken]
+        audit_broken_at:
+          type: integer
+          description: "`broken`: the `seq` of the first entry that does not match."
     SetupCurrent:
       type: object
       required: [backend]

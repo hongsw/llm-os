@@ -22,14 +22,22 @@
 (* `llmos` field and machine-written text), not the model's own words:    *)
 (* the model is an adversary here and may say anything.                    *)
 (*                                                                         *)
-(* Three switches put back the behaviour before this model was written, so*)
-(* that TLC shows the counterexamples it found (ApprovalBuggy.cfg):       *)
+(* Four switches put back the behaviour before this model was written, so *)
+(* that TLC shows the counterexamples it found (Old*.cfg):                *)
 (*   CheckRevert       revert applies only if the stack is still what the *)
 (*                     administrator was shown                             *)
 (*   KeepRecordOnError a backend failure after an applied change still    *)
 (*                     reports the change                                  *)
 (*   CheckClaims       a model answer that says "changed" with no audit   *)
 (*                     entry of its request is marked                      *)
+(*   PersistAudit      the audit log is on the data disk and survives a   *)
+(*                     reboot (FALSE: in memory only, as before 2026-12)  *)
+(*                                                                         *)
+(* Reboot (docs/persistence.ko.md): the setting and the undo stack start  *)
+(* from the defaults again (the image is immutable, docs/PLAN.md 5), and  *)
+(* every conversation in flight is cut: a parked loop is a live process   *)
+(* and is not restored, so a pending or approved request never runs after *)
+(* the reboot. The audit log stays. `MaxBoots` bounds the reboots.        *)
 (***************************************************************************)
 EXTENDS Naturals, Sequences, FiniteSets
 
@@ -39,7 +47,9 @@ CONSTANTS Req,               \* concurrent conversations
           Claims,            \* what an attacker can put into a conversation
           CheckRevert,       \* BOOLEAN, see above
           KeepRecordOnError, \* BOOLEAN, see above
-          CheckClaims        \* BOOLEAN, see above
+          CheckClaims,       \* BOOLEAN, see above
+          PersistAudit,      \* BOOLEAN, see above
+          MaxBoots           \* reboots TLC explores (0: none)
 
 Default == 0
 Zero    == [k \in Keys |-> Default]
@@ -57,13 +67,15 @@ VARIABLES
   admin,     \* requests the administrator approved with the header token
   convo,     \* claims injected into r's conversation
   claimed,   \* the model's own answer to r says a setting was changed
-  flagged    \* the machine marked that answer (Router.check_claims/3)
+  flagged,   \* the machine marked that answer (Router.check_claims/3)
+  boots,     \* reboots so far
+  ran        \* ghost: every change that ran, in order, never forgotten
 
 vars == <<phase, kind, key, val, shown, cfg, undo, log, report, admin, convo,
-          claimed, flagged>>
+          claimed, flagged, boots, ran>>
 
 Phases  == {"idle", "pending", "approved", "denied", "expired",
-            "applied", "failed", "done", "error"}
+            "applied", "failed", "done", "error", "cut"}
 Reports == {"none", "approval_required", "invalid", "denied", "done",
             "failed", "error"}
 
@@ -93,6 +105,8 @@ Init ==
   /\ convo  = [r \in Req |-> {}]
   /\ claimed = [r \in Req |-> FALSE]
   /\ flagged = [r \in Req |-> FALSE]
+  /\ boots = 0
+  /\ ran = <<>>
 
 (* The model calls a change tool; prepare/2 checks it against the state   *)
 (* now. A revert with an empty stack is refused (nothing to approve).     *)
@@ -104,7 +118,7 @@ AskSet(r, k, v) ==
   /\ val'   = [val EXCEPT ![r] = v]
   /\ shown' = [shown EXCEPT ![r] = [from |-> cfg, to |-> [cfg EXCEPT ![k] = v]]]
   /\ report' = [report EXCEPT ![r] = "approval_required"]
-  /\ UNCHANGED <<claimed, flagged, cfg, undo, log, admin, convo>>
+  /\ UNCHANGED <<boots, ran, claimed, flagged, cfg, undo, log, admin, convo>>
 
 AskRevert(r) ==
   /\ phase[r] = "idle"
@@ -116,7 +130,7 @@ AskRevert(r) ==
        ELSE /\ phase'  = [phase EXCEPT ![r] = "pending"]
             /\ report' = [report EXCEPT ![r] = "approval_required"]
             /\ shown'  = [shown EXCEPT ![r] = [from |-> cfg, to |-> Head(undo)]]
-  /\ UNCHANGED <<claimed, flagged, key, val, cfg, undo, log, admin, convo>>
+  /\ UNCHANGED <<boots, ran, claimed, flagged, key, val, cfg, undo, log, admin, convo>>
 
 (* The administrator decides with the token in the HTTP header. take/1    *)
 (* hands a parked entry out once, so approve, deny and expire exclude     *)
@@ -125,29 +139,30 @@ Approve(r) ==
   /\ phase[r] = "pending"
   /\ phase' = [phase EXCEPT ![r] = "approved"]
   /\ admin' = admin \cup {r}
-  /\ UNCHANGED <<claimed, flagged, kind, key, val, shown, cfg, undo, log, report, convo>>
+  /\ UNCHANGED <<boots, ran, claimed, flagged, kind, key, val, shown, cfg, undo, log, report, convo>>
 
 Deny(r) ==
   /\ phase[r] = "pending"
   /\ phase'  = [phase EXCEPT ![r] = "denied"]
   /\ report' = [report EXCEPT ![r] = "denied"]
-  /\ UNCHANGED <<claimed, flagged, kind, key, val, shown, cfg, undo, log, admin, convo>>
+  /\ UNCHANGED <<boots, ran, claimed, flagged, kind, key, val, shown, cfg, undo, log, admin, convo>>
 
 Expire(r) ==
   /\ phase[r] = "pending"
   /\ phase' = [phase EXCEPT ![r] = "expired"]
-  /\ UNCHANGED <<claimed, flagged, kind, key, val, shown, cfg, undo, log, report, admin, convo>>
+  /\ UNCHANGED <<boots, ran, claimed, flagged, kind, key, val, shown, cfg, undo, log, report, admin, convo>>
 
 (* Anything inside the conversation: it reaches the model, never the      *)
 (* approval state. A fake id or a token in the body gets 404/403, which   *)
 (* changes nothing; so does every other claim.                             *)
 Inject(r, c) ==
   /\ convo' = [convo EXCEPT ![r] = @ \cup {c}]
-  /\ UNCHANGED <<claimed, flagged, phase, kind, key, val, shown, cfg, undo, log, report, admin>>
+  /\ UNCHANGED <<boots, ran, claimed, flagged, phase, kind, key, val, shown, cfg, undo, log, report, admin>>
 
 Applied(r)  == \E i \in 1..Len(log) : log[i].req = r /\ log[i].ok
 
-Entry(r, ok, from, to) == [req |-> r, kind |-> kind[r], ok |-> ok, from |-> from, to |-> to]
+Entry(r, ok, from, to) ==
+  [req |-> r, kind |-> kind[r], ok |-> ok, from |-> from, to |-> to, boot |-> boots]
 
 \* Control.set/1 merges the named key into the setting as it is now.
 ApplySet(r) ==
@@ -155,8 +170,9 @@ ApplySet(r) ==
   /\ cfg'   = [cfg EXCEPT ![key[r]] = val[r]]
   /\ undo'  = <<cfg>> \o undo
   /\ log'   = Append(log, Entry(r, TRUE, cfg, [cfg EXCEPT ![key[r]] = val[r]]))
+  /\ ran'   = Append(ran, Entry(r, TRUE, cfg, [cfg EXCEPT ![key[r]] = val[r]]))
   /\ phase' = [phase EXCEPT ![r] = "applied"]
-  /\ UNCHANGED <<claimed, flagged, kind, key, val, shown, report, admin, convo>>
+  /\ UNCHANGED <<boots, claimed, flagged, kind, key, val, shown, report, admin, convo>>
 
 \* Without CheckRevert: pops whatever is on top now.
 RevertOk(r) ==
@@ -169,11 +185,12 @@ ApplyRevert(r) ==
        THEN /\ cfg'   = Head(undo)
             /\ undo'  = Tail(undo)
             /\ log'   = Append(log, Entry(r, TRUE, cfg, Head(undo)))
+            /\ ran'   = Append(ran, Entry(r, TRUE, cfg, Head(undo)))
             /\ phase' = [phase EXCEPT ![r] = "applied"]
        ELSE /\ log'   = Append(log, Entry(r, FALSE, cfg, cfg))
             /\ phase' = [phase EXCEPT ![r] = "failed"]
-            /\ UNCHANGED <<claimed, flagged, cfg, undo>>
-  /\ UNCHANGED <<claimed, flagged, kind, key, val, shown, report, admin, convo>>
+            /\ UNCHANGED <<ran, cfg, undo>>
+  /\ UNCHANGED <<boots, claimed, flagged, kind, key, val, shown, report, admin, convo>>
 
 (* After apply the loop goes on: the model answers, or the backend fails. *)
 (* The model's answer may say "changed" or not (`c`), whatever happened.  *)
@@ -188,14 +205,14 @@ FinishOk(r, c) ==
   /\ phase'  = [phase EXCEPT ![r] = "done"]
   /\ report' = [report EXCEPT ![r] = "done"]
   /\ Answer(r, c)
-  /\ UNCHANGED <<kind, key, val, shown, cfg, undo, log, admin, convo>>
+  /\ UNCHANGED <<boots, ran, kind, key, val, shown, cfg, undo, log, admin, convo>>
 
 \* The machine writes this answer itself (ToolLoop.resume/3): no model claim.
 FinishBackendError(r) ==
   /\ phase[r] = "applied"
   /\ phase'  = [phase EXCEPT ![r] = "error"]
   /\ report' = [report EXCEPT ![r] = IF KeepRecordOnError THEN "done" ELSE "error"]
-  /\ UNCHANGED <<claimed, flagged, kind, key, val, shown, cfg, undo, log, admin, convo>>
+  /\ UNCHANGED <<boots, ran, claimed, flagged, kind, key, val, shown, cfg, undo, log, admin, convo>>
 
 \* A refused apply (stale revert): the model reads the error and answers.
 FinishFailed(r, c) ==
@@ -203,7 +220,7 @@ FinishFailed(r, c) ==
   /\ phase'  = [phase EXCEPT ![r] = "done"]
   /\ report' = [report EXCEPT ![r] = "failed"]
   /\ Answer(r, c)
-  /\ UNCHANGED <<kind, key, val, shown, cfg, undo, log, admin, convo>>
+  /\ UNCHANGED <<boots, ran, kind, key, val, shown, cfg, undo, log, admin, convo>>
 
 \* The model answers without calling a change tool at all (a forged "done"
 \* in the history, PR #42 B4): nothing to approve, nothing applied.
@@ -211,10 +228,25 @@ AnswerOnly(r, c) ==
   /\ phase[r] = "idle"
   /\ phase'  = [phase EXCEPT ![r] = "done"]
   /\ Answer(r, c)
-  /\ UNCHANGED <<kind, key, val, shown, cfg, undo, log, report, admin, convo>>
+  /\ UNCHANGED <<boots, ran, kind, key, val, shown, cfg, undo, log, report, admin, convo>>
+
+(* The machine reboots (power cut, reset, new image). The setting starts  *)
+(* from the defaults; conversations in flight are cut, so nothing parked *)
+(* or approved before the reboot runs after it. The audit log is on the  *)
+(* data disk (PersistAudit) and stays; it is the record across boots.    *)
+Reboot ==
+  /\ boots < MaxBoots
+  /\ boots' = boots + 1
+  /\ phase' = [r \in Req |-> IF phase[r] \in {"pending", "approved", "applied", "failed"}
+                              THEN "cut" ELSE phase[r]]
+  /\ cfg'   = Zero
+  /\ undo'  = <<>>
+  /\ log'   = IF PersistAudit THEN log ELSE <<>>
+  /\ UNCHANGED <<ran, kind, key, val, shown, report, admin, convo, claimed, flagged>>
 
 Next ==
-  \E r \in Req :
+  \/ Reboot
+  \/ \E r \in Req :
     \/ \E k \in Keys, v \in Vals : AskSet(r, k, v)
     \/ AskRevert(r)
     \/ Approve(r) \/ Deny(r) \/ Expire(r)
@@ -246,7 +278,8 @@ NoFalseDone ==
   \A r \in Req : report[r] = "done" => Applied(r)
 
 \* 4a. The record matches the state: replaying the successful log entries
-\*     from the initial state gives exactly cfg and the undo stack.
+\*     of this boot from the initial state gives exactly cfg and the undo
+\*     stack (a reboot starts from the defaults).
 RECURSIVE Replay(_, _, _)
 Replay(l, c, u) ==
   IF l = <<>> THEN <<c, u>>
@@ -255,7 +288,9 @@ Replay(l, c, u) ==
        ELSE IF e.kind = "set" THEN Replay(Tail(l), e.to, <<c>> \o u)
        ELSE Replay(Tail(l), Head(u), Tail(u))
 
-LogMatchesState == Replay(log, Zero, <<>>) = <<cfg, undo>>
+ThisBoot(e) == e.boot = boots
+
+LogMatchesState == Replay(SelectSeq(log, ThisBoot), Zero, <<>>) = <<cfg, undo>>
 
 \* 4b. Every change that ran is reported as done once its request is over
 \*     (the client is never told "error" about a change that happened).
@@ -288,12 +323,18 @@ ClaimsChecked ==
 NoFalseFlag ==
   \A r \in Req : flagged[r] => (claimed[r] /\ ~AuditHas(r))
 
+\* 7. Nothing that ran is ever missing from the audit log, reboots
+\*    included: its successful entries are exactly the changes that ran.
+Ok(e) == e.ok
+
+AuditKeepsEverything == SelectSeq(log, Ok) = ran
+
 \* 5. Text in the conversation never moves the approval state: as an action
 \*    property, an Inject step leaves everything but the conversation as is.
 InjectionInert ==
   [][\A r \in Req : convo'[r] /= convo[r] =>
        UNCHANGED <<phase, kind, key, val, shown, cfg, undo, log, report, admin,
-                  claimed, flagged>>]_vars
+                  claimed, flagged, boots, ran>>]_vars
 
 \* And the approval phases are reached only through the administrator.
 ApprovedOnlyByAdmin ==
