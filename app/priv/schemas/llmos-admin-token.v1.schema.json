@@ -1,0 +1,82 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/hongsw/llm-os/app/priv/schemas/llmos-admin-token.v1.schema.json",
+  "title": "llm-os signed admin token payload (llmos-admin-token v1)",
+  "description": "The middle part of a signed admin token `llmos1.<payload>.<signature>` sent in the `x-llmos-admin-token` header. `<payload>` is this JSON object as UTF-8, base64url without padding; `<signature>` is an Ed25519 signature over the ASCII bytes `llmos1.<payload>`, base64url without padding. The machine holds only public keys (`/data/llmos/admin_keys`); the private key stays with the administrator. Rules this schema cannot say and the machine checks: the signature verifies with the key named by `kid`; `exp - iat` is at most 3600 seconds; `iat <= now + 60` and `now < exp + 60` (60 seconds of clock skew); the route's scope is in `scope`; when `sub` is present it equals the id in the route. Uses only the keywords LlmOs.Schema understands, so the machine checks payloads against this file. Explained in docs/admin-token.ko.md.",
+  "type": "object",
+  "required": [
+    "llmos_admin_token",
+    "kid",
+    "scope",
+    "iat",
+    "exp",
+    "jti"
+  ],
+  "additionalProperties": false,
+  "properties": {
+    "llmos_admin_token": {
+      "description": "Format number. A token whose payload says anything else is refused.",
+      "const": 1
+    },
+    "kid": {
+      "description": "Name of the public key that verifies the signature: the first word of a line in the machine's admin_keys file. Removing that line revokes every token signed with it.",
+      "type": "string",
+      "pattern": "^[A-Za-z0-9._-]{1,32}$"
+    },
+    "scope": {
+      "description": "What the token may do. approve: POST /v1/llmos/approvals/{id} with decision approve. setup: POST /v1/llmos/setup over the network. tasks.submit: POST /v1/llmos/tasks over the network. tasks.verdict: POST /v1/llmos/tasks/{id}/external_verdict (contract PR #52). Denying an approval needs no token at all.",
+      "type": "array",
+      "minItems": 1,
+      "uniqueItems": true,
+      "items": {
+        "enum": [
+          "approve",
+          "setup",
+          "tasks.submit",
+          "tasks.verdict"
+        ]
+      }
+    },
+    "sub": {
+      "description": "Optional. Binds the token to one approval id (scope approve) or one task id (scope tasks.verdict). With sub the scope has exactly that one entry.",
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 128
+    },
+    "iat": {
+      "description": "Issued at, Unix time in seconds.",
+      "type": "integer",
+      "minimum": 0
+    },
+    "exp": {
+      "description": "Expires at, Unix time in seconds. At most 3600 seconds after iat.",
+      "type": "integer",
+      "minimum": 1
+    },
+    "jti": {
+      "description": "Token id chosen by the issuer, random. The audit entry of a change approved with this token records it with kid, so a change can be traced to the token that allowed it.",
+      "type": "string",
+      "pattern": "^[A-Za-z0-9_-]{8,64}$"
+    }
+  },
+  "if": {
+    "required": [
+      "sub"
+    ]
+  },
+  "then": {
+    "properties": {
+      "scope": {
+        "not": {
+          "minItems": 2
+        },
+        "items": {
+          "enum": [
+            "approve",
+            "tasks.verdict"
+          ]
+        }
+      }
+    }
+  }
+}
