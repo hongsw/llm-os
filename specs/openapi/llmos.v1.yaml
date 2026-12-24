@@ -1161,6 +1161,14 @@ components:
                 type: string
               arguments:
                 type: object
+                description: What will be applied if approved.
+              model_arguments:
+                type: object
+                description: |
+                  Only when the machine held the model's arguments to the
+                  person's own last message (a key the person did not name
+                  dropped, a value replaced by the person's number): what the
+                  model wrote. docs/gates/m4-tool-change.md, M4-2 accuracy.
               summary:
                 type: string
         expires_in_s:
