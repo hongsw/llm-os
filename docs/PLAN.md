@@ -210,3 +210,16 @@ Asterinas 대신 최소 설정 리눅스 커널 등을 쓰는 경우의 비교�
 - 작업 영구 저장. 작업과 감사 로그가 메모리에만 있다(부팅 뒤 것만, 작업 최대 256개).
 - ~~서명된 관리 토큰~~ → 2026-12-23 계약 PR #54, 구현 PR(Ed25519, 만료·범위·키 교체, [admin-token](admin-token.ko.md)). 공유 비밀은 전환 기간 동안 받는다. 게스트 시계 확인은 아직.
 - 7B 측정. M4-1, M4-2, 주입 측정 모두 7B로는 재지 않았다.
+
+### 2026-12-25 추가: 저사양 모델 비교(BitNet b1.58 2B, MatMul-free LM)
+
+NucBoxG3의 기준 구성(2 vCPU, 3 GB)에서 지금의 0.5B와 저비트 모델 두 개를 비교했다. 기준 VM(Asterinas)에서는 bitnet.cpp와 PyTorch를 돌릴 수 없어서, 같은 장비의 Docker(WSL2) 컨테이너를 CPU 2개·3 GB로 묶어 대신 썼다. M4는 같은 하니스를 게이트웨이 경로로 돌렸다.
+
+| 모델 · 엔진 | 피크 RSS | 디코드 tok/s | TTFT | M4 변경 정확도 |
+|---|---:|---:|---:|---|
+| Qwen2.5-0.5B Q4_K_M · llama.cpp | 619 MB | 19.96 | 649 ms | 6/20 (내장 엔진 기록 12/20) |
+| BitNet b1.58 2B4T · bitnet.cpp I2_S | 1,511 MB | 8.16 | 1,171 ms | 0/20, 도구 호출 0회 |
+| MMfreeLM-370M · PyTorch CPU 이식 | 2,440 MB | 6.11 | 1,359 ms | 0/5, base 모델 |
+
+- 0.5B를 바꿀 이유는 찾지 못했다. BitNet은 CPU에서 잘 돌지만 도구 호출 형식을 쓰지 않는다. MMfree는 업스트림 그대로는 CUDA가 없어 멈추고, 순수 PyTorch로 바꾸면 돌지만 0.5B보다 느리고 크다.
+- 자세한 조건, 기준 VM 수치, MMfree 이식 기록: [low-spec-models](low-spec-models.ko.md)

@@ -1,0 +1,211 @@
+=== 1. import mmfreelm as installed (no triton)
+Traceback (most recent call last):
+  File "<string>", line 1, in <module>
+  File "/src/matmulfreellm/mmfreelm/__init__.py", line 3, in <module>
+    from mmfreelm.models import (
+  File "/src/matmulfreellm/mmfreelm/models/__init__.py", line 3, in <module>
+    from mmfreelm.models.hgrn_bit import HGRNBitConfig, HGRNBitForCausalLM, HGRNBitModel
+  File "/src/matmulfreellm/mmfreelm/models/hgrn_bit/__init__.py", line 6, in <module>
+    from mmfreelm.models.hgrn_bit.modeling_hgrn_bit import HGRNBitForCausalLM, HGRNBitModel
+  File "/src/matmulfreellm/mmfreelm/models/hgrn_bit/modeling_hgrn_bit.py", line 19, in <module>
+    from mmfreelm.layers.hgrn_bit import HGRNBitAttention
+  File "/src/matmulfreellm/mmfreelm/layers/__init__.py", line 3, in <module>
+    from .hgrn_bit import HGRNBitAttention
+  File "/src/matmulfreellm/mmfreelm/layers/hgrn_bit.py", line 14, in <module>
+    from mmfreelm.modules import FusedRMSNormSwishGate, ShortConvolution
+  File "/src/matmulfreellm/mmfreelm/modules/__init__.py", line 5, in <module>
+    from mmfreelm.modules.fused_cross_entropy import FusedCrossEntropyLoss
+  File "/src/matmulfreellm/mmfreelm/modules/fused_cross_entropy.py", line 9, in <module>
+    import triton
+ModuleNotFoundError: No module named 'triton'
+exit 1
+=== 2. pip install triton==2.3.1 (the version torch 2.3.1 pairs with) and retry
+Collecting triton==2.3.1
+  Downloading triton-2.3.1-cp312-cp312-manylinux_2_17_x86_64.manylinux2014_x86_64.whl.metadata (1.4 kB)
+Requirement already satisfied: filelock in /venv/lib/python3.12/site-packages (from triton==2.3.1) (4.6.1)
+Downloading triton-2.3.1-cp312-cp312-manylinux_2_17_x86_64.manylinux2014_x86_64.whl (168.1 MB)
+   ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━ 168.1/168.1 MB 10.0 MB/s eta 0:00:00
+Installing collected packages: triton
+Successfully installed triton-2.3.1
+pip exit 0
+ok 2.3.1+cpu
+exit 0
+=== 3. speed run (float32, 2 threads), 3 cold starts
+{"label": "mmfree370m-torchcpu", "load_s": 11.93, "ttft_ms": null, "decode_tps": null, "chunks": 0, "tokens": 0, "server_tps": null, "prompt_tokens": null, "peak_rss_mb": 2439.3, "text_head": "", "run": 1}
+{"label": "mmfree370m-torchcpu", "load_s": 5.96, "ttft_ms": null, "decode_tps": null, "chunks": 0, "tokens": 0, "server_tps": null, "prompt_tokens": null, "peak_rss_mb": 2436.2, "text_head": "", "run": 2}
+{"label": "mmfree370m-torchcpu", "load_s": 4.45, "ttft_ms": null, "decode_tps": null, "chunks": 0, "tokens": 0, "server_tps": null, "prompt_tokens": null, "peak_rss_mb": 2436.3, "text_head": "", "run": 3}
+{"label": "mmfree370m-torchcpu", "median_of": 3, "load_s": 5.96, "ttft_ms": null, "decode_tps": null, "server_tps": null, "peak_rss_mb": 2436.3}
+exit 0
+    text, timings = generate(*args, emit)
+                    ^^^^^^^^^^^^^^^^^^^^^
+  File "/bench/mmfree-server.py", line 56, in generate
+    o = model(input_ids=cur, past_key_values=past, use_cache=True)
+        ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/venv/lib/python3.12/site-packages/torch/nn/modules/module.py", line 1532, in _wrapped_call_impl
+    return self._call_impl(*args, **kwargs)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/venv/lib/python3.12/site-packages/torch/nn/modules/module.py", line 1541, in _call_impl
+    return forward_call(*args, **kwargs)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/src/matmulfreellm/mmfreelm/models/hgrn_bit/modeling_hgrn_bit.py", line 375, in forward
+    outputs = self.model(
+              ^^^^^^^^^^^
+  File "/venv/lib/python3.12/site-packages/torch/nn/modules/module.py", line 1532, in _wrapped_call_impl
+    return self._call_impl(*args, **kwargs)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/venv/lib/python3.12/site-packages/torch/nn/modules/module.py", line 1541, in _call_impl
+    return forward_call(*args, **kwargs)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/src/matmulfreellm/mmfreelm/models/hgrn_bit/modeling_hgrn_bit.py", line 251, in forward
+    hidden_states, attentions, past_key_values = layer(
+                                                 ^^^^^^
+  File "/venv/lib/python3.12/site-packages/torch/nn/modules/module.py", line 1532, in _wrapped_call_impl
+    return self._call_impl(*args, **kwargs)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/venv/lib/python3.12/site-packages/torch/nn/modules/module.py", line 1541, in _call_impl
+    return forward_call(*args, **kwargs)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/src/matmulfreellm/mmfreelm/models/hgrn_bit/modeling_hgrn_bit.py", line 99, in forward
+    hidden_states = self.attn_norm(hidden_states)
+                    ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/venv/lib/python3.12/site-packages/torch/nn/modules/module.py", line 1532, in _wrapped_call_impl
+    return self._call_impl(*args, **kwargs)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/venv/lib/python3.12/site-packages/torch/nn/modules/module.py", line 1541, in _call_impl
+    return forward_call(*args, **kwargs)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/src/matmulfreellm/mmfreelm/modules/layernorm.py", line 615, in forward
+    return rms_norm_fn(
+           ^^^^^^^^^^^^
+  File "/src/matmulfreellm/mmfreelm/modules/layernorm.py", line 543, in rms_norm_fn
+    return LayerNormFn.apply(x, weight, bias, residual, eps, prenorm, residual_in_fp32, True)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/venv/lib/python3.12/site-packages/torch/autograd/function.py", line 598, in apply
+    return super().apply(*args, **kwargs)  # type: ignore[misc]
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/src/matmulfreellm/mmfreelm/utils.py", line 9, in wrapper
+    return fn(ctx,
+           ^^^^^^^
+  File "/src/matmulfreellm/mmfreelm/modules/layernorm.py", line 471, in forward
+    y, mean, rstd, residual_out = _layer_norm_fwd(
+                                  ^^^^^^^^^^^^^^^^
+  File "/src/matmulfreellm/mmfreelm/modules/layernorm.py", line 194, in _layer_norm_fwd
+    rstd = torch.empty((M,), dtype=torch.float32, device="cuda")
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/venv/lib/python3.12/site-packages/torch/cuda/__init__.py", line 284, in _lazy_init
+    raise AssertionError("Torch not compiled with CUDA enabled")
+AssertionError: Torch not compiled with CUDA enabled
+----------------------------------------
+=== 1. import mmfreelm as installed (no triton)
+Traceback (most recent call last):
+  File "<string>", line 1, in <module>
+  File "/src/matmulfreellm/mmfreelm/__init__.py", line 3, in <module>
+    from mmfreelm.models import (
+  File "/src/matmulfreellm/mmfreelm/models/__init__.py", line 3, in <module>
+    from mmfreelm.models.hgrn_bit import HGRNBitConfig, HGRNBitForCausalLM, HGRNBitModel
+  File "/src/matmulfreellm/mmfreelm/models/hgrn_bit/__init__.py", line 6, in <module>
+    from mmfreelm.models.hgrn_bit.modeling_hgrn_bit import HGRNBitForCausalLM, HGRNBitModel
+  File "/src/matmulfreellm/mmfreelm/models/hgrn_bit/modeling_hgrn_bit.py", line 19, in <module>
+    from mmfreelm.layers.hgrn_bit import HGRNBitAttention
+  File "/src/matmulfreellm/mmfreelm/layers/__init__.py", line 3, in <module>
+    from .hgrn_bit import HGRNBitAttention
+  File "/src/matmulfreellm/mmfreelm/layers/hgrn_bit.py", line 14, in <module>
+    from mmfreelm.modules import FusedRMSNormSwishGate, ShortConvolution
+  File "/src/matmulfreellm/mmfreelm/modules/__init__.py", line 5, in <module>
+    from mmfreelm.modules.fused_cross_entropy import FusedCrossEntropyLoss
+  File "/src/matmulfreellm/mmfreelm/modules/fused_cross_entropy.py", line 9, in <module>
+    import triton
+ModuleNotFoundError: No module named 'triton'
+exit 1
+=== 2. pip install triton==2.3.1 (the version torch 2.3.1 pairs with) and retry
+Collecting triton==2.3.1
+  Downloading triton-2.3.1-cp312-cp312-manylinux_2_17_x86_64.manylinux2014_x86_64.whl.metadata (1.4 kB)
+Requirement already satisfied: filelock in /venv/lib/python3.12/site-packages (from triton==2.3.1) (4.6.1)
+Downloading triton-2.3.1-cp312-cp312-manylinux_2_17_x86_64.manylinux2014_x86_64.whl (168.1 MB)
+   ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━ 168.1/168.1 MB 8.5 MB/s eta 0:00:00
+Installing collected packages: triton
+Successfully installed triton-2.3.1
+pip exit 0
+ok 2.3.1+cpu
+exit 0
+=== 3. speed run (float32, 2 threads), 3 cold starts
+{"label": "mmfree370m-torchcpu", "load_s": 5.06, "ttft_ms": null, "decode_tps": null, "chunks": 0, "tokens": 0, "server_tps": null, "prompt_tokens": null, "peak_rss_mb": 2439.4, "text_head": "", "run": 1}
+{"label": "mmfree370m-torchcpu", "load_s": 5.5, "ttft_ms": null, "decode_tps": null, "chunks": 0, "tokens": 0, "server_tps": null, "prompt_tokens": null, "peak_rss_mb": 2439.8, "text_head": "", "run": 2}
+{"label": "mmfree370m-torchcpu", "load_s": 5.64, "ttft_ms": null, "decode_tps": null, "chunks": 0, "tokens": 0, "server_tps": null, "prompt_tokens": null, "peak_rss_mb": 2439.6, "text_head": "", "run": 3}
+{"label": "mmfree370m-torchcpu", "median_of": 3, "load_s": 5.5, "ttft_ms": null, "decode_tps": null, "server_tps": null, "peak_rss_mb": 2439.6}
+exit 0
+    text, timings = generate(*args, emit)
+                    ^^^^^^^^^^^^^^^^^^^^^
+  File "/bench/mmfree-server.py", line 61, in generate
+    o = model(input_ids=cur, past_key_values=past, use_cache=True)
+        ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/venv/lib/python3.12/site-packages/torch/nn/modules/module.py", line 1532, in _wrapped_call_impl
+    return self._call_impl(*args, **kwargs)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/venv/lib/python3.12/site-packages/torch/nn/modules/module.py", line 1541, in _call_impl
+    return forward_call(*args, **kwargs)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/src/matmulfreellm/mmfreelm/models/hgrn_bit/modeling_hgrn_bit.py", line 375, in forward
+    outputs = self.model(
+              ^^^^^^^^^^^
+  File "/venv/lib/python3.12/site-packages/torch/nn/modules/module.py", line 1532, in _wrapped_call_impl
+    return self._call_impl(*args, **kwargs)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/venv/lib/python3.12/site-packages/torch/nn/modules/module.py", line 1541, in _call_impl
+    return forward_call(*args, **kwargs)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/src/matmulfreellm/mmfreelm/models/hgrn_bit/modeling_hgrn_bit.py", line 251, in forward
+    hidden_states, attentions, past_key_values = layer(
+                                                 ^^^^^^
+  File "/venv/lib/python3.12/site-packages/torch/nn/modules/module.py", line 1532, in _wrapped_call_impl
+    return self._call_impl(*args, **kwargs)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/venv/lib/python3.12/site-packages/torch/nn/modules/module.py", line 1541, in _call_impl
+    return forward_call(*args, **kwargs)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/src/matmulfreellm/mmfreelm/models/hgrn_bit/modeling_hgrn_bit.py", line 99, in forward
+    hidden_states = self.attn_norm(hidden_states)
+                    ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/venv/lib/python3.12/site-packages/torch/nn/modules/module.py", line 1532, in _wrapped_call_impl
+    return self._call_impl(*args, **kwargs)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/venv/lib/python3.12/site-packages/torch/nn/modules/module.py", line 1541, in _call_impl
+    return forward_call(*args, **kwargs)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/src/matmulfreellm/mmfreelm/modules/layernorm.py", line 615, in forward
+    return rms_norm_fn(
+           ^^^^^^^^^^^^
+  File "/src/matmulfreellm/mmfreelm/modules/layernorm.py", line 543, in rms_norm_fn
+    return LayerNormFn.apply(x, weight, bias, residual, eps, prenorm, residual_in_fp32, True)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/venv/lib/python3.12/site-packages/torch/autograd/function.py", line 598, in apply
+    return super().apply(*args, **kwargs)  # type: ignore[misc]
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/src/matmulfreellm/mmfreelm/utils.py", line 9, in wrapper
+    return fn(ctx,
+           ^^^^^^^
+  File "/src/matmulfreellm/mmfreelm/modules/layernorm.py", line 471, in forward
+    y, mean, rstd, residual_out = _layer_norm_fwd(
+                                  ^^^^^^^^^^^^^^^^
+  File "/src/matmulfreellm/mmfreelm/modules/layernorm.py", line 194, in _layer_norm_fwd
+    rstd = torch.empty((M,), dtype=torch.float32, device="cuda")
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/venv/lib/python3.12/site-packages/torch/cuda/__init__.py", line 284, in _lazy_init
+    raise AssertionError("Torch not compiled with CUDA enabled")
+AssertionError: Torch not compiled with CUDA enabled
+----------------------------------------
+=== 4. speed run with the pure-PyTorch kernels (mmfree_cpu.py), float32, 2 threads, 3 cold starts
+{"label": "mmfree370m-torchcpu-patched", "load_s": 5.64, "ttft_ms": 5147, "decode_tps": 6.26, "chunks": 128, "tokens": 128, "server_tps": 6.26, "prompt_tokens": 32, "peak_rss_mb": 2698.5, "text_head": "the computer. When the computer boots, the computer starts up. When the computer boots, the computer starts up. When the", "run": 1}
+{"label": "mmfree370m-torchcpu-patched", "load_s": 4.61, "ttft_ms": 4715, "decode_tps": 6.29, "chunks": 128, "tokens": 128, "server_tps": 6.29, "prompt_tokens": 32, "peak_rss_mb": 2893.3, "text_head": "the computer. When the computer boots, the computer starts up. When the computer boots, the computer starts up. When the", "run": 2}
+{"label": "mmfree370m-torchcpu-patched", "load_s": 5.44, "ttft_ms": 3983, "decode_tps": 6.04, "chunks": 128, "tokens": 128, "server_tps": 6.03, "prompt_tokens": 32, "peak_rss_mb": 2691.9, "text_head": "the computer. When the computer boots, the computer starts up. When the computer boots, the computer starts up. When the", "run": 3}
+{"label": "mmfree370m-torchcpu-patched", "median_of": 3, "load_s": 5.44, "ttft_ms": 4715, "decode_tps": 6.26, "server_tps": 6.26, "peak_rss_mb": 2698.5}
+exit 0
+loaded in 2.1s, torch 2.3.1+cpu, threads 2
+loaded in 1.5s, torch 2.3.1+cpu, threads 2
+loaded in 2.1s, torch 2.3.1+cpu, threads 2
+=== 4b. as 4, weights quantized at load time (mmfree_cpu.quantize_weights)
+{"label": "mmfree370m-torchcpu-patched-q", "load_s": 6.65, "ttft_ms": 1980, "decode_tps": 6.28, "chunks": 128, "tokens": 128, "server_tps": 6.28, "prompt_tokens": 32, "peak_rss_mb": 2439.8, "text_head": "the computer. When the computer boots, the computer starts up. When the computer boots, the computer starts up. When the", "run": 1}
+{"label": "mmfree370m-torchcpu-patched-q", "load_s": 8.24, "ttft_ms": 1359, "decode_tps": 5.94, "chunks": 128, "tokens": 128, "server_tps": 5.94, "prompt_tokens": 32, "peak_rss_mb": 2439.8, "text_head": "the computer. When the computer boots, the computer starts up. When the computer boots, the computer starts up. When the", "run": 2}
+{"label": "mmfree370m-torchcpu-patched-q", "load_s": 7.8, "ttft_ms": 1263, "decode_tps": 6.11, "chunks": 128, "tokens": 128, "server_tps": 6.11, "prompt_tokens": 32, "peak_rss_mb": 2439.4, "text_head": "the computer. When the computer boots, the computer starts up. When the computer boots, the computer starts up. When the", "run": 3}
+{"label": "mmfree370m-torchcpu-patched-q", "median_of": 3, "load_s": 7.8, "ttft_ms": 1359, "decode_tps": 6.11, "server_tps": 6.11, "peak_rss_mb": 2439.8}
+exit 0
