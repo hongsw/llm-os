@@ -1,0 +1,14 @@
+{
+  "llmos_pressure": 1,
+  "kind": "heartbeat",
+  "seq": 5120,
+  "at": 5120400,
+  "heartbeat": {
+    "kv": { "used_tokens": 3950, "capacity_tokens": 4096, "bytes": 48537600 },
+    "free_ram_bytes": 125829120,
+    "tokens_per_s": 0,
+    "policy": { "name": "none", "budget_tokens": null },
+    "co_runners": ["asr"],
+    "turn": { "id": "t-0201", "kind": "awaiting_approval" }
+  }
+}

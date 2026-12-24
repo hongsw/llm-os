@@ -236,3 +236,55 @@ defmodule LlmOs.SchemaPatternTest do
   defp patterns(l) when is_list(l), do: Enum.flat_map(l, &patterns/1)
   defp patterns(_), do: []
 end
+
+defmodule LlmOs.PressureSchemaTest do
+  # The memory pressure draft (llmos-pressure v1, docs/memory-pressure.ko.md)
+  # and the kv_compressed audit entry it adds to llmos-state v1. Contract
+  # only: nothing in lib/ reads these yet, so the machine's own checker is
+  # held to the same examples as CI's check-jsonschema.
+  use ExUnit.Case, async: true
+  alias LlmOs.Schema
+
+  @root Path.expand("../..", __DIR__)
+  @pressure Path.expand("../priv/schemas/llmos-pressure.v1.schema.json", __DIR__)
+  @state Path.expand("../priv/schemas/llmos-state.v1.schema.json", __DIR__)
+
+  defp read(f), do: f |> File.read!() |> JSON.decode!()
+  defp files(glob), do: Path.wildcard(Path.join(@root, glob))
+
+  test "the pressure schema uses only keywords the machine's checker understands" do
+    assert %{} = Schema.load!(@pressure)
+  end
+
+  test "pressure examples pass and the invalid ones are refused" do
+    s = Schema.load!(@pressure)
+    assert [_ | _] = ok = files("specs/pressure/examples/*.json")
+    assert [_ | _] = bad = files("specs/pressure/invalid/*.json")
+    for f <- ok, do: assert(Schema.validate(s, read(f)) == :ok, f)
+    for f <- bad, do: assert({:error, _} = Schema.validate(s, read(f)), f)
+  end
+
+  test "compression on a tool turn or a turn awaiting approval is refused with tool_turn" do
+    s = Schema.load!(@pressure)
+    base = read(Path.join(@root, "specs/pressure/examples/response-applied-chat.json"))
+
+    for kind <- ["tool", "awaiting_approval"], result <- ["applied", "partial"] do
+      r = base["response"] |> put_in(["turn", "kind"], kind) |> Map.put("result", result)
+      assert {:error, errs} = Schema.validate(s, %{base | "response" => r})
+      assert Enum.any?(errs, &(&1 =~ "response.result must be refused on a tool turn")), inspect(errs)
+    end
+  end
+
+  test "the kv_compressed audit entry passes llmos-state v1 only with its kv record" do
+    s = Schema.load!(@state)
+    ok = read(Path.join(@root, "specs/state/examples/audit-kv-compressed.json"))
+    assert Schema.validate(s, ok) == :ok
+    assert {:error, _} = Schema.validate(s, update_in(ok, ["entry"], &Map.delete(&1, "kv")))
+
+    set = read(Path.join(@root, "specs/state/examples/audit-set.json"))
+    assert {:error, _} = Schema.validate(s, put_in(set, ["entry", "kv"], ok["entry"]["kv"]))
+
+    for f <- files("specs/state/invalid/kv-*.json"),
+        do: assert({:error, _} = Schema.validate(s, read(f)), f)
+  end
+end

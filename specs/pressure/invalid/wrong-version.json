@@ -1,0 +1,12 @@
+{
+  "llmos_pressure": 2,
+  "kind": "heartbeat",
+  "seq": 1,
+  "at": 1000,
+  "heartbeat": {
+    "kv": { "used_tokens": 0, "capacity_tokens": 4096, "bytes": 0 },
+    "free_ram_bytes": 734003200,
+    "tokens_per_s": 0,
+    "policy": { "name": "none", "budget_tokens": null }
+  }
+}

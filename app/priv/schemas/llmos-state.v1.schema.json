@@ -42,14 +42,39 @@
       "pattern": "^[0-9a-f]{64}$"
     },
     "auditEntry": {
-      "description": "An entry exactly as GET /v1/llmos/audit serves it (AuditEntry in specs/openapi/llmos.v1.yaml).",
+      "description": "An entry exactly as GET /v1/llmos/audit serves it (AuditEntry in specs/openapi/llmos.v1.yaml). `kv_compressed` (draft with llmos-pressure v1, docs/memory-pressure.ko.md): the Engine dropped or compressed KV of a running turn under a pressure directive; written before the KV is dropped, and never on a tool turn or a turn awaiting approval.",
       "type": "object",
       "required": ["seq", "at", "change"],
       "properties": {
         "seq": { "type": "integer", "minimum": 1 },
         "at": { "type": "integer" },
-        "change": { "enum": ["set", "revert", "external_verdict", "boot"] }
+        "change": { "enum": ["set", "revert", "external_verdict", "boot", "kv_compressed"] },
+        "kv": { "$ref": "#/$defs/kvCompressed" }
+      },
+      "if": {
+        "properties": { "change": { "const": "kv_compressed" } }
+      },
+      "then": {
+        "required": ["kv"]
+      },
+      "else": {
+        "not": { "required": ["kv"] }
       }
+    },
+    "kvCompressed": {
+      "description": "What a `kv_compressed` entry records (AuditEntry.kv in specs/openapi/llmos.v1.yaml).",
+      "type": "object",
+      "required": ["policy", "tokens_dropped", "turn_id", "tokens_before", "tokens_after", "directive_seq", "level"],
+      "properties": {
+        "policy": { "type": "string", "pattern": "^[a-z][a-z0-9_]{0,31}$" },
+        "tokens_dropped": { "type": "integer", "minimum": 0 },
+        "turn_id": { "type": "string", "pattern": "^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$" },
+        "tokens_before": { "type": "integer", "minimum": 0 },
+        "tokens_after": { "type": "integer", "minimum": 0 },
+        "directive_seq": { "type": "integer", "minimum": 1 },
+        "level": { "enum": ["elevated", "critical"] }
+      },
+      "additionalProperties": false
     },
     "taskRecord": {
       "description": "Everything LlmOs.Task needs to bring a task back where it was. Written after every step of the task, before the step is answered; the last line of an id wins. `tasks.jsonl` is rewritten (new file, fsync, rename) with one line per kept task when it passes 4 MiB.",

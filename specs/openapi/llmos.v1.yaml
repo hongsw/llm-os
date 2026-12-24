@@ -1205,8 +1205,12 @@ components:
         setting: it decides a task, with the admin token), or a boot
         (`boot`: the setting went back to the defaults, `before` is what it
         was in the last entry before, `after` the defaults; `restored` says
-        what was read back from the disk). Audit predicates of tasks and
-        claim checks read only `set` and `revert` entries.
+        what was read back from the disk), or a KV compression
+        (`kv_compressed`, draft with `llmos-pressure` v1,
+        docs/memory-pressure.ko.md: under memory pressure the engine made
+        the model forget part of a running chat turn; `kv` says how much
+        and which turn, so the chat page can show it). Audit predicates of
+        tasks and claim checks read only `set` and `revert` entries.
       required: [seq, at, change]
       if:
         properties:
@@ -1222,7 +1226,14 @@ components:
         then:
           required: [before, after, restored]
         else:
-          required: [task_id, judge, results, contract_sha256]
+          if:
+            properties:
+              change:
+                const: kv_compressed
+          then:
+            required: [kv]
+          else:
+            required: [task_id, judge, results, contract_sha256]
       properties:
         seq:
           type: integer
@@ -1234,7 +1245,7 @@ components:
           type: integer
           description: Unix time, seconds (the machine's clock).
         change:
-          enum: [set, revert, external_verdict, boot]
+          enum: [set, revert, external_verdict, boot, kv_compressed]
         before:
           $ref: "#/components/schemas/Overrides"
         after:
@@ -1274,6 +1285,40 @@ components:
           description: |
             `external_verdict`: where the task went (`done`, `plan` for
             another round, `failed`).
+        kv:
+          type: object
+          description: |
+            `kv_compressed`: what the engine dropped (llmos-state v1
+            `kvCompressed`). Written before the KV is dropped; never on a
+            tool turn or a turn awaiting approval (the tool-turn rule of
+            `llmos-pressure` v1). `turn_id` is the chat turn whose context
+            got shorter; a chat page that knows the turn marks it ("앞
+            대화 N토큰을 잊었습니다").
+          required: [policy, tokens_dropped, turn_id, tokens_before, tokens_after, directive_seq, level]
+          properties:
+            policy:
+              type: string
+              pattern: "^[a-z][a-z0-9_]{0,31}$"
+              description: The KV policy applied (`sliding_window`, `kv_q8_0`).
+            tokens_dropped:
+              type: integer
+              minimum: 0
+              description: Conversation tokens the model can no longer attend to (0 for `kv_q8_0`).
+            turn_id:
+              type: string
+              pattern: "^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$"
+            tokens_before:
+              type: integer
+              minimum: 0
+            tokens_after:
+              type: integer
+              minimum: 0
+            directive_seq:
+              type: integer
+              minimum: 1
+              description: The pressure directive this answered.
+            level:
+              enum: [elevated, critical]
         restored:
           type: object
           description: "`boot`: what this boot read back from the data disk."

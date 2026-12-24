@@ -1,0 +1,17 @@
+{
+  "llmos_pressure": 1,
+  "kind": "response",
+  "seq": 4300,
+  "at": 4260530,
+  "response": {
+    "directive_seq": 18,
+    "result": "partial",
+    "reason": "protected_prefix",
+    "turn": { "id": "t-0195", "kind": "chat" },
+    "policy": "sliding_window",
+    "kv_before_tokens": 3990,
+    "kv_after_tokens": 1310,
+    "tokens_dropped": 2680,
+    "audit_seq": 911
+  }
+}

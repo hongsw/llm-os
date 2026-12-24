@@ -1,0 +1,272 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/hongsw/llm-os/app/priv/schemas/llmos-pressure.v1.schema.json",
+  "title": "llm-os memory pressure messages (llmos-pressure), v1 DRAFT",
+  "description": "DRAFT, not frozen. The three messages between the resource Manager inside llm-os and the inference Engine (the llama.cpp NIF in beam.smp): `heartbeat` (Engine -> Manager), `directive` (Manager -> Engine) and `response` (Engine -> Manager, one per directive). INTERNAL: they travel as Erlang messages inside the BEAM, not over a socket; this schema fixes what they mean, not a wire format, and no HTTP path carries them. A message names no KV technique by itself: a policy is a name the Engine either knows or refuses (`unsupported_policy`), so adding a technique does not change the contract. THE TOOL-TURN RULE: on a tool turn (`turn.kind` `tool`) and on a turn waiting for an approval (`awaiting_approval`) the Engine never compresses or evicts KV; a directive that would is answered `refused` with reason `tool_turn`, and a response that says `applied` or `partial` on such a turn does not pass this schema. The Engine checks the turn when it would apply, not when the directive arrives. Every compression that is applied writes a `kv_compressed` audit entry (llmos-state v1, AuditEntry in specs/openapi/llmos.v1.yaml) before the KV is dropped; if the entry cannot be written the directive is refused (`audit_unavailable`). Rules, hysteresis and what is out of scope: docs/memory-pressure.ko.md. Model: specs/tla/Pressure.tla.",
+  "type": "object",
+  "required": ["llmos_pressure", "kind", "seq", "at"],
+  "properties": {
+    "llmos_pressure": {
+      "description": "Format number. Fixed at 1 when the owner freezes the draft.",
+      "const": 1
+    },
+    "kind": {
+      "enum": ["heartbeat", "directive", "response"]
+    },
+    "seq": {
+      "description": "From 1 per sender, one more for every message of that sender, from 1 again after a boot. A response names the directive it answers by `directive_seq`.",
+      "type": "integer",
+      "minimum": 1
+    },
+    "at": {
+      "description": "Monotonic milliseconds since boot (System.monotonic_time), not the wall clock: pressure decisions must not jump when the clock is set.",
+      "type": "integer",
+      "minimum": 0
+    },
+    "heartbeat": { "$ref": "#/$defs/heartbeat" },
+    "directive": { "$ref": "#/$defs/directive" },
+    "response": { "$ref": "#/$defs/response" }
+  },
+  "oneOf": [
+    {
+      "properties": { "kind": { "const": "heartbeat" } },
+      "required": ["heartbeat"],
+      "allOf": [{ "not": { "required": ["directive"] } }, { "not": { "required": ["response"] } }]
+    },
+    {
+      "properties": { "kind": { "const": "directive" } },
+      "required": ["directive"],
+      "allOf": [{ "not": { "required": ["heartbeat"] } }, { "not": { "required": ["response"] } }]
+    },
+    {
+      "properties": { "kind": { "const": "response" } },
+      "required": ["response"],
+      "allOf": [{ "not": { "required": ["heartbeat"] } }, { "not": { "required": ["directive"] } }]
+    }
+  ],
+  "additionalProperties": false,
+  "$defs": {
+    "policyName": {
+      "description": "A KV policy the Engine may know. Registered names (docs/memory-pressure.ko.md 4절): `sliding_window` (drop the oldest conversation tokens, never the protected prefix), `kv_q8_0` (keep every token, store the KV as q8_0; drops no token, still lossy). An Engine that does not know a name answers `unsupported_policy`.",
+      "type": "string",
+      "pattern": "^[a-z][a-z0-9_]{0,31}$"
+    },
+    "turn": {
+      "description": "The turn the Engine is generating for. `chat`: a plain answer. `tool`: the request offers tools (non-empty `tools`, `tool_choice` not `none`), carries a tool call or a tool result, or is a step of a task (`llmos.task_id`); M4. `awaiting_approval`: a tool call of this conversation waits for the administrator (Approval.tla). Compression is allowed on `chat` only.",
+      "type": "object",
+      "required": ["id", "kind"],
+      "properties": {
+        "id": {
+          "description": "Turn id, the same one the `kv_compressed` audit entry carries (`kv.turn_id`), so the chat page can mark the turn.",
+          "type": "string",
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$"
+        },
+        "kind": { "enum": ["chat", "tool", "awaiting_approval"] }
+      },
+      "additionalProperties": false
+    },
+    "heartbeat": {
+      "description": "Engine -> Manager, once a second while a model is loaded, and at once when a turn starts or ends. `turn` is absent between turns.",
+      "type": "object",
+      "required": ["kv", "free_ram_bytes", "tokens_per_s", "policy"],
+      "properties": {
+        "kv": {
+          "type": "object",
+          "required": ["used_tokens", "capacity_tokens", "bytes"],
+          "properties": {
+            "used_tokens": { "description": "Tokens in the KV cache of all slots.", "type": "integer", "minimum": 0 },
+            "capacity_tokens": { "description": "Tokens the context was created for (n_ctx).", "type": "integer", "minimum": 1 },
+            "bytes": { "description": "Bytes the KV cache takes now.", "type": "integer", "minimum": 0 }
+          },
+          "additionalProperties": false
+        },
+        "free_ram_bytes": {
+          "description": "Free memory as llm-os counts it (total minus what it accounts for: beam.smp RSS, model, KV, co-runners), NOT the kernel's MemAvailable: Asterinas reports MemFree there and does not reclaim page cache, and dies by SIGSEGV instead of an OOM killer (docs/asterinas-memory.md).",
+          "type": "integer",
+          "minimum": 0
+        },
+        "tokens_per_s": {
+          "description": "Decode rate over the last second; 0 when not generating.",
+          "type": "number",
+          "minimum": 0
+        },
+        "policy": {
+          "description": "What the Engine runs now. `name` `none` and `budget_tokens` null: no compression.",
+          "type": "object",
+          "required": ["name", "budget_tokens"],
+          "properties": {
+            "name": { "$ref": "#/$defs/policyName" },
+            "budget_tokens": { "type": ["integer", "null"], "minimum": 0 }
+          },
+          "additionalProperties": false
+        },
+        "co_runners": {
+          "description": "Other loads sharing the CPU and memory now (voice and screen sharing).",
+          "type": "array",
+          "items": { "enum": ["asr", "tts", "capture"] },
+          "uniqueItems": true
+        },
+        "turn": { "$ref": "#/$defs/turn" }
+      },
+      "additionalProperties": false
+    },
+    "directive": {
+      "description": "Manager -> Engine, only when the pressure level changes (`enter`, `exit`) or the budget is renewed at the same level (`hold`). The Manager runs at 1 Hz with an enter threshold and an exit threshold per signal (hysteresis, docs/memory-pressure.ko.md 3절). A directive is a ceiling the Engine may approach, never an order to compress a tool turn.",
+      "type": "object",
+      "required": ["level", "transition", "reason", "target_kv_tokens", "allowed_policies"],
+      "properties": {
+        "level": {
+          "description": "`normal`: no pressure, every limit lifted. `elevated`: keep the KV at most `target_kv_tokens`. `critical`: the same, and the Manager also refuses new sessions until it exits.",
+          "enum": ["normal", "elevated", "critical"]
+        },
+        "transition": {
+          "description": "`enter`: a signal crossed its enter threshold into this level. `exit`: it crossed its exit threshold back down to this level. `hold`: same level, budget renewed.",
+          "enum": ["enter", "exit", "hold"]
+        },
+        "reason": {
+          "description": "The signal that decided the level and its thresholds, so the decision can be read back. For `free_ram` lower is worse (`enter_at` < `exit_at`); for the others higher is worse (`enter_at` > `exit_at`); for `tokens_per_s` the value is the slowdown in percent against the same turn without co-runners.",
+          "type": "object",
+          "required": ["signal", "value", "enter_at", "exit_at"],
+          "properties": {
+            "signal": { "enum": ["free_ram", "kv_tokens", "tokens_per_s", "co_runner"] },
+            "value": { "type": "number" },
+            "enter_at": { "type": "number" },
+            "exit_at": { "type": "number" }
+          },
+          "additionalProperties": false
+        },
+        "target_kv_tokens": {
+          "description": "The KV ceiling in tokens. null at `normal` (no ceiling).",
+          "type": ["integer", "null"],
+          "minimum": 0
+        },
+        "allowed_policies": {
+          "description": "Policies the Engine may use to reach the target, in the Manager's order of preference. Empty at `normal`.",
+          "type": "array",
+          "items": { "$ref": "#/$defs/policyName" },
+          "uniqueItems": true
+        },
+        "quality_tau": {
+          "description": "Optional quality gate (ARGUS QCF gating): if the Engine can estimate the loss and it exceeds this, it refuses (`quality_gate`). An Engine without an estimate ignores it.",
+          "type": "number",
+          "minimum": 0,
+          "maximum": 1
+        }
+      },
+      "additionalProperties": false,
+      "if": {
+        "properties": { "level": { "const": "normal" } }
+      },
+      "then": {
+        "properties": {
+          "target_kv_tokens": { "const": null },
+          "allowed_policies": { "const": [] }
+        }
+      },
+      "else": {
+        "properties": {
+          "target_kv_tokens": { "type": "integer" },
+          "allowed_policies": { "minItems": 1 }
+        }
+      }
+    },
+    "response": {
+      "description": "Engine -> Manager, exactly one per directive. `applied`: the KV is at or under the target. `partial`: something was dropped but the target was not reached (`reason` says why). `refused`: nothing was dropped.",
+      "type": "object",
+      "required": ["directive_seq", "result", "kv_before_tokens", "kv_after_tokens"],
+      "properties": {
+        "directive_seq": { "type": "integer", "minimum": 1 },
+        "result": { "enum": ["applied", "partial", "refused"] },
+        "reason": {
+          "description": "`tool_turn`: the turn is `tool` or `awaiting_approval` (the tool-turn rule). `unsupported_policy`: the Engine knows none of `allowed_policies`. `quality_gate`: the estimated loss exceeds `quality_tau`. `audit_unavailable`: the `kv_compressed` audit entry could not be written (persistence `degraded`). `nothing_to_drop`: already under the target, or only the protected prefix is left. `protected_prefix` (partial only): the system prompt and tool definitions alone exceed the target. `stale_directive`: a newer directive arrived first. `no_turn`: no turn is running; between turns there is nothing lossy to do.",
+          "enum": [
+            "tool_turn",
+            "unsupported_policy",
+            "quality_gate",
+            "audit_unavailable",
+            "nothing_to_drop",
+            "protected_prefix",
+            "stale_directive",
+            "no_turn"
+          ]
+        },
+        "turn": { "$ref": "#/$defs/turn" },
+        "policy": { "$ref": "#/$defs/policyName" },
+        "kv_before_tokens": { "type": "integer", "minimum": 0 },
+        "kv_after_tokens": { "type": "integer", "minimum": 0 },
+        "tokens_dropped": {
+          "description": "Conversation tokens the model can no longer attend to. 0 for a policy that keeps every token (`kv_q8_0`).",
+          "type": "integer",
+          "minimum": 0
+        },
+        "audit_seq": {
+          "description": "The `kv_compressed` audit entry written before the KV was dropped.",
+          "type": "integer",
+          "minimum": 1
+        }
+      },
+      "additionalProperties": false,
+      "allOf": [
+        {
+          "description": "The tool-turn rule: on a tool turn or a turn awaiting approval the only answer is refused / tool_turn.",
+          "if": {
+            "required": ["turn"],
+            "properties": { "turn": { "required": ["kind"], "properties": { "kind": { "enum": ["tool", "awaiting_approval"] } } } }
+          },
+          "then": {
+            "required": ["reason"],
+            "properties": {
+              "result": { "const": "refused", "x-message": "must be refused on a tool turn or a turn awaiting approval (tool_turn), not %v" },
+              "reason": { "const": "tool_turn" }
+            }
+          }
+        },
+        {
+          "description": "Anything dropped names its turn, its policy, how much, and its audit entry.",
+          "if": {
+            "properties": { "result": { "enum": ["applied", "partial"] } }
+          },
+          "then": {
+            "required": ["turn", "policy", "tokens_dropped", "audit_seq"]
+          },
+          "else": {
+            "required": ["reason"],
+            "allOf": [
+              { "not": { "required": ["audit_seq"] } },
+              { "not": { "required": ["tokens_dropped"] } },
+              { "not": { "required": ["policy"] } }
+            ]
+          }
+        },
+        {
+          "if": {
+            "properties": { "result": { "const": "partial" } }
+          },
+          "then": {
+            "required": ["reason"],
+            "properties": { "reason": { "enum": ["protected_prefix", "quality_gate"] } }
+          }
+        },
+        {
+          "if": {
+            "properties": { "result": { "const": "applied" } }
+          },
+          "then": {
+            "not": { "required": ["reason"] }
+          }
+        },
+        {
+          "description": "tool_turn is only ever the answer for a tool turn or a turn awaiting approval.",
+          "if": {
+            "required": ["reason"],
+            "properties": { "reason": { "const": "tool_turn" } }
+          },
+          "then": {
+            "required": ["turn"],
+            "properties": { "turn": { "properties": { "kind": { "enum": ["tool", "awaiting_approval"] } } } }
+          }
+        }
+      ]
+    }
+  }
+}

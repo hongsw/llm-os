@@ -1,0 +1,19 @@
+{
+  "llmos_pressure": 1,
+  "kind": "heartbeat",
+  "seq": 1,
+  "at": 1000,
+  "heartbeat": {
+    "kv": { "used_tokens": 0, "capacity_tokens": 4096, "bytes": 0 },
+    "free_ram_bytes": 734003200,
+    "tokens_per_s": 0,
+    "policy": { "name": "none", "budget_tokens": null }
+  },
+  "directive": {
+    "level": "normal",
+    "transition": "hold",
+    "reason": { "signal": "free_ram", "value": 734003200, "enter_at": 201326592, "exit_at": 335544320 },
+    "target_kv_tokens": null,
+    "allowed_policies": []
+  }
+}

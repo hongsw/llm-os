@@ -1,11 +1,13 @@
 #!/bin/sh
-# Model-checks Approval.tla (docs/formal/approval.md) and Task.tla (the task
-# instruction draft, docs/task-judge.ko.md) with TLC.
+# Model-checks Approval.tla (docs/formal/approval.md), Task.tla (the task
+# instruction draft, docs/task-judge.ko.md) and Pressure.tla (the memory
+# pressure draft, docs/memory-pressure.ko.md) with TLC.
 #   specs/tla/check.sh          the code now (2 and 3 conversations, one
 #                               reboot), the old behaviours and the token
 #                               checks turned off one at a time, which must
 #                               fail, and the task model with its seven naive
-#                               designs, which must fail
+#                               designs, which must fail, and the pressure
+#                               model with its two naive designs, which must fail
 #   specs/tla/check.sh --full   also 3 conversations with two kinds of claim (~3 min)
 # Needs java (11 or later). JAVA=/path/to/java to pick one.
 set -eu
@@ -50,5 +52,8 @@ run OldNoRollback FailedOffersRollback Task || status=1
 run OldAgentVerdict NoFalseDone Task || status=1
 run OldNoRecheck NoFalseDone Task || status=1
 run OldNoPersist BudgetAcrossReboots Task || status=1
+run Pressure ok Pressure || status=1
+run OldCheckAtReceipt NoCompressOnToolTurn Pressure || status=1
+run OldSilentCompress EveryCompressionAudited Pressure || status=1
 if [ "${1:-}" = --full ]; then run ApprovalFull ok || status=1; fi
 exit $status
