@@ -227,6 +227,161 @@ defmodule LlmOs.Task do
     end
   end
 
+  @doc """
+  The external judge's verdict (`POST /v1/llmos/tasks/:id/external_verdict`,
+  docs/task-judge.ko.md section 7); the caller has checked the admin token.
+  Accepted once, while the task awaits it, for the same contract, with one
+  result for every pending external predicate and none other. llm-os then
+  judges its own predicates again (the machine may have changed while the
+  task waited) and the task is done only if everything holds. The verdict
+  is written to the audit log in the same step.
+
+  `{:ok, view}`, `{:error, 404, msg}`, `{:error, 400, [msg]}` or
+  `{:error, 409, type, msg}`.
+  """
+  def external_verdict(id, body) do
+    with %{} = t <- get(id) || {:error, 404, "no task #{id}"},
+         [] <- verdict_shape(body) |> then(&if(&1 == [], do: [], else: {:error, 400, &1})),
+         :ok <- awaiting(t),
+         :ok <- same_contract(t, body["contract_sha256"]),
+         [] <-
+           verdict_ids(t, body["results"]) |> then(&if(&1 == [], do: [], else: {:error, 400, &1})) do
+      s = t.sealed
+      i = s.instruction
+      now = System.os_time(:second)
+      judge_id = body["judge"]["id"]
+
+      due =
+        for p <- i["invariants"] || [],
+            Enum.any?(p["at"], &(&1 in ["before_report", "end"])),
+            do: p
+
+      {local, local_ok, _ext} = Judge.evaluate_all(s, i["done_when"] ++ due)
+
+      external =
+        for r <- body["results"] do
+          %{
+            "id" => r["id"],
+            "ok" => r["ok"],
+            "observed" => r["observed"],
+            "at" => if(is_integer(r["at"]), do: r["at"], else: now),
+            "judge" => "external",
+            "judge_id" => judge_id,
+            "evidence" => r["evidence"]
+          }
+        end
+
+      all_ok = local_ok and Enum.all?(external, & &1["ok"])
+
+      record = fn t ->
+        LlmOs.Control.note_verdict(%{
+          "task_id" => s.id,
+          "judge" => body["judge"],
+          "results" => Enum.map(body["results"], &Map.take(&1, ["id", "ok", "evidence"])),
+          "contract_sha256" => s.sha256,
+          "verdict" => phase_name(t.machine, t.machine.phase)
+        })
+
+        t |> add_results(local ++ external) |> Map.put(:external, [])
+      end
+
+      case step(id, &Machine.external_verdict(&1, all_ok), 0, record) do
+        {:ok, t} ->
+          {:ok, view(t)}
+
+        {:error, :not_found} ->
+          {:error, 404, "no task #{id}"}
+
+        {:error, _} ->
+          {:error, 409, "task_state", "task #{id} is not awaiting an external verdict"}
+      end
+    end
+  end
+
+  defp awaiting(%{machine: %{phase: :check, external: true}}), do: :ok
+
+  defp awaiting(%{sealed: s, machine: m}),
+    do:
+      {:error, 409, "task_state",
+       "task #{s.id} is #{phase_name(m, m.phase)}, not awaiting_external_judge"}
+
+  defp same_contract(%{sealed: %{sha256: h}}, h), do: :ok
+
+  defp same_contract(%{sealed: s}, _),
+    do:
+      {:error, 409, "contract_mismatch",
+       "contract_sha256 is not the contract of task #{s.id} (#{s.sha256})"}
+
+  # The body's shape (ExternalVerdict in specs/openapi/llmos.v1.yaml).
+  defp verdict_shape(b) do
+    judge = b["judge"]
+    results = b["results"]
+
+    [
+      unless(is_binary(b["contract_sha256"]), do: "contract_sha256 must be a string"),
+      unless(
+        is_map(judge) and is_binary(judge["id"]) and judge["id"] != "" and
+          String.length(judge["id"]) <= 120,
+        do: "judge.id must be a non-empty string (at most 120 characters)"
+      ),
+      if(
+        is_map(judge) and Map.has_key?(judge, "kind") and
+          judge["kind"] not in ~w(coordinator ci person bot),
+        do: "judge.kind must be coordinator, ci, person or bot"
+      ),
+      if(is_map(judge) and Map.keys(judge) -- ["id", "kind"] != [],
+        do: "judge has unknown fields"
+      ),
+      unless(is_list(results) and results != [], do: "results must be a non-empty array"),
+      Map.keys(b) -- ["contract_sha256", "judge", "results"] != [] && "unknown fields in the body"
+    ]
+    |> Enum.concat(
+      if is_list(results) do
+        results
+        |> Enum.with_index()
+        |> Enum.flat_map(fn {r, n} -> result_shape(r, n) end)
+      else
+        []
+      end
+    )
+    |> Enum.filter(&is_binary/1)
+  end
+
+  defp result_shape(r, n) when is_map(r) do
+    [
+      unless(is_binary(r["id"]), do: "results[#{n}].id must be a string"),
+      unless(is_boolean(r["ok"]), do: "results[#{n}].ok must be true or false"),
+      unless(
+        is_binary(r["evidence"]) and String.trim(r["evidence"]) != "" and
+          String.length(r["evidence"]) <= 2000,
+        do: "results[#{n}].evidence must be a non-empty string (at most 2000 characters)"
+      ),
+      if(Map.has_key?(r, "at") and not is_integer(r["at"]),
+        do: "results[#{n}].at must be an integer"
+      ),
+      if(Map.keys(r) -- ~w(id ok observed evidence at) != [],
+        do: "results[#{n}] has unknown fields"
+      )
+    ]
+  end
+
+  defp result_shape(_, n), do: ["results[#{n}] must be an object"]
+
+  # Exactly the pending external predicates, each once.
+  defp verdict_ids(t, results) do
+    ids = Enum.map(results, & &1["id"])
+    pending = t.external
+
+    dup = for {id, c} <- Enum.frequencies(ids), c > 1, do: "#{id} is given more than once"
+
+    other =
+      for id <- Enum.uniq(ids) -- pending,
+          do: "#{id} is not a pending external predicate of this task"
+
+    missing = for id <- pending -- ids, do: "no result for the pending external predicate #{id}"
+    dup ++ other ++ missing
+  end
+
   @doc "What the API shows of a task (its report, once it is over)."
   def view(t) do
     m = t.machine
