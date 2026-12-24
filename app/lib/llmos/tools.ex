@@ -301,6 +301,29 @@ defmodule LlmOs.Tools do
 
   def ground(raw, _), do: {:ok, raw}
 
+  # A person asking to undo a settings change (docs/gates/m4-tool-change.md,
+  # "되돌리기 요청"). The strong verbs say it alone; the weak ones ("취소",
+  # "go back", "previous") only next to a word for a setting or a change,
+  # so "그 질문 취소할게" is not a revert.
+  @undo_strong ~r/되돌|원래\s*대로|원상\s*복구|복구|복원|\bundo\b|\brevert|\broll\s*(it\s+)?back\b|\brollback\b/iu
+  @undo_weak ~r/취소|이전|전으로|돌려\s*(놔|놓|줘|주)|\bcancel|\bgo\s+back\b|\brestore|\bprevious|\bput\s+(it|them)\s+back\b/iu
+  @undo_about ~r/설정|변경|바꾼|바꿨|바뀐|기본\s*값|기본값|temperature|\btemp\b|온도|max[_ ]?tokens?|토큰|길이|setting|change|default|length/iu
+
+  @doc """
+  Whether the person's own words `words` ask to undo a settings change and
+  ask for no new value (a number would be a new setting, not an undo).
+  The tool loop asks for a revert on these words when the model called no
+  change tool, or the other one (`LlmOs.ToolLoop`); the administrator still
+  decides.
+  """
+  def revert_words?(words) when is_binary(words) do
+    numbers(words) == [] and
+      (Regex.match?(@undo_strong, words) or
+         (Regex.match?(@undo_weak, words) and Regex.match?(@undo_about, words)))
+  end
+
+  def revert_words?(_), do: false
+
   defp said?(v, nums), do: (n = number(v)) != nil and Enum.any?(nums, &(&1 == n * 1.0))
 
   defp numbers(words) do
