@@ -412,7 +412,8 @@ paths:
         nothing: it is read only to know whether it claims "done"; a claim
         the verdict does not back is marked (`claim_check: unverified`).
         With predicates left to an external judge the task stays in
-        `awaiting_external_judge`.
+        `awaiting_external_judge` until that judge sends its results
+        (`POST /v1/llmos/tasks/{id}/external_verdict`).
       parameters:
         - name: id
           in: path
@@ -445,6 +446,84 @@ paths:
           $ref: "#/components/responses/Error"
         "409":
           description: The task is not running (`task_state`).
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+  /v1/llmos/tasks/{id}/external_verdict:
+    post:
+      tags: [llmos]
+      operationId: externalVerdict
+      summary: The external judge sends its results back
+      description: |
+        Results of the predicates marked `judge: external` (files, commands,
+        aggregates, screen and browser checks), from the judge outside
+        llm-os (for example the coordinator that got the worker's
+        `worker_done`). docs/task-judge.ko.md section 7.
+
+        Needs the admin token, on the local socket too: the local listeners
+        include the apps' loopback port, and an app or the agent must not
+        be able to report a task done. No token, no effect, and nothing is
+        recorded.
+
+        Accepted once, only while the task is `awaiting_external_judge`,
+        only for the contract the judge read (`contract_sha256`), and only
+        with one result (with `evidence`) for every id in
+        `external_pending` and none other. A false result needs the token
+        too (it can fail a task). Then, in the same call, llm-os judges its
+        own predicates again (`done_when` and the `before_report`/`end`
+        invariants: the machine may have changed while it waited) and
+        decides: `done` when everything is true; otherwise another round
+        (`plan`) if attempts are left, else `failed`. The verdict is
+        written to the audit log (`change: external_verdict`, with
+        `task_id`), and the results to the task (`judge: external`,
+        `judge_id`, `evidence`). llm-os does not verify the evidence: it
+        trusts the holder of the admin token, as it does for approvals.
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+        - $ref: "#/components/parameters/AdminToken"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/ExternalVerdict"
+      responses:
+        "200":
+          description: Judged. The task after the verdict.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Task"
+        "400":
+          description: |
+            Not a valid verdict: the body's shape, a result without
+            `evidence`, an id twice, an id that is not pending (an unknown
+            one, or one llm-os judges), or a pending id left out. `details`
+            lists every reason.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          description: Missing or wrong admin token, or the machine has none (also on the local socket).
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "404":
+          $ref: "#/components/responses/Error"
+        "409":
+          description: |
+            `task_state`: the task is not `awaiting_external_judge` (still
+            running, already judged, or it has no external predicate).
+            `contract_mismatch`: `contract_sha256` is not the task's.
           content:
             application/json:
               schema:
@@ -1010,7 +1089,20 @@ components:
             Only on an approved change that was applied.
     AuditEntry:
       type: object
-      required: [seq, at, change, before, after]
+      description: |
+        A change of the machine (`set`, `revert`), or the verdict of an
+        external judge on a task (`external_verdict`, which changes no
+        setting: it decides a task, with the admin token). Audit
+        predicates of tasks read only `set` and `revert` entries.
+      required: [seq, at, change]
+      if:
+        properties:
+          change:
+            enum: [set, revert]
+      then:
+        required: [before, after]
+      else:
+        required: [task_id, judge, results, contract_sha256]
       properties:
         seq:
           type: integer
@@ -1020,7 +1112,7 @@ components:
           type: integer
           description: Unix time, seconds.
         change:
-          enum: [set, revert]
+          enum: [set, revert, external_verdict]
         before:
           $ref: "#/components/schemas/Overrides"
         after:
@@ -1035,7 +1127,31 @@ components:
           description: |
             The task the change was made under (`GET /v1/llmos/tasks/{id}`),
             given or derived. Audit predicates with `scope: this_task` read
-            these entries.
+            these entries (`set` and `revert` only).
+        judge:
+          type: object
+          description: "`external_verdict`: who judged (`ExternalVerdict.judge`)."
+        results:
+          type: array
+          description: "`external_verdict`: the external results, without `observed`."
+          items:
+            type: object
+            required: [id, ok, evidence]
+            properties:
+              id:
+                type: string
+              ok:
+                type: boolean
+              evidence:
+                type: string
+        contract_sha256:
+          type: string
+          description: "`external_verdict`: the contract the judge read."
+        verdict:
+          type: string
+          description: |
+            `external_verdict`: where the task went (`done`, `plan` for
+            another round, `failed`).
       additionalProperties: true
     Overrides:
       type: object
@@ -1137,7 +1253,9 @@ components:
             $ref: "#/components/schemas/PredicateResult"
         external_pending:
           type: array
-          description: Ids of predicates left to an external judge.
+          description: |
+            Ids of predicates left to an external judge that have no result
+            yet. Emptied when the external verdict is accepted.
           items:
             type: string
         audit_seq:
@@ -1205,7 +1323,64 @@ components:
           type: integer
           description: Unix time, seconds.
         judge:
-          const: llmos
+          enum: [llmos, external]
+          description: |
+            `external`: sent back by the external judge
+            (`POST /v1/llmos/tasks/{id}/external_verdict`), not evaluated
+            by llm-os.
+        judge_id:
+          type: string
+          description: "`judge: external`: who sent it."
+        evidence:
+          type: string
+          description: "`judge: external`: where to see it. Not verified by llm-os."
+    ExternalVerdict:
+      type: object
+      description: |
+        The external judge's results for a task (llmos-task
+        `$defs/externalVerdict`, draft).
+      required: [contract_sha256, judge, results]
+      properties:
+        contract_sha256:
+          type: string
+          pattern: "^[0-9a-f]{64}$"
+          description: The task's `contract_sha256` the judge evaluated. Another value is refused (409).
+        judge:
+          type: object
+          required: [id]
+          description: Who judged; recorded. The authority is the admin token, not this name.
+          properties:
+            id:
+              type: string
+              minLength: 1
+              maxLength: 120
+            kind:
+              enum: [coordinator, ci, person, bot]
+          additionalProperties: false
+        results:
+          type: array
+          minItems: 1
+          items:
+            type: object
+            required: [id, ok, evidence]
+            properties:
+              id:
+                type: string
+                description: A pending external predicate (`external_pending`).
+              ok:
+                type: boolean
+              observed:
+                description: What the judge saw (free form).
+              evidence:
+                type: string
+                minLength: 1
+                maxLength: 2000
+                description: Where to see it (a check run URL, a log excerpt). Required for true and false.
+              at:
+                type: integer
+                description: Unix time of the evaluation; default when llm-os received it.
+            additionalProperties: false
+      additionalProperties: false
     BuiltinTool:
       allOf:
         - $ref: "#/components/schemas/ToolDefinition"

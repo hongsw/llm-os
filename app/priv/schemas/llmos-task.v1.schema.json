@@ -655,7 +655,7 @@
       "additionalProperties": false
     },
     "auditPredicate": {
-      "description": "Entries of the audit log (GET /v1/llmos/audit). `scope: this_task`: entries whose `task_id` is this task's id (the machine writes it on every change applied under the task). `since_start`: every entry after the baseline taken when the task was sealed, whoever made it. With `all: true` every entry in scope must meet `where` and `count` counts them all; otherwise `count` counts the entries that meet `where`. If the log dropped entries of the task's span, the predicate is false.",
+      "description": "Entries of the audit log (GET /v1/llmos/audit). `scope: this_task`: entries whose `task_id` is this task's id (the machine writes it on every change applied under the task). `since_start`: every entry after the baseline taken when the task was sealed, whoever made it. With `all: true` every entry in scope must meet `where` and `count` counts them all; otherwise `count` counts the entries that meet `where`. If the log dropped entries of the task's span, the predicate is false. Only change entries (`change`: `set` or `revert`) are in scope; the record of an external verdict (`change: external_verdict`) is never counted or checked.",
       "allOf": [
         {
           "$ref": "#/$defs/predicateBase"
@@ -927,7 +927,7 @@
             "denied",
             "invariant_broken"
           ],
-          "description": "The judge's verdict; absent while the task runs or while external predicates are pending."
+          "description": "The judge's verdict; absent while the task runs or while external predicates are pending. With external predicates it is set only after the external verdict arrived and llm-os judged its own predicates again."
         },
         "results": {
           "type": "array",
@@ -948,6 +948,17 @@
               "at": {
                 "type": "integer",
                 "description": "Unix time of the evaluation."
+              },
+              "judge": {
+                "$ref": "#/$defs/judge"
+              },
+              "judge_id": {
+                "description": "For `judge: external`: who sent the result (`externalVerdict.judge.id`).",
+                "type": "string"
+              },
+              "evidence": {
+                "description": "For `judge: external`: what the external judge points to (a check run, a log, a screenshot path). llm-os keeps it and does not verify it.",
+                "type": "string"
               }
             }
           }
@@ -1021,14 +1032,14 @@
       }
     },
     "judge": {
-      "description": "Who evaluates it. `llmos`: the judge inside llm-os (only `setting`, `audit` and `http` GET/HEAD on a path of the machine). `external`: a judge outside llm-os (files, commands, and anything that needs computer or browser use: llm-os has no screen or browser predicates). Default: `llmos` for setting, audit and relative http; `external` for the rest. Inside llm-os an external predicate is never evaluated: the task cannot be reported done there, and the report lists it as pending.",
+      "description": "Who evaluates it. `llmos`: the judge inside llm-os (only `setting`, `audit` and `http` GET/HEAD on a path of the machine). `external`: a judge outside llm-os (files, commands, and anything that needs computer or browser use: llm-os has no screen or browser predicates). Default: `llmos` for setting, audit and relative http; `external` for the rest. Inside llm-os an external predicate is never evaluated: the task cannot be reported done there, and the report lists it as pending. The external judge sends its results back with POST /v1/llmos/tasks/{id}/external_verdict (admin token, `$defs/externalVerdict`); llm-os then judges its own predicates again and decides.",
       "enum": [
         "llmos",
         "external"
       ]
     },
     "externalPredicate": {
-      "description": "A condition only a judge outside llm-os can check (computer use, browser use, a person's device). llm-os keeps it in the contract and reports it as pending; it never evaluates it.",
+      "description": "A condition only a judge outside llm-os can check (computer use, browser use, a person's device). llm-os keeps it in the contract and never evaluates it; the report lists it as pending until the external judge sends its result ($defs/externalVerdict).",
       "allOf": [
         {
           "$ref": "#/$defs/predicateBase"
@@ -1054,6 +1065,81 @@
           "description": "How the external judge checks it.",
           "type": "string",
           "minLength": 1
+        }
+      },
+      "additionalProperties": false
+    },
+    "externalVerdict": {
+      "description": "What the external judge sends back (POST /v1/llmos/tasks/{id}/external_verdict, for reference; instructions do not contain it). Needs the admin token, also on the local socket. Accepted once, only while the task is `awaiting_external_judge`, only for the same contract (`contract_sha256`), and only with a result for every pending external predicate and for nothing else. llm-os then judges its own predicates again: `done` only when all of them and all external results are true; otherwise another round if attempts are left, else `failed`. The verdict is written to the audit log (`change: external_verdict`).",
+      "type": "object",
+      "required": [
+        "contract_sha256",
+        "judge",
+        "results"
+      ],
+      "properties": {
+        "contract_sha256": {
+          "description": "The `contract_sha256` of the task the judge evaluated. A different value is refused: the judge read another (perhaps weakened) contract.",
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$"
+        },
+        "judge": {
+          "description": "Who judged. Recorded in the results and the audit entry; the authority is the admin token, not this name.",
+          "type": "object",
+          "required": [
+            "id"
+          ],
+          "properties": {
+            "id": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 120
+            },
+            "kind": {
+              "enum": [
+                "coordinator",
+                "ci",
+                "person",
+                "bot"
+              ]
+            }
+          },
+          "additionalProperties": false
+        },
+        "results": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "type": "object",
+            "required": [
+              "id",
+              "ok",
+              "evidence"
+            ],
+            "properties": {
+              "id": {
+                "description": "Id of a pending external predicate (`external_pending`). Ids of predicates llm-os judges are refused.",
+                "type": "string"
+              },
+              "ok": {
+                "type": "boolean"
+              },
+              "observed": {
+                "description": "What the judge saw (free form)."
+              },
+              "evidence": {
+                "description": "Where to see it (a check run URL, a log excerpt, a file). Required for true and false alike.",
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 2000
+              },
+              "at": {
+                "type": "integer",
+                "description": "Unix time of the evaluation. Default: when llm-os received it."
+              }
+            },
+            "additionalProperties": false
+          }
         }
       },
       "additionalProperties": false

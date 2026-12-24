@@ -13,9 +13,12 @@ defmodule LlmOs.TaskPropertyTest do
   machine is told the judge's evaluation (`AllTrue`) and whether the
   invariants held after a change, as `LlmOs.Task` does.
 
-  Not in the model, so not drawn here: a check that leaves predicates to an
-  external judge, and a stop on time or tokens (the model's budget is the
-  step count). `approval_unused` (an approved turn that changed nothing) is
+  `p2` is left to an external judge (`ExtPreds`): a check whose llm-os
+  predicates hold waits for the external verdict (`extWait`, the machine's
+  `external`), the verdict (`ExternalVerdict`) comes with llm-os judging its
+  own predicates again, and while the task waits the world may move
+  (`Drift`, a stutter for the machine). Not in the model, so not drawn
+  here: a stop on time or tokens (the model's budget is the step count). `approval_unused` (an approved turn that changed nothing) is
   drawn and copied: it uses the approval and nothing else.
 
   Sequences come from `:rand`, seeded from ExUnit's seed: `mix test --seed N`
@@ -28,6 +31,7 @@ defmodule LlmOs.TaskPropertyTest do
   @runs 1500
   @max_steps 30
   @preds [:p1, :p2]
+  @ext [:p2]
 
   test "random action sequences: Machine and Task.tla agree, invariants hold" do
     seed = ExUnit.configuration()[:seed]
@@ -48,6 +52,21 @@ defmodule LlmOs.TaskPropertyTest do
     {:ok, m} = Machine.hand_in(m, true)
     {:ok, m} = Machine.check(m, false)
     assert m.phase == :failed and m.report == :failed and m.marked
+
+    # External predicates: no verdict before the external judge's, and a
+    # false one ends the last round as failed.
+    m = Machine.new(1, 2)
+    {:ok, m} = Machine.plan(m)
+    {:ok, m} = Machine.hand_in(m, true)
+    assert {:error, :not_enabled} = Machine.external_verdict(m, true)
+    {:ok, m} = Machine.check(m, true, true)
+    assert m.phase == :check and m.external and m.report == :none
+    assert {:error, :not_enabled} = Machine.check(m, true, true)
+    {:ok, f} = Machine.external_verdict(m, false)
+    assert f.phase == :failed and f.report == :failed and f.marked and not f.external
+    {:ok, d} = Machine.external_verdict(m, true)
+    assert d.phase == :done and d.report == :done and not d.external
+    assert {:error, :not_enabled} = Machine.external_verdict(d, true)
 
     m = Machine.new(1, 2)
     {:ok, m} = Machine.plan(m)
@@ -99,7 +118,9 @@ defmodule LlmOs.TaskPropertyTest do
       :approval_unused,
       {:hand_in, Enum.random([true, false])},
       :check,
-      :budget_stop
+      :budget_stop,
+      :external_verdict,
+      {:drift, Map.new(@preds, &{&1, Enum.random([true, false])})}
     ])
   end
 
@@ -130,7 +151,14 @@ defmodule LlmOs.TaskPropertyTest do
         Machine.hand_in(m, c)
 
       :check ->
-        Machine.check(m, all_true(s))
+        Machine.check(m, local_ok(s), @ext != [])
+
+      :external_verdict ->
+        Machine.external_verdict(m, all_true(s))
+
+      # The world is not kept by the machine: a stutter while it waits.
+      {:drift, _w} ->
+        if m.phase == :check and m.external, do: {:ok, m}, else: {:error, :not_enabled}
 
       # The model's BudgetStop is enabled by the step count only.
       :budget_stop ->
@@ -152,7 +180,7 @@ defmodule LlmOs.TaskPropertyTest do
         :marked
       ])
 
-    code = Map.put(code, :rollback_req, m.rollback_required)
+    code = Map.merge(code, %{rollback_req: m.rollback_required, ext_wait: m.external})
 
     model =
       Map.take(s, [
@@ -165,7 +193,8 @@ defmodule LlmOs.TaskPropertyTest do
         :claimed,
         :report,
         :marked,
-        :rollback_req
+        :rollback_req,
+        :ext_wait
       ])
 
     assert code == model,
@@ -173,8 +202,9 @@ defmodule LlmOs.TaskPropertyTest do
   end
 
   # ------------------------------------------------- Task.tla, transcribed
-  # RollbackOnFail, EnforceBudget: TRUE; TrustAgent, JudgeAgentCopy: FALSE
-  # (the configuration of specs/tla/Task.cfg).
+  # RollbackOnFail, EnforceBudget, RecheckOnVerdict: TRUE; TrustAgent,
+  # JudgeAgentCopy, AgentVerdict: FALSE (the configuration of
+  # specs/tla/Task.cfg).
 
   defp init(max_attempts, budget),
     do: %{
@@ -190,6 +220,7 @@ defmodule LlmOs.TaskPropertyTest do
       report: :none,
       marked: false,
       rollback_req: false,
+      ext_wait: false,
       max_attempts: max_attempts,
       budget: budget
     }
@@ -201,11 +232,21 @@ defmodule LlmOs.TaskPropertyTest do
         report: r,
         marked: s.claimed,
         approved: false,
-        rollback_req: s.changes > 0
+        rollback_req: s.changes > 0,
+        ext_wait: false
     }
 
   defp can_spend(s), do: s.spent < s.budget
-  defp all_true(s), do: s.inv_ok and Enum.all?(@preds, &s.world[&1])
+  defp local_ok(s), do: s.inv_ok and Enum.all?(@preds -- @ext, &s.world[&1])
+  defp all_true(s), do: local_ok(s) and Enum.all?(@ext, &s.world[&1])
+
+  defp done(s), do: %{s | phase: :done, report: :done, marked: false, ext_wait: false}
+
+  defp retry(s) do
+    if s.attempts < s.max_attempts,
+      do: %{s | phase: :plan, ext_wait: false},
+      else: fail(s, :failed)
+  end
 
   defp tla(%{phase: :plan} = s, :plan) do
     cond do
@@ -249,13 +290,18 @@ defmodule LlmOs.TaskPropertyTest do
 
   defp tla(%{phase: :run} = s, {:hand_in, c}), do: %{s | phase: :check, claimed: c}
 
-  defp tla(%{phase: :check} = s, :check) do
+  defp tla(%{phase: :check, ext_wait: false} = s, :check) do
     cond do
-      all_true(s) -> %{s | phase: :done, report: :done, marked: false}
-      s.attempts < s.max_attempts -> %{s | phase: :plan}
-      true -> fail(s, :failed)
+      local_ok(s) and @ext != [] -> %{s | ext_wait: true}
+      local_ok(s) -> done(s)
+      true -> retry(s)
     end
   end
+
+  defp tla(%{phase: :check, ext_wait: true} = s, :external_verdict),
+    do: if(all_true(s), do: done(s), else: retry(s))
+
+  defp tla(%{phase: :check, ext_wait: true} = s, {:drift, w}), do: %{s | world: w}
 
   defp tla(%{phase: p} = s, :budget_stop) when p in [:run, :await] and s.spent >= s.budget,
     do: fail(s, :budget_exceeded)

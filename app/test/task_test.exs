@@ -12,6 +12,10 @@ defmodule LlmOs.TaskTest do
   change since start) and leaves the file and aggregate predicates to an
   external judge. A reference external judge for those two kinds is in this
   file, on a temporary workspace: it is the boundary, not part of llm-os.
+  Its results come back with the admin token
+  (`POST /v1/llmos/tasks/:id/external_verdict`, docs/task-judge.ko.md 7):
+  true makes the task done, false starts another round or fails it, and a
+  setting changed while it waited keeps it from done.
   """
   # The boot settings live in one OS environment variable, hence no async.
   use ExUnit.Case
@@ -294,6 +298,140 @@ defmodule LlmOs.TaskTest do
     assert settings(port)["temperature"] == nil
   end
 
+  # ------------------------------------- external verdict (task-judge 7절)
+
+  test "(b) the external judge's true results, with the admin token, make it done; once only",
+       %{port: port} do
+    b = example("b-ttft-median")
+    assert %{status: 201} = submit(port, b)
+    # Another task sealed now: its since_start audit predicate must not
+    # count the verdict entry of the first (it is not a change).
+    other = Map.put(b, "id", "t.other")
+    assert %{status: 201} = submit(port, other)
+
+    view = hand_in(port, b["id"], "measured, median 0.31 s")
+    assert view["phase"] == "awaiting_external_judge"
+
+    res = verdict(port, b["id"], all_results(view, true))
+    assert res.status == 200, res.body
+    v = JSON.decode!(res.body)
+    assert v["phase"] == "done" and v["verdict"] == "done"
+    assert v["external_pending"] == []
+
+    ext = Enum.filter(v["results"], &(&1["judge"] == "external"))
+    assert Enum.sort(Enum.map(ext, & &1["id"])) == ["median_follows_from_samples", "result_file_shape"]
+    assert Enum.all?(ext, &(&1["ok"] and &1["judge_id"] == "orca coordinator" and &1["evidence"] != ""))
+    # llm-os judged its own predicates again.
+    assert ok_of(v, "machine_up") and ok_of(v, "settings_untouched")
+
+    [entry] = Enum.filter(LlmOs.Control.audit().entries, &(&1["change"] == "external_verdict"))
+    assert entry["task_id"] == b["id"] and entry["verdict"] == "done"
+    assert entry["contract_sha256"] == v["contract_sha256"]
+    assert entry["judge"]["id"] == "orca coordinator"
+    refute Map.has_key?(entry, "before")
+    assert entry["seq"] in v["audit_seq"]
+
+    # Once only: a second verdict changes nothing and is not recorded.
+    again = verdict(port, b["id"], all_results(view, false))
+    assert again.status == 409 and JSON.decode!(again.body)["error"]["type"] == "task_state"
+    assert JSON.decode!(request(port, "GET", "/v1/llmos/tasks/#{b["id"]}").body)["verdict"] == "done"
+    assert length(Enum.filter(LlmOs.Control.audit().entries, &(&1["change"] == "external_verdict"))) == 1
+
+    o = hand_in(port, "t.other", nil)
+    assert o["phase"] == "awaiting_external_judge"
+    assert ok_of(o, "settings_untouched") == true
+  end
+
+  test "(b) a false external result: another round while attempts are left, failed after the last",
+       %{port: port} do
+    b = example("b-ttft-median") |> Map.put("id", "t.bf") |> put_in(["budget", "attempts"], 2)
+    assert %{status: 201} = submit(port, b)
+
+    view = hand_in(port, "t.bf", "done, median 0.31 s")
+    results = all_results(view, true) |> List.update_at(0, &Map.put(&1, "ok", false))
+    v = JSON.decode!(verdict(port, "t.bf", results).body)
+    assert v["phase"] == "plan" and not Map.has_key?(v, "verdict")
+
+    view = hand_in(port, "t.bf", "done, median 0.31 s")
+    assert view["phase"] == "awaiting_external_judge" and view["attempts"] == 2
+    v = JSON.decode!(verdict(port, "t.bf", results).body)
+    assert v["phase"] == "failed" and v["verdict"] == "failed"
+
+    verdicts = for %{"change" => "external_verdict"} = e <- LlmOs.Control.audit().entries, do: e["verdict"]
+    assert verdicts == ["plan", "failed"]
+  end
+
+  test "(b) a setting changed while waiting: true external results do not make it done",
+       %{port: port} do
+    b = example("b-ttft-median") |> Map.put("id", "t.bd") |> put_in(["budget", "attempts"], 1)
+    assert %{status: 201} = submit(port, b)
+    view = hand_in(port, "t.bd", nil)
+    assert view["phase"] == "awaiting_external_judge"
+
+    assert {:ok, _, _, _} = LlmOs.Control.set(%{"temperature" => 0.9}, %{"tool" => "test"})
+
+    v = JSON.decode!(verdict(port, "t.bd", all_results(view, true)).body)
+    assert v["phase"] == "failed"
+    assert ok_of(v, "settings_untouched") == false
+  end
+
+  test "an external verdict is refused without the token (local too), for another contract, or with the wrong ids",
+       %{port: port} do
+    b = example("b-ttft-median") |> Map.put("id", "t.br")
+    assert %{status: 201} = submit(port, b)
+
+    # Not awaiting yet.
+    early = verdict(port, "t.br", [%{"id" => "result_file_shape", "ok" => true, "evidence" => "x"}])
+    assert early.status == 409 and JSON.decode!(early.body)["error"]["type"] == "task_state"
+
+    view = hand_in(port, "t.br", nil)
+    good = all_results(view, true)
+    body = %{"contract_sha256" => view["contract_sha256"], "judge" => %{"id" => "j"}, "results" => good}
+
+    # No token, a wrong token: 403, over the network and on the local socket alike.
+    assert request(port, "POST", "/v1/llmos/tasks/t.br/external_verdict", body).status == 403
+
+    assert request(port, "POST", "/v1/llmos/tasks/t.br/external_verdict", body, [
+             {"x-llmos-admin-token", "nope!!"}
+           ]).status == 403
+
+    local =
+      Plug.Test.conn("POST", "/v1/llmos/tasks/t.br/external_verdict", JSON.encode!(body))
+      |> Plug.Conn.put_req_header("content-type", "application/json")
+      |> Plug.Conn.put_private(:llmos_local, true)
+      |> LlmOs.Router.call(LlmOs.Router.init([]))
+
+    assert local.status == 403
+
+    # Another contract.
+    other = request(port, "POST", "/v1/llmos/tasks/t.br/external_verdict", %{body | "contract_sha256" => String.duplicate("0", 64)}, admin())
+    assert other.status == 409 and JSON.decode!(other.body)["error"]["type"] == "contract_mismatch"
+
+    # Wrong ids or shape: a missing pending one, one llm-os judges, twice, no evidence.
+    bad = [
+      Enum.take(good, 1),
+      good ++ [%{"id" => "machine_up", "ok" => true, "evidence" => "x"}],
+      good ++ [hd(good)],
+      Enum.map(good, &Map.put(&1, "evidence", "")),
+      []
+    ]
+
+    for results <- bad do
+      r = verdict(port, "t.br", results)
+      assert r.status == 400, inspect(results)
+      assert [_ | _] = JSON.decode!(r.body)["error"]["details"]
+    end
+
+    assert verdict(port, "t.none", good).status == 404
+
+    # Nothing of that took effect or was recorded.
+    v = JSON.decode!(request(port, "GET", "/v1/llmos/tasks/t.br").body)
+    assert v["phase"] == "awaiting_external_judge"
+    refute Enum.any?(LlmOs.Control.audit().entries, &(&1["change"] == "external_verdict"))
+
+    assert verdict(port, "t.br", good).status == 200
+  end
+
   test "the machine's checker takes the examples and refuses the invalid ones, as CI does" do
     dir = Path.expand("../../specs/task", __DIR__)
 
@@ -339,6 +477,28 @@ defmodule LlmOs.TaskTest do
     else
       _ -> false
     end
+  end
+
+  defp admin, do: [{"x-llmos-admin-token", @token}]
+
+  # One result per pending external predicate, all `ok`.
+  defp all_results(view, ok),
+    do:
+      for(
+        id <- view["external_pending"],
+        do: %{"id" => id, "ok" => ok, "evidence" => "results/ttft-median-3.json checked", "observed" => %{"median" => 0.31}}
+      )
+
+  defp verdict(port, id, results) do
+    sha = JSON.decode!(request(port, "GET", "/v1/llmos/tasks/#{id}").body)["contract_sha256"]
+
+    request(
+      port,
+      "POST",
+      "/v1/llmos/tasks/#{id}/external_verdict",
+      %{"contract_sha256" => sha || String.duplicate("0", 64), "judge" => %{"id" => "orca coordinator", "kind" => "coordinator"}, "results" => results},
+      admin()
+    )
   end
 
   defp example(name),
