@@ -152,10 +152,10 @@ OpenSSL 3으로도 만들 수 있다(`openssl genpkey -algorithm ed25519`, `open
 - 기계 묶기(`aud`). 기계마다 다른 키를 쓰는 것으로 대신한다. 같은 키를 여러 기계에 두면 한 기계의 토큰이 다른 기계에서도 통한다.
 - TLS. 토큰은 여전히 평문 HTTP로 다닌다(PLAN 8절 "인증·TLS 없음"). 다만 엿들은 토큰은 길어야 1시간, `sub`가 있으면 그 승인 하나에만 쓰인다. 공유 비밀은 엿들으면 끝이다.
 
-## 10. 열린 PR #52/#53과의 겹침
+## 10. 외부 판정 제출(#52/#53)과 영구 저장(#55/#57)
 
-#52(계약)와 #53(구현)은 외부 판정 제출 `POST /v1/llmos/tasks/{id}/external_verdict`를 더하고, 거기에 관리 토큰을 요구한다(로컬도 면제 없음, "거짓" 판정에도 필요).
+#52(계약)와 #53(구현)은 외부 판정 제출 `POST /v1/llmos/tasks/{id}/external_verdict`를 더하고, 거기에 관리 토큰을 요구한다(로컬도 면제 없음, "거짓" 판정에도 필요). 2026-12-24에 main에 들어왔다.
 
-- 이 계약은 그 경로의 범위를 `tasks.verdict`로 정한다. 외부 판정기(CI, 코디네이터)에게 승인 권한 없이 판정 권한만 줄 수 있게 하는 것이 이 범위의 목적이다.
-- 이 PR은 #52의 경로를 OpenAPI에 더하지 않는다(그건 #52의 몫이다). 두 PR이 모두 머지되면 #53의 `admin_ok` 호출에 범위 `tasks.verdict`를 넘기는 한 줄이 구현 PR에 들어간다. 어느 쪽이 먼저 머지되든 충돌은 `router.ex`의 `admin_ok` 주변뿐이다.
+- 이 계약은 그 경로의 범위를 `tasks.verdict`로 정한다(`sub`가 있으면 그 작업 id만). 외부 판정기(CI, 코디네이터)에게 승인 권한 없이 판정 권한만 줄 수 있게 하는 것이 이 범위의 목적이다. 구현 PR이 main을 합치면서 그 경로의 토큰 검사를 `tasks.verdict` 범위로 바꿨다.
+- 판정 감사 항목(`change: external_verdict`)에도 승인처럼 `admin: {method, kid, jti}`가 붙는다. 영구 저장(#55/#57)이 켜져 있으면 감사 줄 그대로 데이터 디스크에 남고 재부팅 뒤에도 같다(`task_test`의 "signed verdicts and approvals are recorded…" 시험). 토큰 문자열은 디스크에도 없다.
 - #52의 TLA+(`Task.tla`의 `OldAgentVerdict`)는 "토큰 없이 누구나 보냄"을 반례로 둔다. 범위 검사는 이 PR의 `Approval.tla`에서 `OldNoScope`로 본다(판정기 토큰으로 승인하면 `ApprovedOnlyByAdmin` 위반). `Task.tla`는 건드리지 않는다.

@@ -1,0 +1,21 @@
+{
+  "llmos_state": 1,
+  "kind": "audit",
+  "prev": "abc",
+  "entry": {
+    "seq": 1,
+    "at": 1798000000,
+    "change": "set",
+    "before": {
+      "temperature": null,
+      "max_tokens": null
+    },
+    "after": {
+      "temperature": 0.2,
+      "max_tokens": null
+    },
+    "tool": "llmos_set_generation",
+    "approval": "apr_3f1c2b7a9d0e4c5b6a7f8e9d",
+    "task_id": "set-temperature-0.2"
+  }
+}

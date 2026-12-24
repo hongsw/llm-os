@@ -1,0 +1,29 @@
+{
+  "llmos_state": 1,
+  "kind": "audit",
+  "prev": "583f99cba90b0cb596a8f7e0dd12546dcc9f8bf940e476569001b82945bcf337",
+  "entry": {
+    "seq": 2,
+    "at": 1798000420,
+    "change": "boot",
+    "before": {
+      "temperature": 0.2,
+      "max_tokens": null
+    },
+    "after": {
+      "temperature": null,
+      "max_tokens": null
+    },
+    "restored": {
+      "mode": "disk",
+      "tasks": 1,
+      "audit_entries": 1,
+      "integrity": {
+        "audit": "ok",
+        "tasks": "ok"
+      },
+      "truncated_tail": [],
+      "approvals_lost": 1
+    }
+  }
+}

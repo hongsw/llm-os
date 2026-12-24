@@ -8,7 +8,7 @@ defmodule LlmOs.Control do
   `0.7`/`512`, or whatever the upstream does in gateway mode). Every approved
   change pushes the previous overrides on a stack, so a change can be undone.
 
-  Nothing here is on disk: the image is immutable and a reboot starts from
+  The state is not on disk: the image is immutable and a reboot starts from
   the defaults again (docs/PLAN.md section 5).
 
   Approvals: a tool loop that reaches a state-changing tool stops and parks
@@ -20,9 +20,12 @@ defmodule LlmOs.Control do
   append-only log in the same step (`audit/0`, `GET /v1/llmos/audit`), with
   a sequence number the tool loop keeps in its record of the call. It is
   what the machine knows it did; a model's "I changed it" is checked against
-  it (`LlmOs.ClaimCheck`, docs/formal/approval.md). Like the state it lives
-  in memory only. The newest #{1000} entries are kept; `dropped` counts the
-  rest, and sequence numbers never repeat.
+  it (`LlmOs.ClaimCheck`, docs/formal/approval.md). With a data disk every
+  entry is written there (`LlmOs.Store`) before the change takes effect,
+  and a reboot reads the log back and adds a `boot` entry
+  (docs/persistence.ko.md); a change whose entry cannot be written is not
+  made. Without one it is in memory only. The newest #{1000} entries are
+  kept here; `dropped` counts the rest, and sequence numbers never repeat.
   """
   use GenServer
 
@@ -91,15 +94,17 @@ defmodule LlmOs.Control do
 
   @doc """
   Applies new overrides (merged into the current ones) and writes the audit
-  entry. `{:ok, before, after, audit_seq}`. `meta` goes into the entry
-  (tool, approval id).
+  entry. `{:ok, before, after, audit_seq}`, or `{:error,
+  :persistence_degraded}` (the entry could not be written, nothing
+  changed). `meta` goes into the entry (tool, approval id).
   """
   def set(changes, meta \\ %{}) when is_map(changes),
     do: GenServer.call(__MODULE__, {:set, changes, meta})
 
   @doc """
   Undoes the last change and writes the audit entry.
-  `{:ok, before, after, audit_seq}` or `{:error, :nothing_to_revert}`.
+  `{:ok, before, after, audit_seq}`, `{:error, :nothing_to_revert}` or
+  `{:error, :persistence_degraded}`.
 
   With `expect` (from `revert_preview/0`) it undoes only the change the
   administrator was shown: if the overrides or the top of the undo stack
@@ -113,9 +118,27 @@ defmodule LlmOs.Control do
   @doc """
   The audit log, oldest first: `%{entries: [entry], dropped: n}`. An entry is
   `%{"seq", "at" (unix s), "change" ("set" | "revert"), "before", "after"}`
-  (overrides, `nil` = default) plus its `meta` (`"tool"`, `"approval"`).
+  (overrides, `nil` = default) plus its `meta` (`"tool"`, `"approval"`),
+  or the record of an external verdict (`note_verdict/1`).
   """
   def audit, do: GenServer.call(__MODULE__, :audit)
+
+  @doc "The `seq`s of the setting changes (`set`, `revert`) made under a task."
+  def task_changes(id),
+    do: for(e <- audit().entries, e["task_id"] == id and change_entry?(e), do: e["seq"])
+
+  @doc """
+  Writes the audit entry of an external judge's verdict on a task
+  (`"change" => "external_verdict"` plus `fields`: `task_id`, `judge`,
+  `results`, `contract_sha256`, `verdict`). It changes no setting, so it
+  has no `before`/`after`. `{:ok, seq}` or `{:error, :persistence_degraded}`.
+  """
+  def note_verdict(fields) when is_map(fields),
+    do: GenServer.call(__MODULE__, {:note_verdict, fields})
+
+  @doc "The entries that changed a setting (`set`, `revert`), as audit predicates read them."
+  def change_entry?(%{"change" => c}), do: c in ["set", "revert"]
+  def change_entry?(_), do: false
 
   @doc """
   What `revert/0` would do now, without doing it:
@@ -139,7 +162,50 @@ defmodule LlmOs.Control do
   # ------------------------------------------------------------------ server
 
   @impl true
-  def init(_), do: {:ok, fresh()}
+  def init(_) do
+    l = LlmOs.Store.take_loaded(:audit)
+    kept = Enum.take(l.audit, -@max_audit)
+    s = %{fresh() | audit: Enum.reverse(kept), seq: l.seq, dropped: max(length(l.audit) - length(kept), 0)}
+
+    if l.mode == :memory do
+      {:ok, s}
+    else
+      {:ok, boot_entry(s, l)}
+    end
+  end
+
+  # The record of this boot: the setting went back to the defaults.
+  defp boot_entry(s, l) do
+    before =
+      Enum.reduce(l.audit, fresh().overrides, fn
+        %{"change" => "boot", "after" => a}, _ -> a
+        %{"change" => c, "after" => a}, _ when c in ["set", "revert"] -> a
+        _, acc -> acc
+      end)
+
+    seq = s.seq + 1
+
+    entry = %{
+      "seq" => seq,
+      "at" => System.os_time(:second),
+      "change" => "boot",
+      "before" => before,
+      "after" => fresh().overrides,
+      "restored" => %{
+        "mode" => Atom.to_string(l.mode),
+        "tasks" => l.tasks,
+        "audit_entries" => length(l.audit),
+        "integrity" => l.integrity,
+        "truncated_tail" => l.truncated,
+        "approvals_lost" => l.approvals_lost
+      }
+    }
+
+    case LlmOs.Store.append_audit(entry) do
+      :ok -> append(%{s | seq: seq}, entry)
+      {:error, _} -> s
+    end
+  end
 
   defp fresh,
     do: %{
@@ -169,10 +235,31 @@ defmodule LlmOs.Control do
 
   def handle_call({:set, changes, meta}, _from, s) do
     new = Map.merge(s.overrides, Map.take(changes, @keys))
-    s2 = record(s, "set", new, meta)
 
-    {:reply, {:ok, effective(s.overrides), effective(new), s2.seq},
-     %{s2 | overrides: new, undo: [s.overrides | s.undo], applied: s.applied + 1}}
+    case record(s, "set", new, meta) do
+      {:ok, s2} ->
+        {:reply, {:ok, effective(s.overrides), effective(new), s2.seq},
+         %{s2 | overrides: new, undo: [s.overrides | s.undo], applied: s.applied + 1}}
+
+      {:error, _} = e ->
+        {:reply, e, s}
+    end
+  end
+
+  def handle_call({:note_verdict, fields}, _from, s) do
+    seq = s.seq + 1
+
+    entry =
+      Map.merge(fields, %{
+        "seq" => seq,
+        "at" => System.os_time(:second),
+        "change" => "external_verdict"
+      })
+
+    case LlmOs.Store.append_audit(entry) do
+      :ok -> {:reply, {:ok, seq}, append(%{s | seq: seq}, entry)}
+      {:error, _} = e -> {:reply, e, s}
+    end
   end
 
   def handle_call(:audit, _from, s),
@@ -190,10 +277,14 @@ defmodule LlmOs.Control do
 
   def handle_call({:revert, expect, meta}, _from, %{undo: [prev | rest]} = s) do
     if is_nil(expect) or (expect.from == s.overrides and expect.to == prev) do
-      s2 = record(s, "revert", prev, meta)
+      case record(s, "revert", prev, meta) do
+        {:ok, s2} ->
+          {:reply, {:ok, effective(s.overrides), effective(prev), s2.seq},
+           %{s2 | overrides: prev, undo: rest, applied: s.applied + 1}}
 
-      {:reply, {:ok, effective(s.overrides), effective(prev), s2.seq},
-       %{s2 | overrides: prev, undo: rest, applied: s.applied + 1}}
+        {:error, _} = e ->
+          {:reply, e, s}
+      end
     else
       {:reply, {:error, :stale}, s}
     end
@@ -245,12 +336,20 @@ defmodule LlmOs.Control do
         "after" => new
       })
 
+    # On disk first (docs/persistence.ko.md 4.1): no change without its record.
+    case LlmOs.Store.append_audit(entry) do
+      :ok -> {:ok, append(%{s | seq: seq}, entry)}
+      {:error, _} = e -> e
+    end
+  end
+
+  defp append(s, entry) do
     {audit, dropped} =
       if length(s.audit) >= @max_audit,
         do: {[entry | Enum.drop(s.audit, -1)], s.dropped + 1},
         else: {[entry | s.audit], s.dropped}
 
-    %{s | audit: audit, seq: seq, dropped: dropped}
+    %{s | audit: audit, dropped: dropped}
   end
 
   defp prune(s) do

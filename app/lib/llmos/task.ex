@@ -20,8 +20,15 @@ defmodule LlmOs.Task do
   Predicates are evaluated in the caller's process, never inside this
   server (an http predicate may call a route that asks this server).
 
-  In memory only, like the audit log: a reboot forgets every task. The
-  newest #{256} are kept.
+  With a data disk every step is written there (`LlmOs.Store`) before it
+  is answered, and a reboot brings each task back where it was
+  (docs/persistence.ko.md): an approval not used yet is lost
+  (`restore: approval_lost`), a change the audit log has but the record
+  does not is counted (`change_reconciled`), a task the judge was checking
+  is checked again (`rechecked`, `recheck_all/0`), a record that fails its
+  check ends the task as failed (`corrupt_record`). A step that cannot be
+  written does not happen (`{:error, :persistence_degraded}`). Without a
+  data disk tasks are in memory only. The newest #{256} are kept.
   """
   use GenServer
 
@@ -50,11 +57,15 @@ defmodule LlmOs.Task do
         approvals: [],
         tokens: 0,
         summary: nil,
-        agent_fields: nil
+        agent_fields: nil,
+        last_change_seq: 0,
+        restore: [],
+        wall_floor: 0
       }
 
       case GenServer.call(__MODULE__, {:put, task}) do
         :ok -> {:ok, view(task)}
+        {:error, :persistence_degraded} = e -> e
         {:error, _} = e -> e
       end
     end
@@ -90,10 +101,17 @@ defmodule LlmOs.Task do
       {:ok, %{machine: %{phase: :run}}} -> :ok
       {:ok, t} -> {:error, 409, "task #{id} is #{phase_name(t.machine, t.machine.phase)}"}
       {:error, :not_found} -> {:error, 404, "no task #{id}"}
+      {:error, :persistence_degraded} -> {:error, 503, persistence_msg()}
       {:error, {s, msg}} -> {:error, s, msg}
       {:error, _} -> {:error, 409, "task #{id} cannot run now"}
     end
   end
+
+  @doc false
+  def persistence_msg,
+    do:
+      "the machine cannot write its state to the data disk (GET /v1/llmos/status, persistence); " <>
+        "nothing that must be recorded happens until the next boot"
 
   @doc "The built-in tools a task allows (`nil`: no task, no limit)."
   def allowed_tools(nil), do: nil
@@ -165,7 +183,11 @@ defmodule LlmOs.Task do
       if applied? do
         due = for p <- s.instruction["invariants"] || [], "after_each_change" in p["at"], do: p
         {results, ok, _} = Judge.evaluate_all(s, due)
-        step(id, &Machine.change(&1, ok), 0, &add_results(&1, results))
+        last = LlmOs.Control.task_changes(id) |> Enum.max(fn -> 0 end)
+
+        step(id, &Machine.change(&1, ok), 0, fn t ->
+          t |> add_results(results) |> Map.put(:last_change_seq, last)
+        end)
       else
         step(id, &Machine.approval_unused/1)
       end
@@ -220,11 +242,178 @@ defmodule LlmOs.Task do
           {:error, :not_found} ->
             {:error, 404, "no task #{id}"}
 
+          {:error, :persistence_degraded} ->
+            {:error, 503, persistence_msg()}
+
           {:error, _} ->
             t = get(id)
             {:error, 409, "task #{id} is #{phase_name(t.machine, t.machine.phase)}, not running"}
         end
     end
+  end
+
+  @doc """
+  The external judge's verdict (`POST /v1/llmos/tasks/:id/external_verdict`,
+  docs/task-judge.ko.md section 7); the caller has checked the admin token.
+  Accepted once, while the task awaits it, for the same contract, with one
+  result for every pending external predicate and none other. llm-os then
+  judges its own predicates again (the machine may have changed while the
+  task waited) and the task is done only if everything holds. The verdict
+  is written to the audit log in the same step, with `admin` (how the
+  router's token check authorized it: `%{"method", "kid", "jti"}`) when given.
+
+  `{:ok, view}`, `{:error, 404, msg}`, `{:error, 400, [msg]}` or
+  `{:error, 409, type, msg}`.
+  """
+  def external_verdict(id, body, admin \\ nil) do
+    with true <- LlmOs.Store.writable?() || {:error, 503, "persistence_degraded", persistence_msg()},
+         %{} = t <- get(id) || {:error, 404, "no task #{id}"},
+         [] <- verdict_shape(body) |> then(&if(&1 == [], do: [], else: {:error, 400, &1})),
+         :ok <- awaiting(t),
+         :ok <- same_contract(t, body["contract_sha256"]),
+         [] <-
+           verdict_ids(t, body["results"]) |> then(&if(&1 == [], do: [], else: {:error, 400, &1})) do
+      s = t.sealed
+      i = s.instruction
+      now = System.os_time(:second)
+      judge_id = body["judge"]["id"]
+
+      due =
+        for p <- i["invariants"] || [],
+            Enum.any?(p["at"], &(&1 in ["before_report", "end"])),
+            do: p
+
+      {local, local_ok, _ext} = Judge.evaluate_all(s, i["done_when"] ++ due)
+
+      external =
+        for r <- body["results"] do
+          %{
+            "id" => r["id"],
+            "ok" => r["ok"],
+            "observed" => r["observed"],
+            "at" => if(is_integer(r["at"]), do: r["at"], else: now),
+            "judge" => "external",
+            "judge_id" => judge_id,
+            "evidence" => r["evidence"]
+          }
+        end
+
+      all_ok = local_ok and Enum.all?(external, & &1["ok"])
+
+      # The audit line first, then the task's (docs/persistence.ko.md 4.1).
+      record = fn t ->
+        case LlmOs.Control.note_verdict(%{
+               "task_id" => s.id,
+               "judge" => body["judge"],
+               "results" => Enum.map(body["results"], &Map.take(&1, ["id", "ok", "evidence"])),
+               "contract_sha256" => s.sha256,
+               "verdict" => phase_name(t.machine, t.machine.phase),
+               "admin" => admin
+             }
+             |> Map.reject(fn {_, v} -> is_nil(v) end)) do
+          {:ok, _} -> t |> add_results(local ++ external) |> Map.put(:external, [])
+          {:error, :persistence_degraded} -> throw(:persistence_degraded)
+        end
+      end
+
+      case step(id, &Machine.external_verdict(&1, all_ok), 0, record) do
+        {:ok, t} ->
+          {:ok, view(t)}
+
+        {:error, :not_found} ->
+          {:error, 404, "no task #{id}"}
+
+        {:error, :persistence_degraded} ->
+          {:error, 503, "persistence_degraded", persistence_msg()}
+
+        {:error, _} ->
+          {:error, 409, "task_state", "task #{id} is not awaiting an external verdict"}
+      end
+    end
+  end
+
+  defp awaiting(%{machine: %{phase: :check, external: true}}), do: :ok
+
+  defp awaiting(%{sealed: s, machine: m}),
+    do:
+      {:error, 409, "task_state",
+       "task #{s.id} is #{phase_name(m, m.phase)}, not awaiting_external_judge"}
+
+  defp same_contract(%{sealed: %{sha256: h}}, h), do: :ok
+
+  defp same_contract(%{sealed: s}, _),
+    do:
+      {:error, 409, "contract_mismatch",
+       "contract_sha256 is not the contract of task #{s.id} (#{s.sha256})"}
+
+  # The body's shape (ExternalVerdict in specs/openapi/llmos.v1.yaml).
+  defp verdict_shape(b) do
+    judge = b["judge"]
+    results = b["results"]
+
+    [
+      unless(is_binary(b["contract_sha256"]), do: "contract_sha256 must be a string"),
+      unless(
+        is_map(judge) and is_binary(judge["id"]) and judge["id"] != "" and
+          String.length(judge["id"]) <= 120,
+        do: "judge.id must be a non-empty string (at most 120 characters)"
+      ),
+      if(
+        is_map(judge) and Map.has_key?(judge, "kind") and
+          judge["kind"] not in ~w(coordinator ci person bot),
+        do: "judge.kind must be coordinator, ci, person or bot"
+      ),
+      if(is_map(judge) and Map.keys(judge) -- ["id", "kind"] != [],
+        do: "judge has unknown fields"
+      ),
+      unless(is_list(results) and results != [], do: "results must be a non-empty array"),
+      Map.keys(b) -- ["contract_sha256", "judge", "results"] != [] && "unknown fields in the body"
+    ]
+    |> Enum.concat(
+      if is_list(results) do
+        results
+        |> Enum.with_index()
+        |> Enum.flat_map(fn {r, n} -> result_shape(r, n) end)
+      else
+        []
+      end
+    )
+    |> Enum.filter(&is_binary/1)
+  end
+
+  defp result_shape(r, n) when is_map(r) do
+    [
+      unless(is_binary(r["id"]), do: "results[#{n}].id must be a string"),
+      unless(is_boolean(r["ok"]), do: "results[#{n}].ok must be true or false"),
+      unless(
+        is_binary(r["evidence"]) and String.trim(r["evidence"]) != "" and
+          String.length(r["evidence"]) <= 2000,
+        do: "results[#{n}].evidence must be a non-empty string (at most 2000 characters)"
+      ),
+      if(Map.has_key?(r, "at") and not is_integer(r["at"]),
+        do: "results[#{n}].at must be an integer"
+      ),
+      if(Map.keys(r) -- ~w(id ok observed evidence at) != [],
+        do: "results[#{n}] has unknown fields"
+      )
+    ]
+  end
+
+  defp result_shape(_, n), do: ["results[#{n}] must be an object"]
+
+  # Exactly the pending external predicates, each once.
+  defp verdict_ids(t, results) do
+    ids = Enum.map(results, & &1["id"])
+    pending = t.external
+
+    dup = for {id, c} <- Enum.frequencies(ids), c > 1, do: "#{id} is given more than once"
+
+    other =
+      for id <- Enum.uniq(ids) -- pending,
+          do: "#{id} is not a pending external predicate of this task"
+
+    missing = for id <- pending -- ids, do: "no result for the pending external predicate #{id}"
+    dup ++ other ++ missing
   end
 
   @doc "What the API shows of a task (its report, once it is over)."
@@ -248,7 +437,7 @@ defmodule LlmOs.Task do
       "spent" => %{
         "tool_calls" => m.spent,
         "tokens" => t.tokens,
-        "wall_s" => div(System.monotonic_time(:millisecond) - s.started_ms, 1000)
+        "wall_s" => trunc(elapsed(t))
       },
       "budget" => i["budget"],
       "approvals" => t.approvals,
@@ -267,6 +456,7 @@ defmodule LlmOs.Task do
     )
     |> put_if(is_binary(t.summary), "summary", t.summary)
     |> put_if(is_map(t.agent_fields), "agent_fields", t.agent_fields)
+    |> put_if(t.restore != [], "restore", t.restore)
     |> Map.reject(fn {_, v} -> is_nil(v) end)
   end
 
@@ -292,27 +482,45 @@ defmodule LlmOs.Task do
   # --------------------------------------------------------------- server
 
   @impl true
-  def init(_), do: {:ok, %{tasks: %{}, order: []}}
+  def init(_) do
+    restored = Enum.map(LlmOs.Store.take_loaded(:tasks), &restore/1)
+
+    # The same rule as when full: oldest finished out first.
+    {tasks, order} =
+      Enum.reduce(restored, {%{}, []}, fn t, {tasks, order} ->
+        evict(Map.put(tasks, t.sealed.id, t), order ++ [t.sealed.id])
+      end)
+
+    # What the reboot changed goes to disk before anything else happens.
+    for id <- order, tasks[id].restore != [], do: LlmOs.Store.append_task(record(tasks[id]))
+
+    {:ok, %{tasks: tasks, order: order}}
+  end
+
+  defp evict(tasks, order) do
+    if length(order) > @max_tasks do
+      old = Enum.find(order, &(not Machine.live?(tasks[&1].machine))) || hd(order)
+      LlmOs.Store.drop_task(old)
+      {Map.delete(tasks, old), List.delete(order, old)}
+    else
+      {tasks, order}
+    end
+  end
 
   @impl true
   def handle_call({:put, t}, _from, s) do
     id = t.sealed.id
 
-    if Map.has_key?(s.tasks, id) do
-      {:reply, {:error, ["a task with id #{id} exists"]}, s}
-    else
-      order = s.order ++ [id]
+    cond do
+      Map.has_key?(s.tasks, id) ->
+        {:reply, {:error, ["a task with id #{id} exists"]}, s}
 
-      # Oldest finished task out first when full; a running one only if all run.
-      {tasks, order} =
-        if length(order) > @max_tasks do
-          old = Enum.find(order, &(not Machine.live?(s.tasks[&1].machine))) || hd(order)
-          {Map.delete(s.tasks, old), List.delete(order, old)}
-        else
-          {s.tasks, order}
-        end
+      (e = LlmOs.Store.append_task(record(t))) != :ok ->
+        {:reply, e, s}
 
-      {:reply, :ok, %{s | tasks: Map.put(tasks, id, t), order: order}}
+      true ->
+        {tasks, order} = evict(Map.put(s.tasks, id, t), s.order ++ [id])
+        {:reply, :ok, %{s | tasks: tasks, order: order}}
     end
   end
 
@@ -325,8 +533,8 @@ defmodule LlmOs.Task do
       nil ->
         {:reply, {:error, :not_found}, s}
 
-      t ->
-        t = %{t | tokens: t.tokens + tokens}
+      t0 ->
+        t = %{t0 | tokens: t0.tokens + tokens}
         m = over_budget(t)
 
         result =
@@ -334,22 +542,44 @@ defmodule LlmOs.Task do
             do: {:ok, m},
             else: fun.(m)
 
-        case result do
-          {:ok, m} ->
-            t = update.(%{t | machine: m})
-            {:reply, {:ok, t}, %{s | tasks: Map.put(s.tasks, id, t)}}
+        {reply, t} =
+          case result do
+            {:ok, m} ->
+              try do
+                t = update.(%{t | machine: m})
+                {{:ok, t}, t}
+              catch
+                :persistence_degraded -> {{:error, :persistence_degraded}, t0}
+              end
 
-          {:error, why} ->
-            t = %{t | machine: m}
-            {:reply, {:error, why}, %{s | tasks: Map.put(s.tasks, id, t)}}
+            {:error, why} ->
+              {{:error, why}, %{t | machine: m}}
+          end
+
+        # On disk before it is answered; a step that cannot be written does
+        # not happen (docs/persistence.ko.md 4.1).
+        cond do
+          t == t0 ->
+            {:reply, reply, s}
+
+          LlmOs.Store.append_task(record(t)) == :ok ->
+            {:reply, reply, %{s | tasks: Map.put(s.tasks, id, t)}}
+
+          true ->
+            {:reply, {:error, :persistence_degraded}, s}
         end
     end
   end
 
+  # Seconds since the task was sealed, by the machine's clock: time while the
+  # machine was off counts, and it never goes below what was on disk.
+  defp elapsed(t),
+    do: max(System.os_time(:millisecond) / 1000 - t.sealed.started_at, t.wall_floor)
+
   # Time and tokens: once over, the task stops (Machine.budget_stop/1).
-  defp over_budget(%{machine: m, sealed: s, tokens: used}) do
+  defp over_budget(%{machine: m, sealed: s, tokens: used} = t) do
     b = s.instruction["budget"] || %{}
-    elapsed = (System.monotonic_time(:millisecond) - s.started_ms) / 1000
+    elapsed = elapsed(t)
 
     over =
       (is_number(b["wall_s"]) and elapsed > b["wall_s"]) or
@@ -359,5 +589,151 @@ defmodule LlmOs.Task do
       {:ok, m} -> m
       _ -> m
     end
+  end
+
+  # ------------------------------------------------------- disk records
+
+  @machine_fields ~w(phase attempts spent approved grants changes claimed report marked rollback_required external max_attempts budget)a
+
+  # A task as one line of tasks.jsonl (llmos-state v1, taskRecord).
+  defp record(t) do
+    s = t.sealed
+
+    %{
+      "id" => s.id,
+      "at" => System.os_time(:second),
+      "origin" => t.origin,
+      "instruction" => s.instruction,
+      "contract_sha256" => s.sha256,
+      "started_at" => s.started_at,
+      "wall_s" => trunc(elapsed(t)),
+      "audit_start" => s.audit_start.seq,
+      "baseline" => s.baseline,
+      "machine" =>
+        for(f <- @machine_fields, into: %{}, do: {Atom.to_string(f), field(Map.fetch!(t.machine, f))}),
+      "results" => t.results,
+      "external_pending" => t.external,
+      "approvals" => t.approvals,
+      "tokens" => t.tokens,
+      "last_change_seq" => t.last_change_seq
+    }
+    |> put_if(is_binary(t.summary), "summary", t.summary)
+    |> put_if(is_map(t.agent_fields), "agent_fields", t.agent_fields)
+    |> put_if(t.restore != [], "restore", t.restore)
+  end
+
+  defp field(v) when is_atom(v) and v not in [true, false, nil], do: Atom.to_string(v)
+  defp field(v), do: v
+
+  # A record read back at boot, with what the reboot changed.
+  defp restore({r, chain_ok}) do
+    m = r["machine"]
+
+    machine =
+      struct(
+        Machine,
+        for f <- @machine_fields, into: %{} do
+          v = m[Atom.to_string(f)]
+          {f, if(f in [:phase, :report], do: String.to_existing_atom(v), else: v)}
+        end
+      )
+
+    t = %{
+      sealed: %{
+        id: r["id"],
+        instruction: r["instruction"],
+        sha256: r["contract_sha256"],
+        baseline: r["baseline"] || %{},
+        # Dropped entries are judged by seq at boot (Judge's audit check).
+        audit_start: %{seq: r["audit_start"], dropped: 0},
+        started_ms: System.monotonic_time(:millisecond),
+        started_at: r["started_at"]
+      },
+      origin: r["origin"],
+      machine: machine,
+      results: r["results"] || [],
+      external: r["external_pending"] || [],
+      approvals: r["approvals"] || [],
+      tokens: r["tokens"] || 0,
+      summary: r["summary"],
+      agent_fields: r["agent_fields"],
+      last_change_seq: r["last_change_seq"] || 0,
+      restore: r["restore"] || [],
+      wall_floor: r["wall_s"] || 0
+    }
+
+    if chain_ok and Judge.contract_sha256(r["instruction"]) == r["contract_sha256"],
+      do: t |> reconcile() |> reboot(),
+      else: note(%{t | machine: Machine.corrupt(t.machine)}, "corrupt_record")
+  rescue
+    _ ->
+      # A record this code cannot read at all: keep what identifies it.
+      %{
+        sealed: %{
+          id: r["id"],
+          instruction: r["instruction"] || %{},
+          sha256: r["contract_sha256"],
+          baseline: %{},
+          audit_start: %{seq: 0, dropped: 0},
+          started_ms: System.monotonic_time(:millisecond),
+          started_at: r["started_at"] || 0
+        },
+        origin: r["origin"] || "submitted",
+        machine: Machine.corrupt(Machine.new(1, 1)),
+        results: [],
+        external: [],
+        approvals: [],
+        tokens: 0,
+        summary: nil,
+        agent_fields: nil,
+        last_change_seq: 0,
+        restore: ["corrupt_record"],
+        wall_floor: 0
+      }
+  end
+
+  defp note(t, what), do: %{t | restore: t.restore ++ [what]}
+
+  # A change of this task in the audit log that its record has not counted
+  # (the power went between the two lines): counted now, as the change step.
+  defp reconcile(t) do
+    later = for seq <- LlmOs.Control.task_changes(t.sealed.id), seq > t.last_change_seq, do: seq
+
+    Enum.reduce(later, t, fn seq, t ->
+      case Machine.change(t.machine, true) do
+        {:ok, m} -> note(%{t | machine: m, last_change_seq: seq}, "change_reconciled")
+        _ -> %{t | last_change_seq: seq}
+      end
+    end)
+  end
+
+  defp reboot(t) do
+    m = t.machine
+    lost? = Machine.live?(m) and (m.phase == :await or m.approved)
+    {:ok, m2} = if Machine.live?(m), do: Machine.reboot(m), else: {:ok, m}
+    t = %{t | machine: m2}
+    if lost?, do: note(t, "approval_lost"), else: t
+  end
+
+  @doc """
+  After a boot, once the API listens: the tasks the judge was checking when
+  the machine went down (in `check`, not waiting for an external judge) are
+  checked again, with the predicates as they are now.
+  """
+  def recheck_all do
+    for %{sealed: s, machine: %{phase: :check, external: false}} <- GenServer.call(__MODULE__, :list) do
+      i = s.instruction
+
+      due =
+        for p <- i["invariants"] || [], Enum.any?(p["at"], &(&1 in ["before_report", "end"])), do: p
+
+      {results, ok, ext} = Judge.evaluate_all(s, i["done_when"] ++ due)
+
+      step(s.id, &Machine.check(&1, ok, ext != []), 0, fn t ->
+        t |> add_results(results) |> Map.put(:external, ext) |> note("rechecked")
+      end)
+    end
+
+    :ok
   end
 end

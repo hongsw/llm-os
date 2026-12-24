@@ -6,6 +6,8 @@
 #   - the tool table llmos-tools.v1.json against llmos-tools v1
 #   - task instructions (draft): specs/task/examples pass llmos-task v1, and
 #     the files in specs/task/invalid each fail
+#   - state lines on the data disk: specs/state/examples pass llmos-state v1,
+#     and the files in specs/state/invalid each fail
 #   - signed admin token payloads: specs/admin-token/examples pass
 #     llmos-admin-token v1, and the files in specs/admin-token/invalid each fail
 #   - specs/openapi/*.yaml against the OpenAPI 3.1 schema (with the 2020-12
@@ -45,6 +47,19 @@ jobs:
           status=0
           for f in specs/task/invalid/*.json; do
             if check-jsonschema --schemafile app/priv/schemas/llmos-task.v1.schema.json "$f" >/dev/null 2>&1; then
+              echo "::error file=$f::accepted, but it must be rejected"; status=1
+            else
+              echo "rejected as expected: $f"
+            fi
+          done
+          exit $status
+      - name: State lines on the data disk against llmos-state v1
+        run: check-jsonschema --schemafile app/priv/schemas/llmos-state.v1.schema.json specs/state/examples/*.json
+      - name: State lines that must be rejected
+        run: |
+          status=0
+          for f in specs/state/invalid/*.json; do
+            if check-jsonschema --schemafile app/priv/schemas/llmos-state.v1.schema.json "$f" >/dev/null 2>&1; then
               echo "::error file=$f::accepted, but it must be rejected"; status=1
             else
               echo "rejected as expected: $f"

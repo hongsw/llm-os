@@ -190,12 +190,14 @@ defmodule LlmOs.GatewayTest do
         "llmos.port=0 llmos.upstream=http://127.0.0.1:#{up}/v1 llmos.upstream_api_key=s3cret"
       )
 
-      # The application starts its own LlmOs.Control and LlmOs.Task; put the
-      # tests' ones back after.
-      :ok = GenServer.stop(LlmOs.Control)
+      # The application starts its own LlmOs.Store, LlmOs.Control and
+      # LlmOs.Task; put the tests' ones back after.
       :ok = GenServer.stop(LlmOs.Task)
+      :ok = GenServer.stop(LlmOs.Control)
+      :ok = GenServer.stop(LlmOs.Store)
 
       on_exit(fn ->
+        {:ok, _} = GenServer.start(LlmOs.Store, [], name: LlmOs.Store)
         {:ok, _} = GenServer.start(LlmOs.Control, [], name: LlmOs.Control)
         {:ok, _} = GenServer.start(LlmOs.Task, [], name: LlmOs.Task)
       end)
@@ -210,6 +212,7 @@ defmodule LlmOs.GatewayTest do
 
       assert_received {:children, ids}
       refute LlmOs.Engine in ids
+      assert LlmOs.Store in ids
       assert LlmOs.Control in ids
       assert LlmOs.Task in ids
 

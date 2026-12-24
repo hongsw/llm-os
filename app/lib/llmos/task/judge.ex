@@ -285,9 +285,11 @@ defmodule LlmOs.Task.Judge do
   end
 
   defp eval(sealed, %{"check" => "audit", "scope" => scope} = p) do
-    %{entries: entries, dropped: dropped} = Control.audit()
+    %{entries: all, dropped: dropped} = Control.audit()
     start = sealed.audit_start
-    oldest = entries |> List.first() |> then(&(&1 && &1["seq"]))
+    oldest = all |> List.first() |> then(&(&1 && &1["seq"]))
+    # Only changes: the record of an external verdict is not one.
+    entries = Enum.filter(all, &Control.change_entry?/1)
 
     # Entries after the baseline were dropped: the count cannot be trusted.
     if dropped > start.dropped and oldest && oldest > start.seq + 1 do
