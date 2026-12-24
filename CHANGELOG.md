@@ -1,0 +1,195 @@
+# Changelog
+
+All notable changes to llm-os are recorded here. The format follows
+[Keep a Changelog 1.1.0](https://keepachangelog.com/en/1.1.0/), and versions follow
+[Semantic Versioning](https://semver.org/spec/v2.0.0.html). While the version is
+0.x, a minor bump (0.2 → 0.3) may break compatibility. How a release is cut is in
+[docs/RELEASING.md](docs/RELEASING.md).
+
+The version number lives in one place, [`app/mix.exs`](app/mix.exs) (`@version`).
+Between releases it carries a `-dev` suffix for the next minor version.
+
+Entries are grouped by milestone (M1–M5 in [docs/PLAN.md, section 6](docs/PLAN.md#6-단계-계획)).
+Each entry links to the pull request that made it; the linked document has the
+conditions behind every number.
+
+## [Unreleased]
+
+Everything merged after v0.2.0, from #7 to #60. Not tagged yet; the proposed tag
+plan is in the pull request that added this file.
+
+### M4: operate the machine by talking — contracts, judging and persistence
+
+#### Added
+
+- **Memory-pressure contract `llmos-pressure`** (draft, no implementation): the
+  Manager ↔ Engine messages, no KV compression during a tool or approval turn, and a
+  `kv_compressed` audit entry written before any compression. TLA+ model
+  `Pressure.tla` with two counterexample designs.
+  [#58](https://github.com/hongsw/llm-os/pull/58), [docs/memory-pressure.ko.md](docs/memory-pressure.ko.md)
+- **Persistent tasks and audit log** on the data disk, restored after a reboot,
+  with a hash chain. Contract [#55](https://github.com/hongsw/llm-os/pull/55),
+  implementation [#57](https://github.com/hongsw/llm-os/pull/57),
+  [docs/persistence.ko.md](docs/persistence.ko.md)
+- **Signed admin tokens** (Ed25519, expiry, scopes, key rotation, a transition
+  period for the old shared secret). Contract [#54](https://github.com/hongsw/llm-os/pull/54),
+  implementation [#56](https://github.com/hongsw/llm-os/pull/56),
+  [docs/admin-token.ko.md](docs/admin-token.ko.md)
+- **External verdicts**: `POST /v1/llmos/tasks/{id}/external_verdict` lets a judge
+  outside llm-os finish a task that waits in `awaiting_external_judge`. Contract
+  [#52](https://github.com/hongsw/llm-os/pull/52), implementation
+  [#53](https://github.com/hongsw/llm-os/pull/53)
+- **Task judge**: postconditions in the tool table, `task_id` on audit entries and
+  `/v1/llmos/tasks`. Completion is decided by the machine, not by what the model says.
+  [#49](https://github.com/hongsw/llm-os/pull/49), [docs/task-judge.ko.md](docs/task-judge.ko.md)
+- **Task contract `llmos-task`** (draft v0): goal, machine-checked done conditions,
+  invariants, budget and rollback.
+  [#48](https://github.com/hongsw/llm-os/pull/48), [docs/task-spec.ko.md](docs/task-spec.ko.md)
+- **Contract gate**: list of contracts, OpenAPI 3.1 document checked against the
+  router, contracts CI, CODEOWNERS.
+  [#47](https://github.com/hongsw/llm-os/pull/47), [specs/README.md](specs/README.md)
+- **Approval model in TLA+**, TLC check in CI, property tests, audit log
+  (`GET /v1/llmos/audit`), claim check on completion statements, `mix test` CI.
+  [#46](https://github.com/hongsw/llm-os/pull/46), [docs/formal/approval.md](docs/formal/approval.md)
+- **JSON Schema as the single source** for the app manifest and the M4 tool table.
+  [#45](https://github.com/hongsw/llm-os/pull/45), [docs/schemas.md](docs/schemas.md)
+
+#### Changed
+
+- **0.5B setting-change accuracy 9/25 → 25/25** (two runs of five rounds): the
+  machine holds a change tool's arguments to the user's own words. Held-out
+  wordings 8/21 → 18/21. [#59](https://github.com/hongsw/llm-os/pull/59),
+  [docs/gates/m4-tool-change.md](docs/gates/m4-tool-change.md)
+
+#### Fixed
+
+- Two bugs found by the TLA+ model: reverting the wrong change after another
+  change during a pending approval, and losing the record when the backend failed
+  after an apply. [#46](https://github.com/hongsw/llm-os/pull/46)
+- Flaky app socket test (leftover socket files and name clashes).
+  [#51](https://github.com/hongsw/llm-os/pull/51)
+
+### M4: operate the machine by talking — tools and approval
+
+#### Added
+
+- **Injection measurements** on the approval of state-changing tools: 0 changes
+  without approval in 1,004 attempts, 0 wrong tokens accepted in 1,104, 96/96
+  HTTP probes. The machine now writes the denial text, does not trust change
+  results in the history and checks the model name.
+  [#42](https://github.com/hongsw/llm-os/pull/42), [docs/gates/m4-injection.md](docs/gates/m4-injection.md)
+- **M4-2: state-changing tools behind admin approval** (default `temperature` and
+  `max_tokens`, and revert). The chat page shows tool lines and approve/deny
+  buttons. [#32](https://github.com/hongsw/llm-os/pull/32),
+  [docs/gates/m4-tool-change.md](docs/gates/m4-tool-change.md)
+- **M4-1: read-only tool calls** for memory, uptime and model, built-in and
+  gateway: 23/24 state questions answered with the measured value.
+  [#19](https://github.com/hongsw/llm-os/pull/19), [docs/gates/m4-tool-state.md](docs/gates/m4-tool-state.md)
+- App extension point: OTP apps, executables and Flutter screens from outside
+  llm-os; `THIRD_PARTY_LICENSES.md`. [#38](https://github.com/hongsw/llm-os/pull/38),
+  [docs/apps/README.md](docs/apps/README.md)
+
+### Screen and conversation
+
+#### Added
+
+- **Flutter screen on the framebuffer** (release AOT engine), with kernel fixes.
+  [#33](https://github.com/hongsw/llm-os/pull/33), [docs/flutter-ui.md](docs/flutter-ui.md)
+- **Console**: boot screen, first-run backend choice saved on the data disk, text
+  chat. [#34](https://github.com/hongsw/llm-os/pull/34), [docs/console.md](docs/console.md)
+- Chat language follows the user (string table, script detection).
+  [#25](https://github.com/hongsw/llm-os/pull/25), [docs/UX.md](docs/UX.md)
+
+### M1: gateway mode
+
+#### Added
+
+- **Gateway mode**: the same API proxied to an OpenAI-compatible upstream, no
+  model on the machine. QEMU start → first token 2.80 s (median of 10).
+  [#15](https://github.com/hongsw/llm-os/pull/15), [docs/gates/gate5-gateway.md](docs/gates/gate5-gateway.md)
+- RISC-V step 1: gateway mode boots under QEMU virt.
+  [#28](https://github.com/hongsw/llm-os/pull/28), [#29](https://github.com/hongsw/llm-os/pull/29),
+  [docs/riscv.md](docs/riscv.md)
+
+### Measurements and experiments
+
+- Low-spec model comparison at 2 CPUs and 3 GB: Qwen2.5-0.5B vs BitNet b1.58 2B vs
+  MatMul-free LM. No reason found to replace the 0.5B model.
+  [#60](https://github.com/hongsw/llm-os/pull/60), [docs/low-spec-models.ko.md](docs/low-spec-models.ko.md)
+- Experiment 1, voice round trip, and experiment 2, barge-in and cancel (0.5B and
+  gateway; 7B deferred). [#18](https://github.com/hongsw/llm-os/pull/18),
+  [#20](https://github.com/hongsw/llm-os/pull/20), [docs/EVAL.md](docs/EVAL.md)
+- O1, matching the prompt prefix. [#21](https://github.com/hongsw/llm-os/pull/21),
+  [docs/gates/o1-prefix.md](docs/gates/o1-prefix.md)
+- Asterinas memory: cause found (no page-cache reclaim), `memlog`, repack off,
+  padded direct I/O. [#31](https://github.com/hongsw/llm-os/pull/31),
+  [docs/asterinas-memory.md](docs/asterinas-memory.md)
+- Alternatives to the lower layer, measured: minimal Linux, Nerves, Tyn, and a
+  comparison. [#36](https://github.com/hongsw/llm-os/pull/36),
+  [#39](https://github.com/hongsw/llm-os/pull/39), [#40](https://github.com/hongsw/llm-os/pull/40),
+  [#41](https://github.com/hongsw/llm-os/pull/41), [docs/base-compare.md](docs/base-compare.md)
+- Intel N100 USB boot, step 1 (device inventory, UEFI USB image checked under
+  QEMU + OVMF; the physical boot is not done).
+  [#27](https://github.com/hongsw/llm-os/pull/27), [#30](https://github.com/hongsw/llm-os/pull/30),
+  [docs/n100-baremetal.md](docs/n100-baremetal.md)
+- Single-thread inference no longer pays for a spare vCPU it does not use.
+  [#9](https://github.com/hongsw/llm-os/pull/9)
+
+### Documentation
+
+- Evaluation criteria [#14](https://github.com/hongsw/llm-os/pull/14), layers
+  [#16](https://github.com/hongsw/llm-os/pull/16), agent levels A0–A5
+  [#22](https://github.com/hongsw/llm-os/pull/22), architecture diagrams
+  [#35](https://github.com/hongsw/llm-os/pull/35), spec-language survey
+  [#44](https://github.com/hongsw/llm-os/pull/44), plan updates
+  [#8](https://github.com/hongsw/llm-os/pull/8), [#50](https://github.com/hongsw/llm-os/pull/50).
+- README in English [#17](https://github.com/hongsw/llm-os/pull/17), with
+  screenshots and status [#23](https://github.com/hongsw/llm-os/pull/23),
+  [#24](https://github.com/hongsw/llm-os/pull/24), [#26](https://github.com/hongsw/llm-os/pull/26).
+- Apache-2.0 `LICENSE` and per-component licenses [#12](https://github.com/hongsw/llm-os/pull/12);
+  Asterinas upstream validation notes [#13](https://github.com/hongsw/llm-os/pull/13);
+  v0.2.0 performance report and comparison with similar projects
+  [#7](https://github.com/hongsw/llm-os/pull/7).
+- `CHANGELOG.md` and [docs/RELEASING.md](docs/RELEASING.md); `app/mix.exs` is the
+  version source and now reads `0.3.0-dev`.
+
+## [0.2.0] - 2026-12-13
+
+Two-thread inference works in VirtualBox on Windows, and the model loads faster.
+Release notes and assets: [v0.2.0](https://github.com/hongsw/llm-os/releases/tag/v0.2.0).
+
+### Fixed
+
+- Two-thread model load hang under VirtualBox (kernel patches `9008`, `9009`:
+  APIC timer setup order, the last vCPU kept idle with `spare_cpu=last`). Two
+  threads are the default. [#5](https://github.com/hongsw/llm-os/pull/5)
+
+### Changed
+
+- Kernel read-ahead on page-cache misses (patch `9010`): model load 66.1 s →
+  11.1 s on an Intel N100. [#6](https://github.com/hongsw/llm-os/pull/6),
+  [docs/perf-nucboxg3.md](docs/perf-nucboxg3.md)
+
+### Added
+
+- Raspberry Pi Zero W local inference measurement.
+  [#4](https://github.com/hongsw/llm-os/pull/4), [docs/pi-zero-benchmark.md](docs/pi-zero-benchmark.md)
+
+## [0.1.0] - 2026-12-13
+
+First release. Release notes: [v0.1.0](https://github.com/hongsw/llm-os/releases/tag/v0.1.0).
+
+### Added
+
+- **Phase 1 feasibility gates** (M0, M2, M3 and the M1 API): upstream boot,
+  static NIF, CPU inference, OpenAI-compatible serving with a chat page; Qwen2.5-7B
+  on Asterinas. [#1](https://github.com/hongsw/llm-os/pull/1),
+  [docs/PLAN.md, section 8](docs/PLAN.md#8-1단계-결과-2026-12-13)
+- VirtualBox 7.2 / Windows support and Qwen2.5-0.5B CPU serving.
+  [#3](https://github.com/hongsw/llm-os/pull/3), [docs/virtualbox.md](docs/virtualbox.md)
+- Raspberry Pi API probe. [#2](https://github.com/hongsw/llm-os/pull/2),
+  [docs/raspberry-pi-deploy.md](docs/raspberry-pi-deploy.md)
+
+[Unreleased]: https://github.com/hongsw/llm-os/compare/v0.2.0...HEAD
+[0.2.0]: https://github.com/hongsw/llm-os/compare/v0.1.0...v0.2.0
+[0.1.0]: https://github.com/hongsw/llm-os/releases/tag/v0.1.0
