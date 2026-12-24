@@ -1,6 +1,6 @@
 # 서명된 관리 토큰 (계약, 2026-12-23)
 
-지금 M4 승인은 공유 비밀(`llmos.admin_token` 또는 `/data/llmos/admin_token`)을 헤더 값과 상수 시간으로 비교한다. 이 문서는 그것을 **서명된 관리 토큰**으로 바꾸는 약속이다. 계약 PR이 먼저이고, 주인이 승인한 뒤 구현 PR을 연다([specs/README 3절](../specs/README.md)).
+M4 승인은 공유 비밀(`llmos.admin_token` 또는 `/data/llmos/admin_token`)을 헤더 값과 상수 시간으로 비교했다. 이 문서는 그것을 **서명된 관리 토큰**으로 바꾸는 약속이다. 계약 PR #54(2026-12-23 주인 승인) 뒤 구현 PR에서 코드를 맞췄다: 검증 `LlmOs.AdminToken`, 라우터 `admin_ok/3`, 서명 도구 [`tools/admin-token.exs`](../tools/admin-token.exs), 시험 `app/test/admin_token_test.exs`와 `gateway_test`·`setup_api_test`·`task_test`·`approval_property_test`의 토큰 시험.
 
 원본 파일:
 
@@ -73,7 +73,14 @@ x-llmos-admin-token: llmos1.<payload>.<signature>
 - **폐기:** 줄을 지우면 그 키로 서명한 모든 토큰이 즉시 죽는다.
 - **나눠 주기:** 사람 관리자 키와 CI 판정기 키를 따로 둘 수 있다. 다만 범위는 키가 아니라 토큰에 있다. CI 키로 `approve` 토큰을 서명하는 것을 막고 싶으면 그 키를 CI에만 두고 CI가 `tasks.verdict` 토큰만 만들게 한다. 키별 범위 제한은 이번 계약에 없다(9절).
 
-**비밀 키는 기계에 두지 않는다.** 관리자의 컴퓨터나 CI 비밀 저장소에 둔다. 구현 PR이 서명 도구(`tools/admin-token`, `keygen`/`sign`, OTP `:crypto`만 씀)를 함께 넣는다. OpenSSL 3으로도 만들 수 있다(`openssl genpkey -algorithm ed25519`, `openssl pkeyutl -sign -rawin`).
+**비밀 키는 기계에 두지 않는다.** 관리자의 컴퓨터나 CI 비밀 저장소에 둔다. 서명 도구는 [`tools/admin-token.exs`](../tools/admin-token.exs)다(Elixir 1.18 이상, OTP `:crypto`만 씀).
+
+```sh
+elixir tools/admin-token.exs keygen 2026-12a ~/.llmos          # 키 만들기. 출력 한 줄을 기계의 admin_keys에
+elixir tools/admin-token.exs sign ~/.llmos/2026-12a.key approve --sub appr_5f2c9e1a --ttl 300
+```
+
+OpenSSL 3으로도 만들 수 있다(`openssl genpkey -algorithm ed25519`, `openssl pkeyutl -sign -rawin`).
 
 ## 4. 범위
 
@@ -94,7 +101,7 @@ x-llmos-admin-token: llmos1.<payload>.<signature>
 
 - `exp - iat ≤ 3600`. 넘으면 서명이 맞아도 `token_invalid`.
 - 시계 차이 60초를 허용한다: `iat > now + 60`이면 `token_not_yet_valid`, `now ≥ exp + 60`이면 `token_expired`.
-- **시계가 틀린 기계.** 게스트에 맞는 시계가 있다는 보장이 없다. 기계 시각이 2026-01-01 전이면 만료를 판단할 수 없으므로 서명된 토큰을 모두 `clock_unset`으로 거절한다(받아 주는 쪽으로 추측하지 않는다). 구현 PR에서 Asterinas·linux-min 게스트의 `System.os_time/1`이 맞는지 확인하고 결과를 적는다.
+- **시계가 틀린 기계.** 게스트에 맞는 시계가 있다는 보장이 없다. 기계 시각이 2026-01-01 전이면 만료를 판단할 수 없으므로 서명된 토큰을 모두 `clock_unset`으로 거절한다(받아 주는 쪽으로 추측하지 않는다). Asterinas·linux-min 게스트의 `System.os_time/1`이 맞는지는 **아직 재지 않았다**(구현 PR은 KVM이 없는 Mac에서 만들었다). 이미지에서 처음 쓸 때 `clock_unset`이 나오면 이 문제다. 그때는 공유 비밀(전환 기간)로 승인할 수 있다.
 - 같은 토큰을 만료 전에 여러 번 쓰는 것(재사용)은 막지 않는다. 대신 승인은 원래 한 번만 받는다(`Control.take/1`, TLA+ `OneApprovalOneRun`), 외부 판정도 한 번만 받는다(#52). `sub`로 묶으면 다른 승인에 못 쓴다. `jti` 기억 목록은 이번 계약에 없다(9절).
 
 ## 6. 감사

@@ -279,6 +279,42 @@ defmodule LlmOs.TaskTest do
     assert Enum.map(full["results"], & &1["id"]) |> Enum.member?("temperature_is_set")
   end
 
+  test "over the network a signed token needs scope tasks.submit", %{port: port} do
+    {pub, priv} = LlmOs.AdminToken.keypair()
+    key = Base.url_encode64(pub, padding: false)
+
+    System.put_env(
+      "KERNEL_CMDLINE",
+      System.get_env("KERNEL_CMDLINE") <> " llmos.admin_key=k1:#{key}"
+    )
+
+    now = System.os_time(:second)
+
+    token = fn scope ->
+      LlmOs.AdminToken.sign(
+        %{
+          "llmos_admin_token" => 1,
+          "kid" => "k1",
+          "scope" => scope,
+          "iat" => now,
+          "exp" => now + 60,
+          "jti" => "task_test_1"
+        },
+        priv
+      )
+    end
+
+    a = example("a-lower-temperature") |> Map.put("id", "t.signed")
+
+    for scope <- [["approve"], ["setup"], ["tasks.verdict"]] do
+      res = submit(port, a, [{"x-llmos-admin-token", token.(scope)}])
+      assert res.status == 403
+      assert JSON.decode!(res.body)["error"]["code"] == "token_scope"
+    end
+
+    assert %{status: 201} = submit(port, a, [{"x-llmos-admin-token", token.(["tasks.submit"])}])
+  end
+
   test "a derived task ends with the administrator's denial", %{port: port} do
     res =
       post_chat(port, %{

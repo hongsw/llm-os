@@ -200,5 +200,5 @@ CI에서 돌지 않는 것과 그 이유:
 - `OldNoExpiry`, `OldNoScope`, `OldNoTarget`: 각각 `ApprovedOnlyByAdmin` 위반(151~194 상태, 깊이 2: 승인 요청 → 엉뚱한 토큰으로 승인).
 - 공유 비밀(전환 기간)은 모델에 넣지 않았다. 받는 동안은 모든 범위의 관리자 권한이고, 그것은 정책이지 모델이 찾을 버그가 아니다.
 - 모델이 다루지 않는 것: 시계(만료 판단이 맞는 시각을 쓴다는 것은 가정. 시계가 2026-01-01 전이면 코드가 서명 토큰을 모두 거절한다), 토큰 재사용(승인은 원래 한 번만, `OneApprovalOneRun`).
-- 구현 PR에서 속성 테스트(`approval_property_test`)의 모델 사본에 같은 토큰 종류를 넣고, 실제 `admin_ok`에 진짜로 서명한 토큰들을 건다.
+- 속성 테스트(`approval_property_test`)에 같은 토큰 종류를 넣었다(구현 PR). `Present` 행동은 진짜로 서명한 `expired`·`other_scope`·`other_target`·`forged` 토큰을 `LlmOs.AdminToken.check/4`에 넣어 거절과 승인 대기 유지를 확인하고, `Approve`는 그 승인에 묶인 `valid` 토큰이 통과한 뒤에만 `take/1`을 부른다. 만료 검사를 지우면 이 시험이 실패한다.
 

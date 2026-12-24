@@ -114,7 +114,7 @@ defmodule LlmOs.Router do
   post "/v1/llmos/tasks" do
     with {:ok, body, conn} <- read_all(conn),
          {:ok, %{} = i} <- decode(body),
-         :ok <- if(local?(conn), do: :ok, else: admin_ok(conn, :approve)) do
+         {:ok, _} <- if(local?(conn), do: {:ok, nil}, else: admin_ok(conn, "tasks.submit", nil)) do
       case LlmOs.Task.submit(i) do
         {:ok, view} ->
           json(conn, 201, view)
@@ -130,6 +130,7 @@ defmodule LlmOs.Router do
       end
     else
       {:ok, _not_a_map} -> error(conn, 400, "request body must be a JSON object", "invalid_request_error")
+      {:error, status, msg, type, code} -> error(conn, status, msg, type, code)
       {:error, status, msg, type} -> error(conn, status, msg, type)
       {:error, msg} -> error(conn, 400, msg, "invalid_request_error")
     end
@@ -178,7 +179,7 @@ defmodule LlmOs.Router do
     case read_all(conn) do
       {:ok, body, conn} ->
         case decode(body) do
-          {:ok, req} -> LlmOs.SetupApi.post(conn, req, admin_ok(conn, :approve))
+          {:ok, req} -> LlmOs.SetupApi.post(conn, req, admin_ok(conn, "setup", nil))
           {:error, msg} -> error(conn, 400, msg, "invalid_request_error")
         end
 
@@ -665,7 +666,7 @@ defmodule LlmOs.Router do
   # still approve it. Denying needs no token: it changes nothing.
   defp decide(conn, id, decision) do
     with {:ok, _} <- peek(id),
-         :ok <- admin_ok(conn, decision),
+         {:ok, admin} <- if(decision == :approve, do: admin_ok(conn, "approve", id), else: {:ok, nil}),
          {:ok, entry} <- take(id) do
       # The answer to an approval is JSON even if the question was streamed,
       # in the language of the question.
@@ -696,6 +697,7 @@ defmodule LlmOs.Router do
               entry.parked
               |> put_in([:loop, :ctx, :approval], id)
               |> put_in([:loop, :ctx, :task_id], task)
+              |> put_in([:loop, :ctx, :admin], admin)
 
             outcome =
               LlmOs.ToolLoop.resume(parked, :approve, LlmOs.Lang.strings(lang)["approval_applied_error"])
@@ -711,6 +713,7 @@ defmodule LlmOs.Router do
 
       tool_outcome(conn, req, outcome, entry.reply)
     else
+      {:error, status, msg, type, code} -> error(conn, status, msg, type, code)
       {:error, status, msg, type} -> error(conn, status, msg, type)
     end
   end
@@ -738,26 +741,17 @@ defmodule LlmOs.Router do
     end
   end
 
-  defp admin_ok(_conn, :deny), do: :ok
+  # The administrator's authority for `scope` on the route's `id`
+  # (LlmOs.AdminToken, docs/admin-token.ko.md): `{:ok, info}` (info goes into
+  # the audit entry) or `{:error, 403, msg, "permission_error", code}`.
+  # Denying an approval needs no token and does not come here.
+  defp admin_ok(conn, scope, id) do
+    secret = secret("llmos.admin_token", "llmos.admin_token_file", "/data/llmos/admin_token")
+    supplied = get_req_header(conn, "x-llmos-admin-token")
 
-  defp admin_ok(conn, :approve) do
-    case secret("llmos.admin_token", "llmos.admin_token_file", "/data/llmos/admin_token") do
-      nil ->
-        {:error, 403,
-         "this machine has no admin token (llmos.admin_token=), so changes cannot be approved",
-         "permission_error"}
-
-      key ->
-        case get_req_header(conn, "x-llmos-admin-token") do
-          [supplied] when byte_size(supplied) == byte_size(key) ->
-            if Plug.Crypto.secure_compare(supplied, key),
-              do: :ok,
-              else: {:error, 403, "wrong admin token", "permission_error"}
-
-          _ ->
-            {:error, 403, "missing or wrong admin token (x-llmos-admin-token)",
-             "permission_error"}
-        end
+    case LlmOs.AdminToken.check(supplied, scope, id, LlmOs.AdminToken.config(secret)) do
+      {:ok, info} -> {:ok, info}
+      {:error, code, msg} -> {:error, 403, msg, "permission_error", Atom.to_string(code)}
     end
   end
 
@@ -1099,4 +1093,9 @@ defmodule LlmOs.Router do
   @doc false
   def error(conn, status, message, type),
     do: json(conn, status, %{error: %{message: message, type: type}})
+
+  @doc false
+  # With `error.code` (a refused admin token, OpenAPI `AdminToken`).
+  def error(conn, status, message, type, code),
+    do: json(conn, status, %{error: %{message: message, type: type, code: code}})
 end
