@@ -72,7 +72,7 @@
 |---|---|
 | `LlmOs.Task.Judge` | `seal/1`(스키마 + 린트 + `contract_sha256` + 기준값 + `start` 불변식), `forbidden/3`(호출 직전 검사), `evaluate/2`·`evaluate_all/2`(술어 평가, fail closed, 결과는 `id`·`ok`·`observed`·`at`·`judge`), `derive/2`(파생 지시) |
 | `LlmOs.Task.Machine` | 상태 기계. `Task.tla`의 동작마다 함수 하나(`plan`, `read`, `ask_approval`, `approve`, `deny`, `change`, `hand_in`, `check`, `budget_stop`, `external_verdict`). 모델 밖 확장 하나: 승인했지만 바뀐 것이 없는 턴(`approval_unused`) |
-| `LlmOs.Task` | 작업 보관(부팅 뒤 것만, 최대 256개), 시간·토큰 예산, 라우터와 연결 |
+| `LlmOs.Task` | 작업 보관(최대 256개. 데이터 디스크가 있으면 재부팅 뒤에도 남는다: [persistence.ko.md](persistence.ko.md), 계약 초안), 시간·토큰 예산, 라우터와 연결 |
 
 HTTP(계약 [OpenAPI](../specs/openapi/llmos.v1.yaml)):
 

@@ -1,0 +1,142 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/hongsw/llm-os/app/priv/schemas/llmos-state.v1.schema.json",
+  "title": "llm-os state on the data disk (llmos-state), v1",
+  "description": "One line of the files where llm-os keeps its audit log and its tasks across reboots: `<data>/llmos/state/audit.jsonl` (and the previous segment `audit.1.jsonl`) and `<data>/llmos/state/tasks.jsonl`. Each file is JSON Lines: one object per line, UTF-8, ending in a newline, appended and synced (fsync) before what it records is acknowledged. HASH CHAIN: `prev` is the SHA-256 (lower-case hex) of the previous line's bytes exactly as stored, without its newline. The first line of `tasks.jsonl` and the first line ever of the audit log have 64 zeros; the first line of a new audit segment has the hash of the last line of the segment before, so the chain runs across rotation. A line that does not match is reported (`integrity`), not repaired. Rules for writing, restoring, rotating and failures: docs/persistence.ko.md. Read by LlmOs.Store at boot.",
+  "type": "object",
+  "required": ["llmos_state", "kind", "prev"],
+  "properties": {
+    "llmos_state": {
+      "description": "Format number. A reader that does not know it stops reading that file and reports it broken.",
+      "const": 1
+    },
+    "kind": {
+      "enum": ["audit", "task"]
+    },
+    "prev": {
+      "$ref": "#/$defs/sha256"
+    },
+    "entry": {
+      "$ref": "#/$defs/auditEntry"
+    },
+    "task": {
+      "$ref": "#/$defs/taskRecord"
+    }
+  },
+  "oneOf": [
+    {
+      "properties": { "kind": { "const": "audit" } },
+      "required": ["entry"],
+      "not": { "required": ["task"] }
+    },
+    {
+      "properties": { "kind": { "const": "task" } },
+      "required": ["task"],
+      "not": { "required": ["entry"] }
+    }
+  ],
+  "additionalProperties": false,
+  "$defs": {
+    "sha256": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{64}$"
+    },
+    "auditEntry": {
+      "description": "An entry exactly as GET /v1/llmos/audit serves it (AuditEntry in specs/openapi/llmos.v1.yaml).",
+      "type": "object",
+      "required": ["seq", "at", "change"],
+      "properties": {
+        "seq": { "type": "integer", "minimum": 1 },
+        "at": { "type": "integer" },
+        "change": { "enum": ["set", "revert", "external_verdict", "boot"] }
+      }
+    },
+    "taskRecord": {
+      "description": "Everything LlmOs.Task needs to bring a task back where it was. Written after every step of the task, before the step is answered; the last line of an id wins. `tasks.jsonl` is rewritten (new file, fsync, rename) with one line per kept task when it passes 4 MiB.",
+      "type": "object",
+      "required": [
+        "id",
+        "at",
+        "origin",
+        "instruction",
+        "contract_sha256",
+        "started_at",
+        "wall_s",
+        "audit_start",
+        "baseline",
+        "machine",
+        "results",
+        "external_pending",
+        "approvals",
+        "tokens",
+        "last_change_seq"
+      ],
+      "properties": {
+        "id": { "type": "string", "pattern": "^[a-z0-9][a-z0-9_.-]{0,63}$" },
+        "at": { "description": "When this line was written, Unix seconds.", "type": "integer" },
+        "origin": { "enum": ["submitted", "derived"] },
+        "instruction": {
+          "description": "The sealed instruction as it was submitted (llmos-task v1). At boot its SHA-256 (as LlmOs.Task.Judge.contract_sha256/1 computes it) must equal `contract_sha256`, or the task comes back failed (`corrupt_record`).",
+          "type": "object"
+        },
+        "contract_sha256": { "$ref": "#/$defs/sha256" },
+        "started_at": { "description": "When the task was sealed, Unix seconds. The time budget counts from here.", "type": "integer" },
+        "wall_s": { "description": "Seconds spent when this line was written. After a reboot the time spent is never less than this, even if the clock went back.", "type": "integer", "minimum": 0 },
+        "audit_start": { "description": "Audit seq when the task was sealed (audit predicates with scope this_task read entries after it).", "type": "integer", "minimum": 0 },
+        "baseline": { "description": "Settings the instruction names, as they were when it was sealed (eq_baseline).", "type": "object" },
+        "machine": { "$ref": "#/$defs/machine" },
+        "results": { "type": "array", "items": { "type": "object" } },
+        "external_pending": { "type": "array", "items": { "type": "string" } },
+        "approvals": { "type": "array", "items": { "type": "string" } },
+        "tokens": { "type": "integer", "minimum": 0 },
+        "last_change_seq": {
+          "description": "Seq of the last audit entry (set or revert) this task counted as a change step; 0 before any. At boot a set or revert entry of this task with a higher seq is counted then (`change_reconciled`).",
+          "type": "integer",
+          "minimum": 0
+        },
+        "summary": { "type": "string" },
+        "agent_fields": { "type": "object" },
+        "restore": {
+          "type": "array",
+          "items": { "enum": ["approval_lost", "change_reconciled", "rechecked", "corrupt_record"] }
+        }
+      },
+      "additionalProperties": false
+    },
+    "machine": {
+      "description": "LlmOs.Task.Machine, field by field (specs/tla/Task.tla).",
+      "type": "object",
+      "required": [
+        "phase",
+        "attempts",
+        "spent",
+        "approved",
+        "grants",
+        "changes",
+        "claimed",
+        "report",
+        "marked",
+        "rollback_required",
+        "external",
+        "max_attempts",
+        "budget"
+      ],
+      "properties": {
+        "phase": { "enum": ["plan", "run", "await", "check", "done", "failed"] },
+        "attempts": { "type": "integer", "minimum": 0 },
+        "spent": { "type": "integer", "minimum": 0 },
+        "approved": { "type": "boolean" },
+        "grants": { "type": "integer", "minimum": 0 },
+        "changes": { "type": "integer", "minimum": 0 },
+        "claimed": { "type": "boolean" },
+        "report": { "enum": ["none", "done", "failed", "budget_exceeded", "denied", "invariant_broken"] },
+        "marked": { "type": "boolean" },
+        "rollback_required": { "type": "boolean" },
+        "external": { "type": "boolean" },
+        "max_attempts": { "type": "integer", "minimum": 1 },
+        "budget": { "type": "integer", "minimum": 1 }
+      },
+      "additionalProperties": false
+    }
+  }
+}
