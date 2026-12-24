@@ -24,7 +24,8 @@ defmodule LlmOs.SetupApi do
 
   Changing the upstream URL and key is allowed from the screen's Unix socket
   (`LlmOs.Display.Local`), or over the network with the admin token in
-  `x-llmos-admin-token` (the one that approves tool changes; none set means
+  `x-llmos-admin-token` (a signed token with scope `setup`, or the shared
+  secret during the transition: docs/admin-token.ko.md; none set means
   network requests get 403), so an open port cannot redirect the machine.
   """
   import Plug.Conn
@@ -63,6 +64,7 @@ defmodule LlmOs.SetupApi do
       json(conn, 200, %{saved: saved, applies: "now", current: public(Setup.current())})
     else
       {code, msg, type} -> error(conn, code, msg, type)
+      {status, msg, type, code} -> json(conn, status, %{error: %{message: msg, type: type, code: code}})
     end
   end
 
@@ -94,10 +96,11 @@ defmodule LlmOs.SetupApi do
   def validate(%{}), do: bad(~s(backend must be "builtin" or "gateway"))
   def validate(_), do: bad("request body must be a JSON object")
 
-  # `remote_ok` is the router's admin-token check: :ok or {:error, code, msg, type}.
+  # `remote_ok` is the router's admin-token check for scope `setup`:
+  # {:ok, info} or {:error, status, msg, type, code}.
   defp allowed(%{private: %{llmos_local: true}}, _), do: :ok
-  defp allowed(_conn, :ok), do: :ok
-  defp allowed(_conn, {:error, code, msg, type}), do: {code, msg, type}
+  defp allowed(_conn, {:ok, _info}), do: :ok
+  defp allowed(_conn, {:error, status, msg, type, code}), do: {status, msg, type, code}
 
   defp not_cmdline do
     if Setup.cmdline_configured?(),

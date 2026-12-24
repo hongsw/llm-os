@@ -259,12 +259,13 @@ defmodule LlmOs.Task do
   result for every pending external predicate and none other. llm-os then
   judges its own predicates again (the machine may have changed while the
   task waited) and the task is done only if everything holds. The verdict
-  is written to the audit log in the same step.
+  is written to the audit log in the same step, with `admin` (how the
+  router's token check authorized it: `%{"method", "kid", "jti"}`) when given.
 
   `{:ok, view}`, `{:error, 404, msg}`, `{:error, 400, [msg]}` or
   `{:error, 409, type, msg}`.
   """
-  def external_verdict(id, body) do
+  def external_verdict(id, body, admin \\ nil) do
     with true <- LlmOs.Store.writable?() || {:error, 503, "persistence_degraded", persistence_msg()},
          %{} = t <- get(id) || {:error, 404, "no task #{id}"},
          [] <- verdict_shape(body) |> then(&if(&1 == [], do: [], else: {:error, 400, &1})),
@@ -306,8 +307,10 @@ defmodule LlmOs.Task do
                "judge" => body["judge"],
                "results" => Enum.map(body["results"], &Map.take(&1, ["id", "ok", "evidence"])),
                "contract_sha256" => s.sha256,
-               "verdict" => phase_name(t.machine, t.machine.phase)
-             }) do
+               "verdict" => phase_name(t.machine, t.machine.phase),
+               "admin" => admin
+             }
+             |> Map.reject(fn {_, v} -> is_nil(v) end)) do
           {:ok, _} -> t |> add_results(local ++ external) |> Map.put(:external, [])
           {:error, :persistence_degraded} -> throw(:persistence_degraded)
         end

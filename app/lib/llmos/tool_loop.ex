@@ -246,7 +246,7 @@ defmodule LlmOs.ToolLoop do
 
             {{:change, a, _}, :approve} ->
               meta =
-                %{"approval" => st.ctx[:approval], "task_id" => st.ctx[:task_id]}
+                %{"approval" => st.ctx[:approval], "task_id" => st.ctx[:task_id], "admin" => st.ctx[:admin]}
                 |> Map.reject(fn {_, v} -> is_nil(v) end)
 
               case Tools.apply_change(name, a, meta) do

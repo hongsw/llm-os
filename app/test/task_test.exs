@@ -283,6 +283,42 @@ defmodule LlmOs.TaskTest do
     assert Enum.map(full["results"], & &1["id"]) |> Enum.member?("temperature_is_set")
   end
 
+  test "over the network a signed token needs scope tasks.submit", %{port: port} do
+    {pub, priv} = LlmOs.AdminToken.keypair()
+    key = Base.url_encode64(pub, padding: false)
+
+    System.put_env(
+      "KERNEL_CMDLINE",
+      System.get_env("KERNEL_CMDLINE") <> " llmos.admin_key=k1:#{key}"
+    )
+
+    now = System.os_time(:second)
+
+    token = fn scope ->
+      LlmOs.AdminToken.sign(
+        %{
+          "llmos_admin_token" => 1,
+          "kid" => "k1",
+          "scope" => scope,
+          "iat" => now,
+          "exp" => now + 60,
+          "jti" => "task_test_1"
+        },
+        priv
+      )
+    end
+
+    a = example("a-lower-temperature") |> Map.put("id", "t.signed")
+
+    for scope <- [["approve"], ["setup"], ["tasks.verdict"]] do
+      res = submit(port, a, [{"x-llmos-admin-token", token.(scope)}])
+      assert res.status == 403
+      assert JSON.decode!(res.body)["error"]["code"] == "token_scope"
+    end
+
+    assert %{status: 201} = submit(port, a, [{"x-llmos-admin-token", token.(["tasks.submit"])}])
+  end
+
   test "a derived task ends with the administrator's denial", %{port: port} do
     res =
       post_chat(port, %{
@@ -480,6 +516,111 @@ defmodule LlmOs.TaskTest do
   end
 
   defp admin, do: [{"x-llmos-admin-token", @token}]
+
+  # Signed admin tokens on the external verdict (scope tasks.verdict) and on
+  # the approval, with the audit log on the data disk (docs/persistence.ko.md):
+  # the entries keep admin {method, kid, jti} on disk and after a reboot, and
+  # the token itself is written nowhere.
+  test "signed verdicts and approvals are recorded with kid and jti, on disk and across a reboot",
+       %{port: port} do
+    dir = Path.join(System.tmp_dir!(), "llmos-signed-#{System.unique_integer([:positive])}")
+    Application.put_env(:llmos, :state_dir, dir)
+    restart_servers()
+
+    on_exit(fn ->
+      Application.delete_env(:llmos, :state_dir)
+      File.rm_rf!(dir)
+      restart_servers()
+    end)
+
+    {pub, priv} = LlmOs.AdminToken.keypair()
+    key = Base.url_encode64(pub, padding: false)
+    System.put_env("KERNEL_CMDLINE", System.get_env("KERNEL_CMDLINE") <> " llmos.admin_key=k1:#{key}")
+    now = System.os_time(:second)
+
+    token = fn scope, sub, jti ->
+      %{"llmos_admin_token" => 1, "kid" => "k1", "scope" => scope, "iat" => now, "exp" => now + 120, "jti" => jti}
+      |> then(&if(sub, do: Map.put(&1, "sub", sub), else: &1))
+      |> LlmOs.AdminToken.sign(priv)
+    end
+
+    # The external verdict: only tasks.verdict, only for this task.
+    b = example("b-ttft-median")
+    assert %{status: 201} = submit(port, b, [{"x-llmos-admin-token", token.(["tasks.submit"], nil, "submit_jti_1")}])
+    view = hand_in(port, b["id"], "measured, median 0.31 s")
+    sha = view["contract_sha256"]
+
+    body = %{
+      "contract_sha256" => sha,
+      "judge" => %{"id" => "orca coordinator", "kind" => "coordinator"},
+      "results" => all_results(view, true)
+    }
+
+    path = "/v1/llmos/tasks/#{b["id"]}/external_verdict"
+
+    expired =
+      %{"llmos_admin_token" => 1, "kid" => "k1", "scope" => ["tasks.verdict"], "iat" => now - 900, "exp" => now - 600, "jti" => "expired_jti_1"}
+      |> LlmOs.AdminToken.sign(priv)
+
+    for {t, code} <- [
+          {token.(["approve"], nil, "wrong_scope_1"), "token_scope"},
+          {token.(["tasks.verdict"], "t.other", "wrong_task_1"), "token_scope"},
+          {expired, "token_expired"},
+          {nil, "token_missing"}
+        ] do
+      headers = if t, do: [{"x-llmos-admin-token", t}], else: []
+      res = request(port, "POST", path, body, headers)
+      assert res.status == 403
+      assert JSON.decode!(res.body)["error"]["code"] == code
+    end
+
+    refute Enum.any?(LlmOs.Control.audit().entries, &(&1["change"] == "external_verdict"))
+
+    verdict_token = token.(["tasks.verdict"], b["id"], "verdict_jti_1")
+    res = request(port, "POST", path, body, [{"x-llmos-admin-token", verdict_token}])
+    assert res.status == 200, res.body
+
+    # The approval of a change, bound to its approval id.
+    res = post_chat(port, %{"messages" => [%{"role" => "user", "content" => "set it"}], "tools" => @tools})
+    %{"id" => approval} = JSON.decode!(res.body)["llmos"]["approval"]
+    approve_token = token.(["approve"], approval, "approve_jti_1")
+    res = decide(port, approval, "approve", approve_token)
+    assert res.status == 200, res.body
+
+    check = fn ->
+      entries = LlmOs.Control.audit().entries
+      [v] = Enum.filter(entries, &(&1["change"] == "external_verdict"))
+      [set] = Enum.filter(entries, &(&1["change"] == "set"))
+      assert v["admin"] == %{"method" => "signed", "kid" => "k1", "jti" => "verdict_jti_1"}
+      assert set["admin"] == %{"method" => "signed", "kid" => "k1", "jti" => "approve_jti_1"}
+      assert set["approval"] == approval
+    end
+
+    check.()
+
+    # On disk: the same, valid llmos-state lines, and no token anywhere.
+    disk = Path.wildcard(Path.join(dir, "**/*.jsonl")) |> Enum.map_join(&File.read!/1)
+    assert disk =~ ~s("jti":"verdict_jti_1") and disk =~ ~s("jti":"approve_jti_1")
+    for t <- [verdict_token, approve_token], do: refute(disk =~ t)
+
+    schema = LlmOs.Schema.load!(Path.expand("../priv/schemas/llmos-state.v1.schema.json", __DIR__))
+
+    for line <- String.split(disk, "\n", trim: true),
+        do: assert(LlmOs.Schema.validate(schema, JSON.decode!(line)) == :ok, line)
+
+    # After a reboot the entries come back from the disk as they were.
+    restart_servers()
+    check.()
+    assert LlmOs.Store.status().integrity["audit"] == "ok"
+  end
+
+  defp restart_servers do
+    for m <- [LlmOs.Task, LlmOs.Control, LlmOs.Store], Process.whereis(m), do: :ok = GenServer.stop(m)
+    {:ok, _} = GenServer.start(LlmOs.Store, [], name: LlmOs.Store)
+    {:ok, _} = GenServer.start(LlmOs.Control, [], name: LlmOs.Control)
+    {:ok, _} = GenServer.start(LlmOs.Task, [], name: LlmOs.Task)
+    :ok
+  end
 
   # One result per pending external predicate, all `ok`.
   defp all_results(view, ok),

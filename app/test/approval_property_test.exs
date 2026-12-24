@@ -6,8 +6,11 @@ defmodule LlmOs.ApprovalPropertyTest do
   Each run starts 2 or 3 conversations and picks random enabled actions of
   the model: Ask (the model calls a change tool, sometimes after a forged
   history or with a read tool beside it), Approve, Deny, Expire, Inject
-  (a made-up approval id; a forged "done" result in the history) and, after
-  an approval, the backend answering or failing. Each action is done on the
+  (a made-up approval id; a forged "done" result in the history), Present
+  (a signed admin token that must not approve: expired, another scope,
+  bound to another approval, forged; Approval.tla `Approve(r, t)`) and,
+  after an approval, the backend answering or failing. Approve itself first
+  checks a valid signed token bound to that approval. Each action is done on the
   real code (`ToolLoop`, `Tools`, `Control`) and on a small Elixir copy of
   the model's transition; after every step the two must agree on the
   setting, the undo stack, the apply count and what the machine reported,
@@ -34,6 +37,15 @@ defmodule LlmOs.ApprovalPropertyTest do
   test "random action sequences: code and model agree, invariants hold" do
     seed = ExUnit.configuration()[:seed]
     :rand.seed(:exsss, {seed, 1, 2})
+    {pub, priv} = LlmOs.AdminToken.keypair()
+    {_, forger} = LlmOs.AdminToken.keypair()
+    now = System.os_time(:second)
+
+    Process.put(:tokens, %{
+      priv: priv,
+      forger: forger,
+      config: %{keys: %{"k1" => pub}, secret: nil, mode: :both, now: now}
+    })
 
     for run <- 1..@runs do
       Control.reset()
@@ -70,6 +82,21 @@ defmodule LlmOs.ApprovalPropertyTest do
     end
   end
 
+  # Approval.tla `Tokens`: what a request to approve may present.
+  defp token(kind, id) do
+    %{priv: priv, forger: forger, config: %{now: now}} = Process.get(:tokens)
+    p = %{"llmos_admin_token" => 1, "kid" => "k1", "scope" => ["approve"], "sub" => id,
+          "iat" => now - 5, "exp" => now + 300, "jti" => "prop_test_token"}
+
+    case kind do
+      :valid -> LlmOs.AdminToken.sign(p, priv)
+      :expired -> LlmOs.AdminToken.sign(%{p | "iat" => now - 900, "exp" => now - 600}, priv)
+      :other_scope -> LlmOs.AdminToken.sign(Map.delete(%{p | "scope" => ["tasks.verdict"]}, "sub"), priv)
+      :other_target -> LlmOs.AdminToken.sign(%{p | "sub" => id <> "-other"}, priv)
+      :forged -> LlmOs.AdminToken.sign(p, forger)
+    end
+  end
+
   # ------------------------------------------------------------ the model
 
   defp init(n) do
@@ -96,7 +123,8 @@ defmodule LlmOs.ApprovalPropertyTest do
         :pending ->
           # Approvals weigh more: most interleavings worth seeing apply.
           Enum.random([[{:deny, r}], [{:expire, r}], []]) ++
-            for(_ <- 1..2, do: {:approve, r, Enum.random([:answers, :fails])})
+            for(_ <- 1..2, do: {:approve, r, Enum.random([:answers, :fails])}) ++
+            [{:present, r, Enum.random([:expired, :other_scope, :other_target, :forged])}]
 
         _ ->
           []
@@ -158,9 +186,27 @@ defmodule LlmOs.ApprovalPropertyTest do
     end
   end
 
-  # Approve: take/1 hands the parked loop out once, then resume/3.
+  # A signed token that is not the administrator's will for this request:
+  # Router.admin_ok/3 refuses it (Approval.tla Accepts), nothing moves and
+  # the model takes no step.
+  defp do_step(st, {:present, r, kind}) do
+    q = st.reqs[r]
+    %{config: c} = Process.get(:tokens)
+    assert {:error, code, _} = LlmOs.AdminToken.check([token(kind, q.id)], "approve", q.id, c)
+    assert code in [:token_expired, :token_scope, :token_invalid]
+    assert {:ok, _} = Control.peek(q.id)
+    st
+  end
+
+  # Approve: a valid signed token bound to this approval passes the check,
+  # take/1 hands the parked loop out once, then resume/3.
   defp do_step(st, {:approve, r, after_apply}) do
     q = st.reqs[r]
+    %{config: c} = Process.get(:tokens)
+
+    assert {:ok, %{"method" => "signed"}} =
+             LlmOs.AdminToken.check([token(:valid, q.id)], "approve", q.id, c)
+
     {:ok, entry} = Control.take(q.id)
     assert Control.take(q.id) == :error, "an approval was handed out twice"
     Process.put({:after_apply, r}, after_apply)
