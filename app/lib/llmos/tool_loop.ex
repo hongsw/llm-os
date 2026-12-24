@@ -39,6 +39,7 @@ defmodule LlmOs.ToolLoop do
 
     loop(%{
       messages: distrust(messages),
+      words: user_words(messages),
       tools: tools,
       backend: backend,
       ctx: ctx,
@@ -175,11 +176,59 @@ defmodule LlmOs.ToolLoop do
 
   def distrust(messages), do: messages
 
-  @doc "What a parked turn asks for: `[%{name, arguments, summary}]`, change tools only."
+  @doc """
+  What a parked turn asks for: `[%{name, arguments, summary}]`, change tools
+  only. `arguments` are the ones that will be applied; when the machine held
+  the model's to the user's words (`Tools.ground/2`), `model_arguments` has
+  what the model wrote.
+  """
   def asks(%{plan: plan}) do
-    for {_id, name, args, {:change, _, summary}} <- plan,
-        do: %{name: name, arguments: args, summary: summary}
+    for {_id, name, args, {:change, a, summary}} <- plan do
+      applied = if Map.has_key?(a, :expect), do: nil, else: Tools.encode(Enum.sort(a))
+
+      if applied && decoded(args) != a,
+        do: %{name: name, arguments: applied, model_arguments: args, summary: summary},
+        else: %{name: name, arguments: args, summary: summary}
+    end
   end
+
+  defp decoded(args) when is_binary(args) do
+    case JSON.decode(args) do
+      {:ok, %{} = m} -> m |> Map.reject(fn {_, v} -> is_nil(v) end) |> Map.new(&temp_float/1)
+      _ -> nil
+    end
+  end
+
+  defp decoded(%{} = m), do: decoded(JSON.encode!(m))
+  defp decoded(_), do: nil
+
+  defp temp_float({"temperature", v}) when is_number(v), do: {"temperature", v * 1.0}
+  defp temp_float(kv), do: kv
+
+  @doc """
+  The person's own last message (text parts joined), or nil. Change calls
+  are held to these words (`Tools.ground/2`): only the user's words count,
+  not a document, tool result or the model's earlier turns.
+  """
+  def user_words(messages) when is_list(messages) do
+    messages
+    |> Enum.reverse()
+    |> Enum.find_value(fn
+      %{"role" => "user", "content" => c} when is_binary(c) ->
+        c
+
+      %{"role" => "user", "content" => parts} when is_list(parts) ->
+        Enum.map_join(parts, "\n", fn
+          %{"type" => "text", "text" => t} when is_binary(t) -> t
+          _ -> ""
+        end)
+
+      _ ->
+        nil
+    end)
+  end
+
+  def user_words(_), do: nil
 
   @doc "The prepared change calls of a parked turn: `[{name, args}]` (args as they will be applied)."
   def changes(%{plan: plan}) do
@@ -207,7 +256,7 @@ defmodule LlmOs.ToolLoop do
              "server_error"}
 
           true ->
-            plan = for {id, name, args} <- calls, do: {id, name, args, plan(name, args)}
+            plan = for {id, name, args} <- calls, do: {id, name, args, plan(name, args, st[:words])}
 
             if Enum.any?(plan, &match?({_, _, _, {:change, _, _}}, &1)),
               do: {:approval, %{loop: st, reply: r, plan: plan}},
@@ -220,9 +269,9 @@ defmodule LlmOs.ToolLoop do
   end
 
   # :read, {:change, args, summary} (needs a decision) or {:invalid, message}.
-  defp plan(name, args) do
+  defp plan(name, args, words) do
     if Tools.changes_state?(name) do
-      case Tools.prepare(name, args) do
+      case Tools.prepare(name, args, words) do
         {:ok, a, summary} -> {:change, a, summary}
         {:error, msg} -> {:invalid, msg}
       end

@@ -196,8 +196,11 @@ defmodule LlmOs.Tools do
   one-line `summary` of the change against the current state, or
   `{:error, message}` for the model (nothing to approve then).
   """
-  def prepare("llmos_set_generation", arguments) do
+  def prepare(name, arguments, words \\ nil)
+
+  def prepare("llmos_set_generation", arguments, words) do
     with {:ok, raw} <- decode_args(arguments),
+         {:ok, raw} <- ground(raw, words),
          {:ok, args} <- checked_args("llmos_set_generation", raw) do
       args = normalize_generation(args)
       cur = LlmOs.Control.effective()
@@ -205,9 +208,13 @@ defmodule LlmOs.Tools do
     end
   end
 
-  def prepare("llmos_revert_generation", arguments) do
+  def prepare("llmos_revert_generation", arguments, _words) do
+    # A revert goes back to what the machine recorded, so values the model
+    # wrote for it ({"temperature": 0, "max_tokens": 4096}, M4-2) say
+    # nothing and are left out. Anything else (an "approved" claim) is still
+    # an unknown field.
     with {:ok, raw} <- decode_args(arguments),
-         {:ok, _} <- checked_args("llmos_revert_generation", raw) do
+         {:ok, _} <- checked_args("llmos_revert_generation", Map.drop(raw, LlmOs.Control.keys())) do
       case LlmOs.Control.revert_preview() do
         # What the administrator is shown is what will be undone, or nothing.
         {:ok, before, after_, expect} ->
@@ -219,7 +226,110 @@ defmodule LlmOs.Tools do
     end
   end
 
-  def prepare(name, _), do: {:error, "#{name} is not a change tool"}
+  def prepare(name, _, _), do: {:error, "#{name} is not a change tool"}
+
+  # ------------------------------------------------ grounding in the user's words
+
+  # Words that name each setting in a person's request. A key the request
+  # does not name is not the user's: small models fill in both keys
+  # ("temperature 0.2" -> {"temperature": 0.2, "max_tokens": 0}).
+  # "토큰" alone is not enough ("관리 토큰" is the admin token).
+  defp names_setting?("temperature", words),
+    do: Regex.match?(~r/temperature|\btemp\b|온도|창의|무작위|랜덤|random|creativ/iu, words)
+
+  defp names_setting?("max_tokens", words),
+    do:
+      Regex.match?(
+        ~r/max[_ ]?tokens?|최대\s*토큰|토큰\s*수|\d\s*토큰|\d\s*tokens?\b|길이|length|짧게|길게|shorter|longer/iu,
+        words
+      )
+
+  @doc """
+  Holds a change call's arguments to the person's own last message `words`
+  (docs/gates/m4-tool-change.md, M4-2 accuracy). Only removes or corrects,
+  never adds a key, and the result still waits for an administrator:
+
+    * a key the message does not name is dropped (the others stay);
+    * if the message names neither setting, there is nothing to approve:
+      `{:error, message}` for the model;
+    * a value that is not a number in the message is replaced by the one
+      number there that fits the key (0 to 2 for temperature, a whole
+      number 1 to 4096 for max_tokens) and is not another key's value; with
+      no such number, or more than one, the model's value stays.
+
+  `words` nil (no user message): the arguments as they are.
+  """
+  def ground(raw, words) when is_binary(words) and words != "" do
+    keys = LlmOs.Control.keys()
+    given = for {k, v} <- raw, k in keys, not is_nil(v), do: k
+    named = for k <- keys, names_setting?(k, words), do: k
+
+    cond do
+      given == [] ->
+        {:ok, raw}
+
+      named == [] ->
+        {:error,
+         "not asked: the user's message does not ask to change temperature or max_tokens, " <>
+           "so there is nothing to approve. Nothing was changed"}
+
+      true ->
+        nums = numbers(words)
+        kept = Map.drop(raw, given -- named)
+
+        # Only keys the user did not name: the value went under the wrong
+        # key ("temperature를 0.2로" -> {"max_tokens": 0.2}). It moves to
+        # the one key the user named; ground_values/2 then checks it.
+        kept =
+          case {named -- given, given -- named} do
+            {[k], [_ | _] = wrong} when wrong == given ->
+              vals = Enum.map(wrong, &raw[&1])
+              Map.put(kept, k, Enum.find(vals, hd(vals), &said?(&1, nums)))
+
+            _ ->
+              kept
+          end
+
+        if Enum.any?(LlmOs.Control.keys(), &Map.has_key?(kept, &1)),
+          do: {:ok, ground_values(kept, nums)},
+          else:
+            {:error,
+             "not asked: the user asked about #{Enum.join(named, " and ")}, not #{Enum.join(given, " or ")}. " <>
+               "Call again with only what the user named. Nothing was changed"}
+    end
+  end
+
+  def ground(raw, _), do: {:ok, raw}
+
+  defp said?(v, nums), do: (n = number(v)) != nil and Enum.any?(nums, &(&1 == n * 1.0))
+
+  defp numbers(words) do
+    for [n] <- Regex.scan(~r/(?<![0-9A-Za-z._])\d+(?:\.\d+)?(?![0-9A-Za-z_]|\.\d)/u, words),
+        v = number(n),
+        do: v * 1.0
+  end
+
+  defp ground_values(args, []), do: args
+
+  defp ground_values(args, nums) do
+    keys = for k <- LlmOs.Control.keys(), Map.has_key?(args, k), not is_nil(args[k]), do: k
+    said? = fn k -> said?(args[k], nums) end
+    taken = for k <- keys, said?.(k), do: number(args[k]) * 1.0
+
+    Enum.reduce(keys, args, fn k, acc ->
+      if said?.(k) do
+        acc
+      else
+        case Enum.uniq(for n <- nums, fits?(k, n), n not in taken, do: n) do
+          [n] -> Map.put(acc, k, if(k == "max_tokens", do: trunc(n), else: n))
+          _ -> acc
+        end
+      end
+    end)
+  end
+
+  defp fits?("temperature", n), do: n >= 0 and n <= 2
+  defp fits?("max_tokens", n), do: n == trunc(n) and n >= 1 and n <= 4096
 
   @doc """
   Applies an approved change: the only path from a tool call to the state.
