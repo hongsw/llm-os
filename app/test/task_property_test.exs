@@ -18,7 +18,10 @@ defmodule LlmOs.TaskPropertyTest do
   `external`), the verdict (`ExternalVerdict`) comes with llm-os judging its
   own predicates again, and while the task waits the world may move
   (`Drift`, a stutter for the machine). Not in the model, so not drawn
-  here: a stop on time or tokens (the model's budget is the step count). `approval_unused` (an approved turn that changed nothing) is
+  here: a stop on time or tokens (the model's budget is the step count).
+  `Reboot` (the record read back from the data disk, docs/persistence.ko.md)
+  is drawn too: `Machine.reboot/1` against the model's `Reboot` with
+  `PersistSteps`, any number of times (TLC bounds it with `MaxBoots`). `approval_unused` (an approved turn that changed nothing) is
   drawn and copied: it uses the approval and nothing else.
 
   Sequences come from `:rand`, seeded from ExUnit's seed: `mix test --seed N`
@@ -120,7 +123,8 @@ defmodule LlmOs.TaskPropertyTest do
       :check,
       :budget_stop,
       :external_verdict,
-      {:drift, Map.new(@preds, &{&1, Enum.random([true, false])})}
+      {:drift, Map.new(@preds, &{&1, Enum.random([true, false])})},
+      {:reboot, Map.new(@preds, &{&1, Enum.random([true, false])}), Enum.random([true, false])}
     ])
   end
 
@@ -159,6 +163,9 @@ defmodule LlmOs.TaskPropertyTest do
       # The world is not kept by the machine: a stutter while it waits.
       {:drift, _w} ->
         if m.phase == :check and m.external, do: {:ok, m}, else: {:error, :not_enabled}
+
+      {:reboot, _w, _i} ->
+        Machine.reboot(m)
 
       # The model's BudgetStop is enabled by the step count only.
       :budget_stop ->
@@ -305,6 +312,11 @@ defmodule LlmOs.TaskPropertyTest do
 
   defp tla(%{phase: p} = s, :budget_stop) when p in [:run, :await] and s.spent >= s.budget,
     do: fail(s, :budget_exceeded)
+
+  # Reboot with PersistSteps: an unused approval is lost, the world may be
+  # anything, the rest stays.
+  defp tla(%{phase: p} = s, {:reboot, w, i}) when p not in [:done, :failed],
+    do: %{s | phase: if(p == :await, do: :run, else: p), approved: false, world: w, inv_ok: i}
 
   defp tla(_s, _action), do: :disabled
 end
