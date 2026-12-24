@@ -146,6 +146,25 @@ defmodule LlmOs.Task.Machine do
       else: fail(m, :failed)
   end
 
+  @doc """
+  The machine rebooted and the task's record was read back from the data
+  disk (`Reboot` in the model, docs/persistence.ko.md): an approval that was
+  not used yet is lost with its parked loop, so a task waiting for the
+  administrator goes back to `run` and an unused grant is dropped. Nothing
+  else changes; spent steps and rounds stay spent. Only a live task.
+  """
+  def reboot(%__MODULE__{phase: p} = m) when p not in @terminal,
+    do: {:ok, %{m | phase: if(p == :await, do: :run, else: p), approved: false}}
+
+  def reboot(_), do: {:error, :not_enabled}
+
+  @doc """
+  The task's record on disk failed its check at boot (hash chain, contract
+  hash): it ends as failed and a verdict it had is not trusted. Not in the
+  model (the model has no damaged disk); it keeps the model's invariants.
+  """
+  def corrupt(%__MODULE__{} = m), do: fail(m, :failed)
+
   @doc "Out of budget (steps, time or tokens): no further step."
   def budget_stop(%__MODULE__{phase: p} = m) when p in [:run, :await],
     do: {:ok, fail(m, :budget_exceeded)}

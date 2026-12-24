@@ -87,7 +87,8 @@ defmodule LlmOs.Router do
         meminfo_kb: LlmOs.System.meminfo()
       },
       schedulers: System.schedulers_online(),
-      settings: LlmOs.Control.status()
+      settings: LlmOs.Control.status(),
+      persistence: persistence()
     })
   end
 
@@ -104,7 +105,23 @@ defmodule LlmOs.Router do
 
   get "/v1/llmos/audit" do
     %{entries: e, dropped: d} = LlmOs.Control.audit()
-    json(conn, 200, %{object: "list", data: e, dropped: d})
+    st = LlmOs.Store.status()
+
+    json(conn, 200, %{
+      object: "list",
+      data: e,
+      dropped: d,
+      head: st.head,
+      integrity: st.integrity,
+      persistence: persistence(st)
+    })
+  end
+
+  # Where tasks and the audit log are kept (docs/persistence.ko.md).
+  defp persistence(st \\ LlmOs.Store.status()) do
+    %{"mode" => Atom.to_string(st.mode), "integrity" => st.integrity}
+    |> then(&if(st.dir, do: Map.put(&1, "dir", st.dir), else: &1))
+    |> then(&if(st.reason, do: Map.put(&1, "reason", st.reason), else: &1))
   end
 
   get "/v1/llmos/tasks" do
@@ -119,6 +136,9 @@ defmodule LlmOs.Router do
       case LlmOs.Task.submit(i) do
         {:ok, view} ->
           json(conn, 201, view)
+
+        {:error, :persistence_degraded} ->
+          error(conn, 503, LlmOs.Task.persistence_msg(), "persistence_degraded")
 
         {:error, errs} ->
           json(conn, 400, %{
@@ -153,6 +173,7 @@ defmodule LlmOs.Router do
       {:ok, _not_a_map} -> error(conn, 400, "request body must be a JSON object", "invalid_request_error")
       {:error, 404, msg} -> error(conn, 404, msg, "not_found")
       {:error, 409, msg} -> error(conn, 409, msg, "task_state")
+      {:error, 503, msg} -> error(conn, 503, msg, "persistence_degraded")
       {:error, msg} -> error(conn, 400, msg, "invalid_request_error")
     end
   end
@@ -179,6 +200,7 @@ defmodule LlmOs.Router do
 
       {:error, 404, msg} -> error(conn, 404, msg, "not_found")
       {:error, 409, type, msg} -> error(conn, 409, msg, type)
+      {:error, 503, type, msg} -> error(conn, 503, msg, type)
       {:error, status, msg, type} -> error(conn, status, msg, type)
       {:error, msg} -> error(conn, 400, msg, "invalid_request_error")
     end
@@ -286,6 +308,9 @@ defmodule LlmOs.Router do
 
         {:error, 404, msg} ->
           error(conn, 404, msg, "not_found")
+
+        {:error, 503, msg} ->
+          error(conn, 503, msg, "persistence_degraded")
 
         {:error, status, msg} ->
           error(conn, status, msg, "task_state")

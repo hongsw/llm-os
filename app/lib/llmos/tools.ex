@@ -229,11 +229,15 @@ defmodule LlmOs.Tools do
   """
   def apply_change(name, args, meta \\ %{})
 
-  def apply_change("llmos_set_generation", args, meta) do
-    {:ok, before, after_, seq} =
-      LlmOs.Control.set(args, Map.put(meta, "tool", "llmos_set_generation"))
+  # docs/persistence.ko.md 6: no change without its record on the data disk.
+  @not_recorded "not changed: the audit log cannot be written to the data disk " <>
+                  "(GET /v1/llmos/status, persistence), so no change is made until the next boot. Nothing was changed"
 
-    {:ok, change_result("changed", before, after_), seq}
+  def apply_change("llmos_set_generation", args, meta) do
+    case LlmOs.Control.set(args, Map.put(meta, "tool", "llmos_set_generation")) do
+      {:ok, before, after_, seq} -> {:ok, change_result("changed", before, after_), seq}
+      {:error, :persistence_degraded} -> {:error, @not_recorded}
+    end
   end
 
   def apply_change("llmos_revert_generation", %{expect: expect}, meta) do
@@ -243,6 +247,9 @@ defmodule LlmOs.Tools do
 
       {:error, :nothing_to_revert} ->
         {:error, "nothing to revert: no change has been approved since boot"}
+
+      {:error, :persistence_degraded} ->
+        {:error, @not_recorded}
 
       {:error, :stale} ->
         {:error,
