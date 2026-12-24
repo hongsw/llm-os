@@ -14,6 +14,7 @@ defmodule LlmOs.Router do
       POST /v1/llmos/tasks         submit a task; local socket or admin token
       GET  /v1/llmos/tasks/:id     one task, its results and report
       POST /v1/llmos/tasks/:id/hand_in  the agent asks the judge to check
+      POST /v1/llmos/tasks/:id/external_verdict  an external judge's results; admin token, local too
       GET  /v1/llmos/setup         the backend choice (LlmOs.SetupApi)
       POST /v1/llmos/setup         change it; local socket or admin token
       GET  /v1/llmos/apps          the apps on this machine (LlmOs.Apps)
@@ -86,7 +87,8 @@ defmodule LlmOs.Router do
         meminfo_kb: LlmOs.System.meminfo()
       },
       schedulers: System.schedulers_online(),
-      settings: LlmOs.Control.status()
+      settings: LlmOs.Control.status(),
+      persistence: persistence()
     })
   end
 
@@ -103,7 +105,23 @@ defmodule LlmOs.Router do
 
   get "/v1/llmos/audit" do
     %{entries: e, dropped: d} = LlmOs.Control.audit()
-    json(conn, 200, %{object: "list", data: e, dropped: d})
+    st = LlmOs.Store.status()
+
+    json(conn, 200, %{
+      object: "list",
+      data: e,
+      dropped: d,
+      head: st.head,
+      integrity: st.integrity,
+      persistence: persistence(st)
+    })
+  end
+
+  # Where tasks and the audit log are kept (docs/persistence.ko.md).
+  defp persistence(st \\ LlmOs.Store.status()) do
+    %{"mode" => Atom.to_string(st.mode), "integrity" => st.integrity}
+    |> then(&if(st.dir, do: Map.put(&1, "dir", st.dir), else: &1))
+    |> then(&if(st.reason, do: Map.put(&1, "reason", st.reason), else: &1))
   end
 
   get "/v1/llmos/tasks" do
@@ -118,6 +136,9 @@ defmodule LlmOs.Router do
       case LlmOs.Task.submit(i) do
         {:ok, view} ->
           json(conn, 201, view)
+
+        {:error, :persistence_degraded} ->
+          error(conn, 503, LlmOs.Task.persistence_msg(), "persistence_degraded")
 
         {:error, errs} ->
           json(conn, 400, %{
@@ -152,6 +173,35 @@ defmodule LlmOs.Router do
       {:ok, _not_a_map} -> error(conn, 400, "request body must be a JSON object", "invalid_request_error")
       {:error, 404, msg} -> error(conn, 404, msg, "not_found")
       {:error, 409, msg} -> error(conn, 409, msg, "task_state")
+      {:error, 503, msg} -> error(conn, 503, msg, "persistence_degraded")
+      {:error, msg} -> error(conn, 400, msg, "invalid_request_error")
+    end
+  end
+
+  # The external judge's results (docs/task-judge.ko.md section 7). The admin
+  # token is needed on the local listeners too: they include the apps'
+  # loopback port, and nobody but the administrator may report a task done.
+  post "/v1/llmos/tasks/:id/external_verdict" do
+    with :ok <- admin_ok(conn, :approve),
+         {:ok, body, conn} <- read_all(conn),
+         {:ok, %{} = b} <- decode(body),
+         {:ok, view} <- LlmOs.Task.external_verdict(id, b) do
+      json(conn, 200, view)
+    else
+      {:ok, _not_a_map} -> error(conn, 400, "request body must be a JSON object", "invalid_request_error")
+      {:error, 400, errs} when is_list(errs) ->
+        json(conn, 400, %{
+          error: %{
+            message: "invalid external verdict: " <> Enum.join(errs, "; "),
+            type: "invalid_request_error",
+            details: errs
+          }
+        })
+
+      {:error, 404, msg} -> error(conn, 404, msg, "not_found")
+      {:error, 409, type, msg} -> error(conn, 409, msg, type)
+      {:error, 503, type, msg} -> error(conn, 503, msg, type)
+      {:error, status, msg, type} -> error(conn, status, msg, type)
       {:error, msg} -> error(conn, 400, msg, "invalid_request_error")
     end
   end
@@ -258,6 +308,9 @@ defmodule LlmOs.Router do
 
         {:error, 404, msg} ->
           error(conn, 404, msg, "not_found")
+
+        {:error, 503, msg} ->
+          error(conn, 503, msg, "persistence_degraded")
 
         {:error, status, msg} ->
           error(conn, status, msg, "task_state")
@@ -716,7 +769,12 @@ defmodule LlmOs.Router do
   end
 
   defp task_audit(nil), do: 0
-  defp task_audit(task), do: Enum.count(LlmOs.Control.audit().entries, &(&1["task_id"] == task))
+  defp task_audit(task),
+    do:
+      Enum.count(
+        LlmOs.Control.audit().entries,
+        &(&1["task_id"] == task and LlmOs.Control.change_entry?(&1))
+      )
 
   defp peek(id) do
     case LlmOs.Control.peek(id) do

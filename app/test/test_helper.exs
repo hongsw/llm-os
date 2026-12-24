@@ -1,4 +1,7 @@
 for app <- [:bandit, :mint, :public_key], do: {:ok, _} = Application.ensure_all_started(app)
+# Where tasks and the audit log are kept: memory here (no data disk);
+# test/persistence_test.exs restarts the three with a directory.
+{:ok, _} = GenServer.start(LlmOs.Store, [], name: LlmOs.Store)
 # Settings and parked approvals; tests that change them call LlmOs.Control.reset/0.
 {:ok, _} = GenServer.start(LlmOs.Control, [], name: LlmOs.Control)
 # Tasks and their verdicts (LlmOs.Task); tests that use them call LlmOs.Task.reset/0.

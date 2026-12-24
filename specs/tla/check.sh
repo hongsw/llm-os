@@ -1,10 +1,11 @@
 #!/bin/sh
 # Model-checks Approval.tla (docs/formal/approval.md) and Task.tla (the task
 # instruction draft, docs/task-judge.ko.md) with TLC.
-#   specs/tla/check.sh          the code now (2 and 3 conversations), the old
-#                               behaviours and the token checks turned off one
-#                               at a time, which must fail, and the task
-#                               model with its four naive designs, which must fail
+#   specs/tla/check.sh          the code now (2 and 3 conversations, one
+#                               reboot), the old behaviours and the token
+#                               checks turned off one at a time, which must
+#                               fail, and the task model with its seven naive
+#                               designs, which must fail
 #   specs/tla/check.sh --full   also 3 conversations with two kinds of claim (~3 min)
 # Needs java (11 or later). JAVA=/path/to/java to pick one.
 set -eu
@@ -40,10 +41,14 @@ run OldClaim ClaimsChecked || status=1
 run OldNoExpiry ApprovedOnlyByAdmin || status=1
 run OldNoScope ApprovedOnlyByAdmin || status=1
 run OldNoTarget ApprovedOnlyByAdmin || status=1
+run OldMemoryAudit AuditKeepsEverything || status=1
 run Task ok Task || status=1
 run OldTrustAgent NoFalseDone Task || status=1
 run OldAgentCopy NoFalseDone Task || status=1
 run OldNoBudget WithinBudget Task || status=1
 run OldNoRollback FailedOffersRollback Task || status=1
+run OldAgentVerdict NoFalseDone Task || status=1
+run OldNoRecheck NoFalseDone Task || status=1
+run OldNoPersist BudgetAcrossReboots Task || status=1
 if [ "${1:-}" = --full ]; then run ApprovalFull ok || status=1; fi
 exit $status

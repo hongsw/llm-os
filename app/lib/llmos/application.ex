@@ -34,7 +34,7 @@ defmodule LlmOs.Application do
     apps = if apps?, do: [LlmOs.Apps], else: []
 
     children =
-      [LlmOs.Control, LlmOs.Task] ++
+      [LlmOs.Store, LlmOs.Control, LlmOs.Task] ++
         memlog ++
         engine ++
         [
@@ -54,6 +54,10 @@ defmodule LlmOs.Application do
       )
 
     LlmOs.System.say("listening", port: port, uptime: LlmOs.System.uptime())
+
+    # Tasks the judge was checking when the machine went down are checked
+    # again now that the API (http predicates) listens.
+    if Process.whereis(LlmOs.Task), do: spawn(fn -> LlmOs.Task.recheck_all() end)
     if Process.whereis(LlmOs.Console), do: LlmOs.Console.go()
     result
   end
