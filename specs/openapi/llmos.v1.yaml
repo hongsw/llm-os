@@ -28,7 +28,8 @@ info:
 
     Some routes behave differently when local (see each operation).
 
-    Every error body is `{"error": {"message", "type"}}`.
+    Every error body is `{"error": {"message", "type"}}`. A refused admin
+    token also carries `error.code` (see the `AdminToken` parameter).
 
     The OpenAI-compatible routes (`/v1/models`, `/v1/chat/completions`) are
     served by the built-in engine or, in gateway mode, proxied to an upstream
@@ -229,7 +230,9 @@ paths:
       summary: Approve or deny a change a tool asked for
       description: |
         `approve` needs the admin token in `x-llmos-admin-token` (also on the
-        local socket). A wrong or missing token leaves the change waiting.
+        local socket); a signed token needs scope `approve`, and its `sub`,
+        if any, must be this `id`. A wrong or missing token leaves the
+        change waiting.
         `deny` needs no token. The answer is the rest of the chat answer, as
         JSON, in the language of the question; it can ask for another
         approval.
@@ -267,7 +270,10 @@ paths:
         "401":
           $ref: "#/components/responses/Unauthorized"
         "403":
-          description: Approve without the right admin token, or the machine has none.
+          description: |
+            Approve without an admin token that allows it, or the machine has
+            none. `error.type` is `permission_error`, `error.code` says why
+            (see the `AdminToken` parameter).
           content:
             application/json:
               schema:
@@ -372,7 +378,7 @@ paths:
       summary: Submit a task instruction
       description: |
         The issuer's act. Allowed from the local socket, or over the network
-        with the admin token. The body is a task instruction
+        with the admin token (a signed token needs scope `tasks.submit`). The body is a task instruction
         (`app/priv/schemas/llmos-task.v1.schema.json`, draft); the machine
         checks it against the schema and the tool table, seals it (its
         `contract_sha256`) and takes the baseline of the settings it names.
@@ -409,7 +415,10 @@ paths:
         "401":
           $ref: "#/components/responses/Unauthorized"
         "403":
-          description: Over the network without the right admin token, or the machine has none.
+          description: |
+            Over the network without an admin token that allows it, or the
+            machine has none. `error.code` says why (see the `AdminToken`
+            parameter).
           content:
             application/json:
               schema:
@@ -500,7 +509,8 @@ paths:
         llm-os (for example the coordinator that got the worker's
         `worker_done`). docs/task-judge.ko.md section 7.
 
-        Needs the admin token, on the local socket too: the local listeners
+        Needs the admin token (a signed token needs scope `tasks.verdict`,
+        and its `sub`, if any, must be this `id`), on the local socket too: the local listeners
         include the apps' loopback port, and an app or the agent must not
         be able to report a task done. No token, no effect, and nothing is
         recorded.
@@ -607,7 +617,8 @@ paths:
       summary: Change the backend choice
       description: |
         Allowed from the local socket, or over the network with the admin
-        token in `x-llmos-admin-token`. Applies at once. The API key never
+        token in `x-llmos-admin-token` (a signed token needs scope `setup`).
+        Applies at once. The API key never
         comes back. `saved` is false when there is no data volume.
       parameters:
         - $ref: "#/components/parameters/AdminToken"
@@ -664,7 +675,9 @@ paths:
         "401":
           $ref: "#/components/responses/Unauthorized"
         "403":
-          description: Asked over the network without the admin token.
+          description: |
+            Asked over the network without an admin token that allows it.
+            `error.code` says why (see the `AdminToken` parameter).
           content:
             application/json:
               schema:
@@ -813,8 +826,36 @@ components:
       in: header
       required: false
       description: |
-        `llmos.admin_token` or `/data/llmos/admin_token`. Approves tool
-        changes and lets the network change the backend.
+        The administrator's authority, in this header only (never in a body
+        or a conversation). Two forms (docs/admin-token.ko.md):
+
+        - **Signed token** `llmos1.<payload>.<signature>`. `<payload>` is
+          the JSON object of `app/priv/schemas/llmos-admin-token.v1.schema.json`
+          (`kid`, `scope`, optional `sub`, `iat`, `exp`, `jti`) as base64url
+          without padding; `<signature>` is Ed25519 over the ASCII bytes
+          `llmos1.<payload>`, base64url without padding. Verified with the
+          public key named `kid` in `/data/llmos/admin_keys`
+          (`llmos.admin_keys_file=`) or `llmos.admin_key=<kid>:<key>`. The
+          machine has no private key. At most 3600 seconds from `iat` to
+          `exp`, 60 seconds of clock skew. Scopes: `approve` (approve a
+          change), `setup` (POST /v1/llmos/setup over the network),
+          `tasks.submit` (POST /v1/llmos/tasks over the network),
+          `tasks.verdict` (external verdicts, contract PR #52).
+        - **Shared secret** (deprecated, accepted during the transition):
+          `llmos.admin_token` or `/data/llmos/admin_token`, compared in
+          constant time; allows every scope. `llmos.admin_auth=signed`
+          refuses it even when it is set.
+
+        A refused token answers 403 `permission_error` with `error.code`:
+        `admin_key_missing` (no public key and no secret; nothing can be
+        approved), `token_missing`, `token_invalid` (format, payload,
+        unknown `kid`, signature, lifetime over 3600 s: one code, so the
+        answer does not say which part of a forgery failed),
+        `token_expired`, `token_not_yet_valid`, `token_scope` (scope or
+        `sub` does not cover this request), `secret_disabled` (a shared
+        secret while `llmos.admin_auth=signed`), `clock_unset` (the
+        machine's clock is before 2026-01-01, so it cannot check `exp`; it
+        refuses signed tokens rather than guess).
       schema:
         type: string
     AppId:
@@ -895,6 +936,20 @@ components:
                 - screen_unavailable
                 - configured_by_cmdline
                 - task_state
+            code:
+              type: string
+              description: |
+                Set when an admin token is refused (403); one of the codes
+                listed under the `AdminToken` parameter.
+              examples:
+                - admin_key_missing
+                - token_missing
+                - token_invalid
+                - token_expired
+                - token_not_yet_valid
+                - token_scope
+                - secret_disabled
+                - clock_unset
             details:
               type: array
               description: Every reason, when there are several (task submission).
@@ -1248,6 +1303,22 @@ components:
               type: integer
               minimum: 0
               description: Tasks that were waiting for an approval and went back to `run`.
+        admin:
+          type: object
+          description: |
+            How this entry was authorized: the approval of a `set` or
+            `revert`, or the submission of an `external_verdict`. `signed`
+            names the key and the token (`kid`, `jti`), never the token
+            itself; `secret` is the deprecated shared secret. Kept on the
+            data disk with the rest of the entry (llmos-state).
+          required: [method]
+          properties:
+            method:
+              enum: [signed, secret]
+            kid:
+              type: string
+            jti:
+              type: string
       additionalProperties: true
     Overrides:
       type: object

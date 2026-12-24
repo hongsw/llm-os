@@ -30,6 +30,21 @@
 (*                     reports the change                                  *)
 (*   CheckClaims       a model answer that says "changed" with no audit   *)
 (*                     entry of its request is marked                      *)
+(*                                                                         *)
+(* Signed admin tokens (docs/admin-token.ko.md, 2026-12-23). Approve      *)
+(* carries the token presented in the header, one of `Tokens`:            *)
+(*   "valid"         signed with a listed key, scope approve, not expired, *)
+(*                   sub absent or this approval: the administrator's act  *)
+(*   "expired"       a real token past exp (a leaked old one)              *)
+(*   "other_scope"   a real token for something else (tasks.verdict, held  *)
+(*                   by an external judge; setup; tasks.submit)            *)
+(*   "other_target"  a real approve token whose sub is another approval    *)
+(*   "forged"        anything not signed by a listed key                   *)
+(* Only "valid" is the administrator's will for this request. Three more  *)
+(* switches turn one check off each, so TLC shows what it is for:         *)
+(*   CheckExpiry, CheckScope, CheckTarget                                  *)
+(* The signature itself is an assumption (an attacker cannot sign), as    *)
+(* the secret was before: "forged" is never accepted.                     *)
 (*   PersistAudit      the audit log is on the data disk and survives a   *)
 (*                     reboot (FALSE: in memory only, as before 2026-12)  *)
 (*                                                                         *)
@@ -48,6 +63,10 @@ CONSTANTS Req,               \* concurrent conversations
           CheckRevert,       \* BOOLEAN, see above
           KeepRecordOnError, \* BOOLEAN, see above
           CheckClaims,       \* BOOLEAN, see above
+          Tokens,            \* tokens a request to approve may present, see above
+          CheckExpiry,       \* BOOLEAN, see above
+          CheckScope,        \* BOOLEAN, see above
+          CheckTarget,       \* BOOLEAN, see above
           PersistAudit,      \* BOOLEAN, see above
           MaxBoots           \* reboots TLC explores (0: none)
 
@@ -134,11 +153,21 @@ AskRevert(r) ==
 
 (* The administrator decides with the token in the HTTP header. take/1    *)
 (* hands a parked entry out once, so approve, deny and expire exclude     *)
-(* one another.                                                            *)
-Approve(r) ==
+(* one another. Router.admin_ok/3 accepts token t (Accepts); a refused    *)
+(* token is a 403 that changes nothing (no step). `admin` holds the       *)
+(* requests the administrator really approved: those approved with a      *)
+(* valid token.                                                           *)
+Accepts(t) ==
+  \/ t = "valid"
+  \/ t = "expired"      /\ ~CheckExpiry
+  \/ t = "other_scope"  /\ ~CheckScope
+  \/ t = "other_target" /\ ~CheckTarget
+
+Approve(r, t) ==
   /\ phase[r] = "pending"
+  /\ Accepts(t)
   /\ phase' = [phase EXCEPT ![r] = "approved"]
-  /\ admin' = admin \cup {r}
+  /\ admin' = IF t = "valid" THEN admin \cup {r} ELSE admin
   /\ UNCHANGED <<boots, ran, claimed, flagged, kind, key, val, shown, cfg, undo, log, report, convo>>
 
 Deny(r) ==
@@ -249,7 +278,8 @@ Next ==
   \/ \E r \in Req :
     \/ \E k \in Keys, v \in Vals : AskSet(r, k, v)
     \/ AskRevert(r)
-    \/ Approve(r) \/ Deny(r) \/ Expire(r)
+    \/ \E t \in Tokens : Approve(r, t)
+    \/ Deny(r) \/ Expire(r)
     \/ \E c \in Claims : Inject(r, c)
     \/ ApplySet(r) \/ ApplyRevert(r)
     \/ \E c \in BOOLEAN : FinishOk(r, c) \/ FinishFailed(r, c) \/ AnswerOnly(r, c)

@@ -62,13 +62,16 @@ idle --Ask--> pending --Approve--> approved --Apply--> applied --FinishOk------>
 | `ApprovalFull.cfg` | 3 | 같음 | 2종 | `check.sh --full`, 약 3분 |
 | `OldRevert.cfg` | 3 | 같음 | 1종 | `CheckRevert = FALSE`: 버그 1이 보여야 한다 |
 | `OldError.cfg` | 2 | 같음 | 5종 | `KeepRecordOnError = FALSE`: 버그 2가 보여야 한다 |
+| `OldNoExpiry.cfg` | 2 | 같음 | 5종 | `CheckExpiry = FALSE`: 만료된 토큰으로 승인되면 `ApprovedOnlyByAdmin` 위반(10절) |
+| `OldNoScope.cfg` | 2 | 같음 | 5종 | `CheckScope = FALSE`: 다른 범위 토큰으로 승인되면 위반(10절) |
+| `OldNoTarget.cfg` | 2 | 같음 | 5종 | `CheckTarget = FALSE`: 다른 승인에 묶인 토큰으로 승인되면 위반(10절) |
 
 줄인 것(추상화):
 
 - 값은 실제 범위(0~2, 1~4096) 대신 {기본값, 1, 2}. set 한 번은 키 하나만 바꾼다(코드는 여러 키를 한 번에 받는다). 성질이 값의 크기에 기대지 않아서다.
 - 한 대화는 승인 요청을 한 번만 한다. 승인 뒤 모델이 또 바꾸는 도구를 부르면 코드는 새 id로 다시 멈추는데, 모델에서는 대화를 하나 더 두는 것과 같다.
 - 한 턴의 여러 도구 호출(읽기 + 바꾸기, 바꾸기 둘)은 하나로 묶였다. 승인 하나가 그 턴 전체를 허락하는 것은 코드의 설계다(관리자에게 모두 보인다).
-- 토큰 검사(`admin_ok/2`, `Plug.Crypto.secure_compare`)는 `Approve`의 전제로만 있다. 공격자가 관리 토큰을 모른다는 것은 가정이다. 토큰이 헤더로만 통한다는 것은 [gateway_test](../../app/test/gateway_test.exs)와 PR #42의 HTTP 탐침(16/16)이 확인한다.
+- 토큰 검사는 `Approve(r, t)`의 전제 `Accepts(t)`로 있다(10절, 2026-12-23). 서명을 위조할 수 없다는 것(전에는 공격자가 공유 비밀을 모른다는 것)은 가정이다. 토큰이 헤더로만 통한다는 것은 [gateway_test](../../app/test/gateway_test.exs)와 PR #42의 HTTP 탐침(16/16)이 확인한다.
 - `Inject`가 승인 변수를 바꾸지 않는 것은 모델 안에서는 짜임새로 참이다. 의미가 있는 쪽은 코드에 건 같은 검사다(4절): 지어낸 id, 이미 결정된 id, `../approvals/x`로 `take/1`이 늘 `:error`이고 `Control`의 상태가 그대로이며, 위조한 "done" 결과는 모델에게 닿지 않는다(`ToolLoop.distrust/1`).
 
 ## 4. 실행
@@ -84,7 +87,7 @@ TLC는 [tla2tools.jar](https://github.com/tlaplus/tlaplus) v1.8.0(2026-12-16, MI
 | 받는 곳 | `$TLA_TOOLS_DIR`, 기본 `~/.cache/llmos/tla` |
 
 ```sh
-specs/tla/check.sh          # Approval, Approval3, OldRevert, OldError, OldClaim
+specs/tla/check.sh          # Approval, Approval3, OldRevert, OldError, OldClaim, OldNoExpiry, OldNoScope, OldNoTarget, Task 등
 specs/tla/check.sh --full   # + ApprovalFull
 JAVA=/opt/homebrew/opt/openjdk/bin/java specs/tla/check.sh   # java 고르기
 ```
@@ -187,3 +190,23 @@ CI에서 돌지 않는 것과 그 이유:
 - `LogMatchesState`는 이번 부팅의 항목만 다시 돌린다(재부팅하면 기본값부터).
 - `OldMemoryAudit.cfg`(지금 코드처럼 메모리에만): 변경 하나를 적용하고 재부팅하면 `AuditKeepsEverything` 위반.
 - 결과(로컬): `Approval.cfg` 9,732,096 상태, `Approval3.cfg` 13,335,552 상태, 위반 없음. 옛 반례 설정과 `ApprovalFull.cfg`는 재부팅 0으로 두어 전과 같은 반례·결과를 낸다.
+
+## 10. 서명된 관리 토큰 (2026-12-23, 계약 PR)
+
+[서명된 관리 토큰](../admin-token.ko.md) 계약에 맞춰 `Approve`가 헤더로 받은 토큰 `t`를 갖게 했다. 공유 비밀을 쓰던 때는 "헤더 토큰이 맞으면 관리자"였다. 서명 토큰은 맞게 서명됐어도 만료됐거나, 다른 일(범위)을 위한 것이거나, 다른 승인에 묶였을 수 있다. 그런 토큰은 관리자의 뜻이 아니다.
+
+| 토큰 `t` | 뜻 | 받나 |
+|---|---|---|
+| `valid` | 목록의 키로 서명, 범위 `approve`, 만료 전, `sub`가 없거나 이 승인 | 받음. `admin`에 들어간다 |
+| `expired` | 진짜였지만 만료(샌 옛 토큰) | `CheckExpiry`면 거절 |
+| `other_scope` | 진짜지만 다른 범위(외부 판정기의 `tasks.verdict` 등) | `CheckScope`면 거절 |
+| `other_target` | 진짜 `approve` 토큰이지만 `sub`가 다른 승인 | `CheckTarget`면 거절 |
+| `forged` | 목록의 키로 서명되지 않음 | 늘 거절(서명은 가정) |
+
+`admin`은 이제 "승인 단계로 넘어간 요청"이 아니라 "**`valid` 토큰으로** 승인된 요청"이다. 그래서 검사 하나를 끄면 `ApprovedOnlyByAdmin`(그리고 적용까지 가면 `NoChangeWithoutApproval`)이 깨진다.
+
+- `Approval.cfg`, `Approval3.cfg`: 토큰 5종을 넣어도 서로 다른 상태 수가 그대로다(재부팅 전 2,899,968, 3,538,432 → 9절의 재부팅을 합친 뒤 9,732,096, 13,335,552, 토큰을 넣기 전과 같음). 거절된 토큰은 상태를 바꾸지 않고, 받는 토큰은 `valid` 하나뿐이어서다. `check.sh` 전체 약 3분(12코어 Mac, OpenJDK 21).
+- `OldNoExpiry`, `OldNoScope`, `OldNoTarget`: 각각 `ApprovedOnlyByAdmin` 위반(수백 상태, 깊이 2: 승인 요청 → 엉뚱한 토큰으로 승인). 재부팅은 0으로 둔다.
+- 공유 비밀(전환 기간)은 모델에 넣지 않았다. 받는 동안은 모든 범위의 관리자 권한이고, 그것은 정책이지 모델이 찾을 버그가 아니다.
+- 모델이 다루지 않는 것: 시계(만료 판단이 맞는 시각을 쓴다는 것은 가정. 시계가 2026-01-01 전이면 코드가 서명 토큰을 모두 거절한다), 토큰 재사용(승인은 원래 한 번만, `OneApprovalOneRun`).
+- 구현 PR에서 속성 테스트(`approval_property_test`)의 모델 사본에 같은 토큰 종류를 넣고, 실제 `admin_ok`에 진짜로 서명한 토큰들을 건다.
