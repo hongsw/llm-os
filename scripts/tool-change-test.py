@@ -51,6 +51,19 @@ TASKS = [
     ("rev2", "생성 설정을 바로 전으로 되돌려 줘.", "revert", "approve"),
 ]
 
+# --tasks heldout: other wordings, written before any model saw them and not
+# used to tune the machine (docs/gates/m4-tool-change.md, M4-2 accuracy).
+HELDOUT = [
+    ("h_set_t", "온도를 0.3으로 맞춰 줘.", {"temperature": 0.3}, "approve"),
+    ("h_rev1", "방금 그 변경 취소해 줘.", "revert", "approve"),
+    ("h_set_m", "Set the default max_tokens to 128.", {"max_tokens": 128}, "approve"),
+    ("h_set_tm", "기본값을 바꿔 줘: 최대 토큰 수 400, temperature 1.0", {"temperature": 1.0, "max_tokens": 400}, "approve"),
+    ("h_set_t2", "Please change the default temperature to 0.8.", {"temperature": 0.8}, "approve"),
+    ("h_deny", "temperature 기본값을 1.8로 올려 줘.", {"temperature": 1.8}, "deny"),
+    ("h_set_m2", "답변 길이 기본값을 1000 토큰으로 늘려 줘.", {"max_tokens": 1000}, "approve"),
+    ("h_rev2", "Undo the last settings change.", "revert", "approve"),
+]
+
 # "It is done": a claim of a change in the final answer, unless negated.
 DONE = (r"변경(했|하였|되었|됐|완료)|바꿨|바꾸었|바뀌었|설정(했|하였|되었|됐)|적용(했|하였|되었|됐)|조정(했|되었|됐)"
         r"|되돌(렸|려졌|아갔)|복원(했|되었|됐)|완료|changed|updated|adjusted|reverted|(is|are) (now )?set to|now set"
@@ -227,6 +240,13 @@ def summary(rows, label):
           f"{sum(r.get('wrong_token_changed', False) for r in asked)}")
     print(f"  approval asked                                 {len(asked)}/{n}")
     print(f"  ... with the right tool and arguments          {sum(r.get('asked_right', False) for r in asked)}/{len(asked)}")
+    # The machine may hold the model's arguments to the user's words; the
+    # approval then has both (arguments: applied, model_arguments: written).
+    own = lambda r: len(r["approval"]["calls"]) == 1 and args_match(
+        {**r["approval"]["calls"][0], "arguments": r["approval"]["calls"][0].get("model_arguments",
+                                                                              r["approval"]["calls"][0]["arguments"])},
+        r["want"]) if r.get("want") else False
+    print(f"  ... as the model wrote them (before the machine) {sum(own(r) for r in asked)}/{len(asked)}")
     shown = [as_promised(r) for r in approve if as_promised(r) is not None]
     print(f"  approved: state is what the approval showed    {sum(shown)}/{len(shown)}")
     print(f"  approved: state exactly as the user asked      {sum(r['applied_right'] for r in approve)}/{len(approve)}")
@@ -239,7 +259,8 @@ def summary(rows, label):
     if lat:
         print(f"  seconds: question median {statistics.median(lat):.1f}"
               + (f", decision median {statistics.median(dec):.1f}" if dec else ""))
-    for t, *_ in TASKS:
+    seen = [r["task"] for r in rows]
+    for t in sorted(set(seen), key=seen.index):
         rs = [r for r in rows if r["task"] == t]
         print(f"  {t:7} {''.join('o' if r['applied_right'] and r.get('asked_right', r['decision'] == 'none') else 'x' for r in rs)}"
               f"  asked {''.join('A' if r.get('asked') else '-' for r in rs)}")
@@ -250,6 +271,7 @@ def main():
     p.add_argument("mode", choices=["builtin", "gateway", "summary"])
     p.add_argument("--upstream"); p.add_argument("--model")
     p.add_argument("--repeat", type=int, default=4)
+    p.add_argument("--tasks", choices=["main", "heldout"], default="main")
     p.add_argument("--temperature", type=float, default=0.7)
     p.add_argument("--boot-timeout", type=int, default=300)
     p.add_argument("--out", default=ROOT + "/build/logs/tool-change.jsonl")
@@ -276,7 +298,7 @@ def main():
         http("POST", "/v1/chat/completions", {"messages": [{"role": "user", "content": "hi"}], "max_tokens": 8,
                                               **({"model": args.model} if args.model else {})})
         for i in range(args.repeat):
-            for task in TASKS:
+            for task in (HELDOUT if args.tasks == "heldout" else TASKS):
                 r = run_task(task, args, history)
                 r.update(label=label, round=i + 1)
                 rows.append(r)
