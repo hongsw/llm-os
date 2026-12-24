@@ -1,0 +1,14 @@
+{
+  "llmos_pressure": 1,
+  "kind": "response",
+  "seq": 5121,
+  "at": 5120420,
+  "response": {
+    "directive_seq": 22,
+    "result": "refused",
+    "reason": "tool_turn",
+    "turn": { "id": "t-0201", "kind": "awaiting_approval" },
+    "kv_before_tokens": 3950,
+    "kv_after_tokens": 3950
+  }
+}

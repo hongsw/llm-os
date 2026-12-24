@@ -1,0 +1,14 @@
+{
+  "llmos_pressure": 1,
+  "kind": "heartbeat",
+  "seq": 4211,
+  "at": 4211003,
+  "heartbeat": {
+    "kv": { "used_tokens": 3712, "capacity_tokens": 4096, "bytes": 45613056 },
+    "free_ram_bytes": 188743680,
+    "tokens_per_s": 11.8,
+    "policy": { "name": "none", "budget_tokens": null },
+    "co_runners": ["asr", "tts"],
+    "turn": { "id": "t-0193", "kind": "chat" }
+  }
+}

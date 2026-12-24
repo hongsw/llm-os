@@ -1,0 +1,15 @@
+{
+  "llmos_pressure": 1,
+  "kind": "response",
+  "seq": 5300,
+  "at": 5299010,
+  "response": {
+    "directive_seq": 23,
+    "result": "refused",
+    "reason": "quality_gate",
+    "turn": { "id": "t-0207", "kind": "chat" },
+    "kv_before_tokens": 3700,
+    "kv_after_tokens": 3700,
+    "audit_seq": 960
+  }
+}

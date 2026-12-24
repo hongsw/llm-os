@@ -1,0 +1,16 @@
+{
+  "llmos_pressure": 1,
+  "kind": "response",
+  "seq": 5005,
+  "at": 5004020,
+  "response": {
+    "directive_seq": 21,
+    "result": "applied",
+    "turn": { "id": "t-0200", "kind": "tool" },
+    "policy": "sliding_window",
+    "kv_before_tokens": 3880,
+    "kv_after_tokens": 2000,
+    "tokens_dropped": 1880,
+    "audit_seq": 950
+  }
+}

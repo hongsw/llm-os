@@ -1,0 +1,17 @@
+{
+  "llmos_pressure": 1,
+  "kind": "response",
+  "seq": 5121,
+  "at": 5120420,
+  "response": {
+    "directive_seq": 22,
+    "result": "partial",
+    "reason": "protected_prefix",
+    "turn": { "id": "t-0201", "kind": "awaiting_approval" },
+    "policy": "sliding_window",
+    "kv_before_tokens": 3950,
+    "kv_after_tokens": 1500,
+    "tokens_dropped": 2450,
+    "audit_seq": 951
+  }
+}

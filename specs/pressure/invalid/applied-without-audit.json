@@ -1,0 +1,15 @@
+{
+  "llmos_pressure": 1,
+  "kind": "response",
+  "seq": 4213,
+  "at": 4211540,
+  "response": {
+    "directive_seq": 17,
+    "result": "applied",
+    "turn": { "id": "t-0193", "kind": "chat" },
+    "policy": "sliding_window",
+    "kv_before_tokens": 3712,
+    "kv_after_tokens": 2040,
+    "tokens_dropped": 1672
+  }
+}

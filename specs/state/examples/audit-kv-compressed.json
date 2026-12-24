@@ -1,0 +1,19 @@
+{
+  "llmos_state": 1,
+  "kind": "audit",
+  "prev": "9b2f6c1d0e8a7b3c4d5e6f708192a3b4c5d6e7f8091a2b3c4d5e6f708192a3b4",
+  "entry": {
+    "seq": 902,
+    "at": 1798004211,
+    "change": "kv_compressed",
+    "kv": {
+      "policy": "sliding_window",
+      "tokens_dropped": 1672,
+      "turn_id": "t-0193",
+      "tokens_before": 3712,
+      "tokens_after": 2040,
+      "directive_seq": 17,
+      "level": "elevated"
+    }
+  }
+}

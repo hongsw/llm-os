@@ -1,0 +1,13 @@
+{
+  "llmos_pressure": 1,
+  "kind": "directive",
+  "seq": 19,
+  "at": 4390500,
+  "directive": {
+    "level": "normal",
+    "transition": "exit",
+    "reason": { "signal": "free_ram", "value": 402653184, "enter_at": 201326592, "exit_at": 335544320 },
+    "target_kv_tokens": null,
+    "allowed_policies": []
+  }
+}

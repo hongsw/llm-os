@@ -8,6 +8,8 @@
 #     the files in specs/task/invalid each fail
 #   - state lines on the data disk: specs/state/examples pass llmos-state v1,
 #     and the files in specs/state/invalid each fail
+#   - memory pressure messages (draft, internal): specs/pressure/examples pass
+#     llmos-pressure v1, and the files in specs/pressure/invalid each fail
 #   - specs/openapi/*.yaml against the OpenAPI 3.1 schema (with the 2020-12
 #     dialect for the Schema Objects)
 # The router <-> OpenAPI path check is a mix test (app/test/openapi_test.exs).
@@ -58,6 +60,19 @@ jobs:
           status=0
           for f in specs/state/invalid/*.json; do
             if check-jsonschema --schemafile app/priv/schemas/llmos-state.v1.schema.json "$f" >/dev/null 2>&1; then
+              echo "::error file=$f::accepted, but it must be rejected"; status=1
+            else
+              echo "rejected as expected: $f"
+            fi
+          done
+          exit $status
+      - name: Memory pressure messages (draft) against llmos-pressure v1
+        run: check-jsonschema --schemafile app/priv/schemas/llmos-pressure.v1.schema.json specs/pressure/examples/*.json
+      - name: Memory pressure messages that must be rejected
+        run: |
+          status=0
+          for f in specs/pressure/invalid/*.json; do
+            if check-jsonschema --schemafile app/priv/schemas/llmos-pressure.v1.schema.json "$f" >/dev/null 2>&1; then
               echo "::error file=$f::accepted, but it must be rejected"; status=1
             else
               echo "rejected as expected: $f"
