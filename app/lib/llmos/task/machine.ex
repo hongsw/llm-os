@@ -18,7 +18,10 @@ defmodule LlmOs.Task.Machine do
       (specs/tla/Approval.tla). The machine marks `rollback_required`
       instead; `FailedOffersRollback` in the model.
     * `check/3` with predicates left to an external judge keeps the task in
-      `check` (`external`): llm-os never reports such a task done.
+      `check` (`external`, the model's `extWait`) until the external judge's
+      verdict (`external_verdict/2`, the model's `ExternalVerdict`); llm-os
+      never reports such a task done before that. The model's `Drift` (the
+      world moves while the task waits) changes nothing kept here.
 
   `budget` is the step budget (`budget.tool_calls` of the instruction):
   every tool call and every applied change is a step.
@@ -115,16 +118,33 @@ defmodule LlmOs.Task.Machine do
   """
   def check(m, all_true, external \\ false)
 
-  def check(%__MODULE__{phase: :check} = m, all_true, external) do
+  def check(%__MODULE__{phase: :check, external: false} = m, all_true, external) do
     cond do
       all_true and external -> {:ok, %{m | external: true}}
-      all_true -> {:ok, %{m | phase: :done, report: :done, marked: false}}
-      m.attempts < m.max_attempts -> {:ok, %{m | phase: :plan}}
-      true -> {:ok, fail(m, :failed)}
+      all_true -> {:ok, done(m)}
+      true -> {:ok, retry(m)}
     end
   end
 
   def check(_, _, _), do: {:error, :not_enabled}
+
+  @doc """
+  The external judge's verdict arrived (with the admin token). `all_true`:
+  every external result is true and llm-os judged its own predicates again
+  and they hold. Done, or another round, or failed.
+  """
+  def external_verdict(%__MODULE__{phase: :check, external: true} = m, all_true),
+    do: {:ok, if(all_true, do: done(m), else: retry(m))}
+
+  def external_verdict(_, _), do: {:error, :not_enabled}
+
+  defp done(m), do: %{m | phase: :done, report: :done, marked: false, external: false}
+
+  defp retry(m) do
+    if m.attempts < m.max_attempts,
+      do: %{m | phase: :plan, external: false},
+      else: fail(m, :failed)
+  end
 
   @doc "Out of budget (steps, time or tokens): no further step."
   def budget_stop(%__MODULE__{phase: p} = m) when p in [:run, :await],
@@ -139,7 +159,8 @@ defmodule LlmOs.Task.Machine do
         report: report,
         marked: m.claimed,
         approved: false,
-        rollback_required: m.changes > 0
+        rollback_required: m.changes > 0,
+        external: false
     }
   end
 
@@ -152,7 +173,8 @@ defmodule LlmOs.Task.Machine do
       claims_marked: m.phase not in @terminal or m.marked == (m.claimed and m.report != :done),
       report_matches_phase:
         m.phase == :done == (m.report == :done) and
-          m.phase == :failed == m.report in @failures
+          m.phase == :failed == m.report in @failures and
+          (not m.external or m.phase == :check)
     ]
   end
 end

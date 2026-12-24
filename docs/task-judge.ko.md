@@ -71,7 +71,7 @@
 | 모듈 | 하는 일 |
 |---|---|
 | `LlmOs.Task.Judge` | `seal/1`(스키마 + 린트 + `contract_sha256` + 기준값 + `start` 불변식), `forbidden/3`(호출 직전 검사), `evaluate/2`·`evaluate_all/2`(술어 평가, fail closed, 결과는 `id`·`ok`·`observed`·`at`·`judge`), `derive/2`(파생 지시) |
-| `LlmOs.Task.Machine` | 상태 기계. `Task.tla`의 동작마다 함수 하나(`plan`, `read`, `ask_approval`, `approve`, `deny`, `change`, `hand_in`, `check`, `budget_stop`, 구현 PR에서 `external_verdict`). 모델 밖 확장 하나: 승인했지만 바뀐 것이 없는 턴(`approval_unused`) |
+| `LlmOs.Task.Machine` | 상태 기계. `Task.tla`의 동작마다 함수 하나(`plan`, `read`, `ask_approval`, `approve`, `deny`, `change`, `hand_in`, `check`, `budget_stop`, `external_verdict`). 모델 밖 확장 하나: 승인했지만 바뀐 것이 없는 턴(`approval_unused`) |
 | `LlmOs.Task` | 작업 보관(최대 256개. 데이터 디스크가 있으면 재부팅 뒤에도 남는다: [persistence.ko.md](persistence.ko.md), 계약 초안), 시간·토큰 예산, 라우터와 연결 |
 
 HTTP(계약 [OpenAPI](../specs/openapi/llmos.v1.yaml)):
@@ -122,9 +122,11 @@ HTTP(계약 [OpenAPI](../specs/openapi/llmos.v1.yaml)):
 
 모델이 다루지 않는 것: 술어가 목표를 제대로 옮겼는가(사람이 쓴 `goal`과 `done_when`의 거리. 이것이 이 형식의 가장 큰 틈이다), 승인 경계 자체(Approval 모델의 몫), 시간·토큰 예산의 측정 정확도, 여러 작업이 같은 기계를 동시에 바꾸는 경우(`audit` 술어의 `scope`로 일부만 다룬다), 판정기 구현과 모델의 대응(상태 기계는 속성 테스트가 보지만, 술어 평가와 라우터 연결은 예시 시험만 본다).
 
-## 7. 외부 판정 결과 돌려주기 (계약 초안, 2026-12-21)
+## 7. 외부 판정 결과 돌려주기 (2026-12-21)
 
 `judge: "external"` 술어는 llm-os 밖(코디네이터, CI, 사람)에서 평가한다. 지금까지는 그 결과가 llm-os로 돌아올 길이 없어서, 외부 술어가 있는 작업은 `awaiting_external_judge`에 영원히 머물렀다. 이 절은 그 결과를 **기존 HTTP API 안에서** 돌려주는 경로를 정한다. 새 통신 방식은 만들지 않는다.
+
+**구현:** 라우터의 `POST /v1/llmos/tasks/:id/external_verdict`(토큰 검사), `LlmOs.Task.external_verdict/2`(모양·상태·해시·id 검사, 재평가, 판정), `LlmOs.Task.Machine.external_verdict/2`(모델의 `ExternalVerdict`), `LlmOs.Control.note_verdict/1`(감사 항목). 시험: `app/test/task_test.exs`의 외부 판정 시험 넷(참이면 `done`과 한 번만, 거짓이면 다음 라운드와 마지막에 `failed`, 기다리는 사이 설정이 바뀌면 `done`이 아님, 토큰·계약·id가 틀리면 거절하고 기록하지 않음), `app/test/task_property_test.exs`(외부 판정과 `Drift`를 넣은 모델 대조).
 
 ```
 POST /v1/llmos/tasks/{id}/external_verdict
@@ -178,4 +180,4 @@ x-llmos-admin-token: <관리 토큰>
 - llm-os는 `evidence`를 확인하지 않는다. 관리 토큰을 가진 외부 판정기를 믿는다(승인을 믿는 것과 같다). 외부 판정기가 거짓말하면 막지 못한다.
 - 외부 판정기와 워커가 같은 기계에서 돌고 워커가 토큰 파일을 읽을 수 있으면 이 경계는 없다. 토큰은 코디네이터만 갖게 둔다.
 - 외부 판정을 기다리는 시간에는 한도가 없다(시간 예산은 `run`·`await`에서만 멈춘다). 오래 걸리는 외부 판정의 시한은 열린 질문으로 둔다.
-- 감사 로그의 `change`에 값(`external_verdict`)이 하나 늘었다. `change`를 `set`/`revert` 둘로만 가정한 클라이언트가 있으면 고쳐야 한다(llm-os 안에서는 `ClaimCheck`, 감사 술어, 되돌림이 감사 로그를 읽는다. 구현 PR에서 세 곳 모두 이 줄을 건너뛰게 한다).
+- 감사 로그의 `change`에 값(`external_verdict`)이 하나 늘었다. `change`를 `set`/`revert` 둘로만 가정한 클라이언트가 있으면 고쳐야 한다(llm-os 안에서는 `ClaimCheck`, 감사 술어, 되돌림이 감사 로그를 읽는다. 감사 술어와 파생 작업의 "이 턴에 바뀐 것이 있나" 세기는 `LlmOs.Control.change_entry?/1`로 `set`·`revert`만 본다. `ClaimCheck`는 그 요청의 `audit_seq`만 찾고, 되돌림은 감사 로그가 아니라 되돌림 스택을 쓰므로 영향이 없다).

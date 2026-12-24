@@ -113,9 +113,23 @@ defmodule LlmOs.Control do
   @doc """
   The audit log, oldest first: `%{entries: [entry], dropped: n}`. An entry is
   `%{"seq", "at" (unix s), "change" ("set" | "revert"), "before", "after"}`
-  (overrides, `nil` = default) plus its `meta` (`"tool"`, `"approval"`).
+  (overrides, `nil` = default) plus its `meta` (`"tool"`, `"approval"`),
+  or the record of an external verdict (`note_verdict/1`).
   """
   def audit, do: GenServer.call(__MODULE__, :audit)
+
+  @doc """
+  Writes the audit entry of an external judge's verdict on a task
+  (`"change" => "external_verdict"` plus `fields`: `task_id`, `judge`,
+  `results`, `contract_sha256`, `verdict`). It changes no setting, so it
+  has no `before`/`after`. Returns its `seq`.
+  """
+  def note_verdict(fields) when is_map(fields),
+    do: GenServer.call(__MODULE__, {:note_verdict, fields})
+
+  @doc "The entries that changed a setting (`set`, `revert`), as audit predicates read them."
+  def change_entry?(%{"change" => c}), do: c in ["set", "revert"]
+  def change_entry?(_), do: false
 
   @doc """
   What `revert/0` would do now, without doing it:
@@ -173,6 +187,19 @@ defmodule LlmOs.Control do
 
     {:reply, {:ok, effective(s.overrides), effective(new), s2.seq},
      %{s2 | overrides: new, undo: [s.overrides | s.undo], applied: s.applied + 1}}
+  end
+
+  def handle_call({:note_verdict, fields}, _from, s) do
+    seq = s.seq + 1
+
+    entry =
+      Map.merge(fields, %{
+        "seq" => seq,
+        "at" => System.os_time(:second),
+        "change" => "external_verdict"
+      })
+
+    {:reply, seq, append(%{s | seq: seq}, entry)}
   end
 
   def handle_call(:audit, _from, s),
@@ -245,12 +272,16 @@ defmodule LlmOs.Control do
         "after" => new
       })
 
+    append(%{s | seq: seq}, entry)
+  end
+
+  defp append(s, entry) do
     {audit, dropped} =
       if length(s.audit) >= @max_audit,
         do: {[entry | Enum.drop(s.audit, -1)], s.dropped + 1},
         else: {[entry | s.audit], s.dropped}
 
-    %{s | audit: audit, seq: seq, dropped: dropped}
+    %{s | audit: audit, dropped: dropped}
   end
 
   defp prune(s) do
