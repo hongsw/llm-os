@@ -92,4 +92,53 @@ defmodule LlmOs.SetupApiLiveTest do
 
     assert LlmOs.Setup.current() == nil
   end
+
+  test "over the network a signed token needs scope setup" do
+    old = System.get_env("KERNEL_CMDLINE")
+
+    on_exit(fn ->
+      if old, do: System.put_env("KERNEL_CMDLINE", old), else: System.delete_env("KERNEL_CMDLINE")
+    end)
+
+    {pub, priv} = LlmOs.AdminToken.keypair()
+
+    System.put_env(
+      "KERNEL_CMDLINE",
+      "llmos.admin_key=k1:#{Base.url_encode64(pub, padding: false)}"
+    )
+
+    now = System.os_time(:second)
+
+    token = fn scope ->
+      LlmOs.AdminToken.sign(
+        %{
+          "llmos_admin_token" => 1,
+          "kid" => "k1",
+          "scope" => scope,
+          "iat" => now,
+          "exp" => now + 60,
+          "jti" => "setup_test_1"
+        },
+        priv
+      )
+    end
+
+    send_with = fn t ->
+      c =
+        conn(
+          :post,
+          "/v1/llmos/setup",
+          JSON.encode!(%{"backend" => "gateway", "upstream" => "http://h/v1"})
+        )
+        |> Plug.Conn.put_req_header("content-type", "application/json")
+        |> Plug.Conn.put_req_header("x-llmos-admin-token", t)
+        |> LlmOs.Router.call([])
+
+      {c.status, JSON.decode!(c.resp_body)}
+    end
+
+    assert {403, %{"error" => %{"code" => "token_scope"}}} = send_with.(token.(["approve"]))
+    assert LlmOs.Setup.current() == nil
+    assert {200, %{"saved" => true}} = send_with.(token.(["setup"]))
+  end
 end

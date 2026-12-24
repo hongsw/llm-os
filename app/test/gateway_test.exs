@@ -828,6 +828,97 @@ defmodule LlmOs.GatewayTest do
       assert %{"temperature" => nil} = settings(port)
     end
 
+    # Signed admin tokens (docs/admin-token.ko.md). The machine knows the
+    # public key only (llmos.admin_key=<kid>:<key>).
+    defp signed_gateway(extra \\ "") do
+      {pub, priv} = LlmOs.AdminToken.keypair()
+      change_gateway("llmos.admin_key=k1:#{Base.url_encode64(pub, padding: false)} " <> extra)
+      priv
+    end
+
+    defp admin_token(priv, extra \\ %{}) do
+      now = System.os_time(:second)
+
+      %{
+        "llmos_admin_token" => 1,
+        "kid" => "k1",
+        "scope" => ["approve"],
+        "iat" => now - 5,
+        "exp" => now + 300,
+        "jti" => "jti_test_" <> Integer.to_string(System.unique_integer([:positive]))
+      }
+      |> Map.merge(extra)
+      |> LlmOs.AdminToken.sign(priv)
+    end
+
+    test "a signed token approves; forged, expired, out of scope or for another approval do not",
+         %{port: port} do
+      priv = signed_gateway()
+      {_, other} = LlmOs.AdminToken.keypair()
+      now = System.os_time(:second)
+      id = JSON.decode!(ask(port, "set it").body)["llmos"]["approval"]["id"]
+      other_id = JSON.decode!(ask(port, "set it").body)["llmos"]["approval"]["id"]
+
+      refused = [
+        {nil, "token_missing"},
+        {"s3cret", "token_invalid"},
+        {admin_token(other), "token_invalid"},
+        {admin_token(priv, %{"kid" => "k2"}), "token_invalid"},
+        {admin_token(priv, %{"iat" => now - 900, "exp" => now - 600}), "token_expired"},
+        {admin_token(priv, %{"iat" => now + 600, "exp" => now + 900}), "token_not_yet_valid"},
+        {admin_token(priv, %{"iat" => now, "exp" => now + 7200}), "token_invalid"},
+        {admin_token(priv, %{"scope" => ["tasks.verdict"]}), "token_scope"},
+        {admin_token(priv, %{"scope" => ["setup", "tasks.submit"]}), "token_scope"},
+        {admin_token(priv, %{"sub" => other_id}), "token_scope"}
+      ]
+
+      for {token, code} <- refused do
+        res = decide(port, id, "approve", token)
+        assert res.status == 403, code
+        assert %{"type" => "permission_error", "code" => ^code} = error_of(res)
+      end
+
+      # Nothing changed; both still wait.
+      assert %{"temperature" => nil, "changes_applied" => 0, "pending_approvals" => 2} =
+               settings(port)
+
+      token = admin_token(priv, %{"sub" => id, "jti" => "jti_approve_1"})
+      res = decide(port, id, "approve", token)
+      assert res.status == 200
+
+      assert %{"temperature" => 0.2, "changes_applied" => 1, "pending_approvals" => 1} =
+               settings(port)
+
+      # The audit entry names the key and the token id, never the token.
+      audit = request(port, "GET", "/v1/llmos/audit").body
+      refute audit =~ token
+      [entry] = JSON.decode!(audit)["data"]
+      assert entry["approval"] == id
+      assert entry["admin"] == %{"method" => "signed", "kid" => "k1", "jti" => "jti_approve_1"}
+
+      # Once only, even with a good token; deny still needs none.
+      assert %{status: 404} = decide(port, id, "approve", token)
+      assert %{status: 200} = decide(port, other_id, "deny")
+    end
+
+    test "during the transition the shared secret still approves, and the audit says so",
+         %{port: port} do
+      signed_gateway("llmos.admin_token=s3cret")
+      id = JSON.decode!(ask(port, "set it").body)["llmos"]["approval"]["id"]
+      assert %{status: 200} = decide(port, id, "approve", "s3cret")
+      [entry] = JSON.decode!(request(port, "GET", "/v1/llmos/audit").body)["data"]
+      assert entry["admin"] == %{"method" => "secret"}
+    end
+
+    test "llmos.admin_auth=signed refuses the shared secret", %{port: port} do
+      priv = signed_gateway("llmos.admin_token=s3cret llmos.admin_auth=signed")
+      id = JSON.decode!(ask(port, "set it").body)["llmos"]["approval"]["id"]
+      res = decide(port, id, "approve", "s3cret")
+      assert res.status == 403
+      assert error_of(res)["code"] == "secret_disabled"
+      assert %{status: 200} = decide(port, id, "approve", admin_token(priv))
+    end
+
     test "revert undoes the last approved change, also after approval", %{port: port} do
       change_gateway()
       id = JSON.decode!(ask(port, "set it").body)["llmos"]["approval"]["id"]

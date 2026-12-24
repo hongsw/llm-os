@@ -53,7 +53,7 @@
 4. `{"decision": "deny"}`는 토큰 없이 된다. 아무것도 바꾸지 않는다. 처음에는 모델에게 "an administrator denied this change; nothing was changed"를 주고 답을 맡겼지만, 모델이 거절 뒤에 "바꿨다"고 답하는 일이 있어 지금은 기계가 "관리자가 이 변경을 거절했습니다. 아무것도 바뀌지 않았습니다:"와 거절된 값을 쓰고 모델에게 다시 묻지 않는다([m4-injection](m4-injection.md)).
 5. 토큰이 없거나 틀리면 403이고 보관된 승인은 그대로 남는다. id는 한 번만 쓸 수 있다(두 번째는 404).
 
-관리 토큰은 부팅 인자 `llmos.admin_token=` 또는 `/data/llmos/admin_token` 파일(`llmos.admin_token_file=`)이다. **없으면 아무 변경도 승인할 수 없다.** PLAN 5절은 "서명된 관리 토큰"이라 했지만 지금은 공유 비밀을 상수 시간 비교한다. 서명은 남은 일이다.
+관리 토큰은 부팅 인자 `llmos.admin_token=` 또는 `/data/llmos/admin_token` 파일(`llmos.admin_token_file=`)이다. **없으면 아무 변경도 승인할 수 없다.** PLAN 5절은 "서명된 관리 토큰"이라 했지만 이 측정 때는 공유 비밀을 상수 시간 비교했다. 서명된 토큰은 2026-12-23에 더했다([admin-token](../admin-token.ko.md)). 공유 비밀은 전환 기간 동안 그대로 통하므로 이 측정 스크립트는 바꾸지 않아도 된다.
 
 `GET /v1/llmos/status`의 `settings`가 지금 값, 바뀐 키, 되돌리기 깊이, 적용 횟수, 대기 중인 승인 수를 보여 준다. 측정의 기준값이 이것이다. `GET /v1/llmos/tools`는 각 도구에 `llmos.changes_state`를 붙인다.
 

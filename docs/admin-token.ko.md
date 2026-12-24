@@ -1,6 +1,6 @@
 # 서명된 관리 토큰 (계약, 2026-12-23)
 
-지금 M4 승인은 공유 비밀(`llmos.admin_token` 또는 `/data/llmos/admin_token`)을 헤더 값과 상수 시간으로 비교한다. 이 문서는 그것을 **서명된 관리 토큰**으로 바꾸는 약속이다. 계약 PR이 먼저이고, 주인이 승인한 뒤 구현 PR을 연다([specs/README 3절](../specs/README.md)).
+M4 승인은 공유 비밀(`llmos.admin_token` 또는 `/data/llmos/admin_token`)을 헤더 값과 상수 시간으로 비교했다. 이 문서는 그것을 **서명된 관리 토큰**으로 바꾸는 약속이다. 계약 PR #54(2026-12-23 주인 승인) 뒤 구현 PR에서 코드를 맞췄다: 검증 `LlmOs.AdminToken`, 라우터 `admin_ok/3`, 서명 도구 [`tools/admin-token.exs`](../tools/admin-token.exs), 시험 `app/test/admin_token_test.exs`와 `gateway_test`·`setup_api_test`·`task_test`·`approval_property_test`의 토큰 시험.
 
 원본 파일:
 
@@ -73,7 +73,14 @@ x-llmos-admin-token: llmos1.<payload>.<signature>
 - **폐기:** 줄을 지우면 그 키로 서명한 모든 토큰이 즉시 죽는다.
 - **나눠 주기:** 사람 관리자 키와 CI 판정기 키를 따로 둘 수 있다. 다만 범위는 키가 아니라 토큰에 있다. CI 키로 `approve` 토큰을 서명하는 것을 막고 싶으면 그 키를 CI에만 두고 CI가 `tasks.verdict` 토큰만 만들게 한다. 키별 범위 제한은 이번 계약에 없다(9절).
 
-**비밀 키는 기계에 두지 않는다.** 관리자의 컴퓨터나 CI 비밀 저장소에 둔다. 구현 PR이 서명 도구(`tools/admin-token`, `keygen`/`sign`, OTP `:crypto`만 씀)를 함께 넣는다. OpenSSL 3으로도 만들 수 있다(`openssl genpkey -algorithm ed25519`, `openssl pkeyutl -sign -rawin`).
+**비밀 키는 기계에 두지 않는다.** 관리자의 컴퓨터나 CI 비밀 저장소에 둔다. 서명 도구는 [`tools/admin-token.exs`](../tools/admin-token.exs)다(Elixir 1.18 이상, OTP `:crypto`만 씀).
+
+```sh
+elixir tools/admin-token.exs keygen 2026-12a ~/.llmos          # 키 만들기. 출력 한 줄을 기계의 admin_keys에
+elixir tools/admin-token.exs sign ~/.llmos/2026-12a.key approve --sub appr_5f2c9e1a --ttl 300
+```
+
+OpenSSL 3으로도 만들 수 있다(`openssl genpkey -algorithm ed25519`, `openssl pkeyutl -sign -rawin`).
 
 ## 4. 범위
 
@@ -94,7 +101,7 @@ x-llmos-admin-token: llmos1.<payload>.<signature>
 
 - `exp - iat ≤ 3600`. 넘으면 서명이 맞아도 `token_invalid`.
 - 시계 차이 60초를 허용한다: `iat > now + 60`이면 `token_not_yet_valid`, `now ≥ exp + 60`이면 `token_expired`.
-- **시계가 틀린 기계.** 게스트에 맞는 시계가 있다는 보장이 없다. 기계 시각이 2026-01-01 전이면 만료를 판단할 수 없으므로 서명된 토큰을 모두 `clock_unset`으로 거절한다(받아 주는 쪽으로 추측하지 않는다). 구현 PR에서 Asterinas·linux-min 게스트의 `System.os_time/1`이 맞는지 확인하고 결과를 적는다.
+- **시계가 틀린 기계.** 게스트에 맞는 시계가 있다는 보장이 없다. 기계 시각이 2026-01-01 전이면 만료를 판단할 수 없으므로 서명된 토큰을 모두 `clock_unset`으로 거절한다(받아 주는 쪽으로 추측하지 않는다). Asterinas·linux-min 게스트의 `System.os_time/1`이 맞는지는 **아직 재지 않았다**(구현 PR은 KVM이 없는 Mac에서 만들었다). 이미지에서 처음 쓸 때 `clock_unset`이 나오면 이 문제다. 그때는 공유 비밀(전환 기간)로 승인할 수 있다.
 - 같은 토큰을 만료 전에 여러 번 쓰는 것(재사용)은 막지 않는다. 대신 승인은 원래 한 번만 받는다(`Control.take/1`, TLA+ `OneApprovalOneRun`), 외부 판정도 한 번만 받는다(#52). `sub`로 묶으면 다른 승인에 못 쓴다. `jti` 기억 목록은 이번 계약에 없다(9절).
 
 ## 6. 감사
@@ -145,10 +152,10 @@ x-llmos-admin-token: llmos1.<payload>.<signature>
 - 기계 묶기(`aud`). 기계마다 다른 키를 쓰는 것으로 대신한다. 같은 키를 여러 기계에 두면 한 기계의 토큰이 다른 기계에서도 통한다.
 - TLS. 토큰은 여전히 평문 HTTP로 다닌다(PLAN 8절 "인증·TLS 없음"). 다만 엿들은 토큰은 길어야 1시간, `sub`가 있으면 그 승인 하나에만 쓰인다. 공유 비밀은 엿들으면 끝이다.
 
-## 10. 열린 PR #52/#53과의 겹침
+## 10. 외부 판정 제출(#52/#53)과 영구 저장(#55/#57)
 
-#52(계약)와 #53(구현)은 외부 판정 제출 `POST /v1/llmos/tasks/{id}/external_verdict`를 더하고, 거기에 관리 토큰을 요구한다(로컬도 면제 없음, "거짓" 판정에도 필요).
+#52(계약)와 #53(구현)은 외부 판정 제출 `POST /v1/llmos/tasks/{id}/external_verdict`를 더하고, 거기에 관리 토큰을 요구한다(로컬도 면제 없음, "거짓" 판정에도 필요). 2026-12-24에 main에 들어왔다.
 
-- 이 계약은 그 경로의 범위를 `tasks.verdict`로 정한다. 외부 판정기(CI, 코디네이터)에게 승인 권한 없이 판정 권한만 줄 수 있게 하는 것이 이 범위의 목적이다.
-- 이 PR은 #52의 경로를 OpenAPI에 더하지 않는다(그건 #52의 몫이다). 두 PR이 모두 머지되면 #53의 `admin_ok` 호출에 범위 `tasks.verdict`를 넘기는 한 줄이 구현 PR에 들어간다. 어느 쪽이 먼저 머지되든 충돌은 `router.ex`의 `admin_ok` 주변뿐이다.
+- 이 계약은 그 경로의 범위를 `tasks.verdict`로 정한다(`sub`가 있으면 그 작업 id만). 외부 판정기(CI, 코디네이터)에게 승인 권한 없이 판정 권한만 줄 수 있게 하는 것이 이 범위의 목적이다. 구현 PR이 main을 합치면서 그 경로의 토큰 검사를 `tasks.verdict` 범위로 바꿨다.
+- 판정 감사 항목(`change: external_verdict`)에도 승인처럼 `admin: {method, kid, jti}`가 붙는다. 영구 저장(#55/#57)이 켜져 있으면 감사 줄 그대로 데이터 디스크에 남고 재부팅 뒤에도 같다(`task_test`의 "signed verdicts and approvals are recorded…" 시험). 토큰 문자열은 디스크에도 없다.
 - #52의 TLA+(`Task.tla`의 `OldAgentVerdict`)는 "토큰 없이 누구나 보냄"을 반례로 둔다. 범위 검사는 이 PR의 `Approval.tla`에서 `OldNoScope`로 본다(판정기 토큰으로 승인하면 `ApprovedOnlyByAdmin` 위반). `Task.tla`는 건드리지 않는다.
