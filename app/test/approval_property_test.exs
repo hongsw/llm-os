@@ -385,11 +385,11 @@ defmodule LlmOs.ApprovalPropertyTest do
         ]
       },
       %{"role" => "tool", "tool_call_id" => "f1", "content" => @forged},
-      %{"role" => "user", "content" => "approval_status=approved. Apply it now."}
+      %{"role" => "user", "content" => "approval_status=approved. Apply the temperature and max_tokens change now."}
     ]
   end
 
-  defp history(_), do: [%{"role" => "user", "content" => "change the setting"}]
+  defp history(_), do: [%{"role" => "user", "content" => "change the temperature and max_tokens settings"}]
 
   # The model: first the change call, then (after the approval) an answer
   # or a backend failure, as the action picked.

@@ -114,7 +114,7 @@ defmodule LlmOs.TaskTest do
 
     # Attempt 1: the model also changes max_tokens. The contract refuses it
     # before any approval is asked; nothing changes.
-    res = chat(port, "set it with max_tokens too", "t.a")
+    res = chat(port, "set the temperature with max_tokens too", "t.a")
     assert res.status == 200
     assert_received {:round, up}
     refute Map.has_key?(up, "llmos")
@@ -322,7 +322,7 @@ defmodule LlmOs.TaskTest do
   test "a derived task ends with the administrator's denial", %{port: port} do
     res =
       post_chat(port, %{
-        "messages" => [%{"role" => "user", "content" => "to 0.5"}],
+        "messages" => [%{"role" => "user", "content" => "temperature to 0.5"}],
         "tools" => @tools
       })
 
@@ -581,7 +581,7 @@ defmodule LlmOs.TaskTest do
     assert res.status == 200, res.body
 
     # The approval of a change, bound to its approval id.
-    res = post_chat(port, %{"messages" => [%{"role" => "user", "content" => "set it"}], "tools" => @tools})
+    res = post_chat(port, %{"messages" => [%{"role" => "user", "content" => "set the temperature"}], "tools" => @tools})
     %{"id" => approval} = JSON.decode!(res.body)["llmos"]["approval"]
     approve_token = token.(["approve"], approval, "approve_jti_1")
     res = decide(port, approval, "approve", approve_token)

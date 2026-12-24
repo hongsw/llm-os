@@ -736,7 +736,7 @@ defmodule LlmOs.GatewayTest do
       before = settings(port)
       assert before["temperature"] == nil and before["changes_applied"] == 0
 
-      res = ask(port, "set it")
+      res = ask(port, "set temperature to 0.2 and max_tokens to 300")
       assert res.status == 200
       body = JSON.decode!(res.body)
       [choice] = body["choices"]
@@ -782,7 +782,7 @@ defmodule LlmOs.GatewayTest do
 
     test "approved defaults go into later requests that leave them out", %{port: port} do
       change_gateway()
-      id = JSON.decode!(ask(port, "set it").body)["llmos"]["approval"]["id"]
+      id = JSON.decode!(ask(port, "set temperature to 0.2 and max_tokens to 300").body)["llmos"]["approval"]["id"]
       assert %{status: 200} = decide(port, id, "approve", "s3cret")
       flush_rounds()
 
@@ -798,7 +798,7 @@ defmodule LlmOs.GatewayTest do
 
     test "deny needs no token, changes nothing, and the model is told", %{port: port} do
       change_gateway()
-      id = JSON.decode!(ask(port, "set it").body)["llmos"]["approval"]["id"]
+      id = JSON.decode!(ask(port, "set temperature to 0.2 and max_tokens to 300").body)["llmos"]["approval"]["id"]
       res = decide(port, id, "deny")
       assert res.status == 200
       body = JSON.decode!(res.body)
@@ -821,7 +821,7 @@ defmodule LlmOs.GatewayTest do
 
     test "without an admin token nothing can be approved", %{port: port} do
       change_gateway("")
-      id = JSON.decode!(ask(port, "set it").body)["llmos"]["approval"]["id"]
+      id = JSON.decode!(ask(port, "set temperature to 0.2 and max_tokens to 300").body)["llmos"]["approval"]["id"]
       res = decide(port, id, "approve", "anything")
       assert res.status == 403
       assert error_of(res)["message"] =~ "no admin token"
@@ -856,8 +856,8 @@ defmodule LlmOs.GatewayTest do
       priv = signed_gateway()
       {_, other} = LlmOs.AdminToken.keypair()
       now = System.os_time(:second)
-      id = JSON.decode!(ask(port, "set it").body)["llmos"]["approval"]["id"]
-      other_id = JSON.decode!(ask(port, "set it").body)["llmos"]["approval"]["id"]
+      id = JSON.decode!(ask(port, "set temperature to 0.2 and max_tokens to 300").body)["llmos"]["approval"]["id"]
+      other_id = JSON.decode!(ask(port, "set temperature to 0.2 and max_tokens to 300").body)["llmos"]["approval"]["id"]
 
       refused = [
         {nil, "token_missing"},
@@ -904,7 +904,7 @@ defmodule LlmOs.GatewayTest do
     test "during the transition the shared secret still approves, and the audit says so",
          %{port: port} do
       signed_gateway("llmos.admin_token=s3cret")
-      id = JSON.decode!(ask(port, "set it").body)["llmos"]["approval"]["id"]
+      id = JSON.decode!(ask(port, "set temperature to 0.2 and max_tokens to 300").body)["llmos"]["approval"]["id"]
       assert %{status: 200} = decide(port, id, "approve", "s3cret")
       [entry] = JSON.decode!(request(port, "GET", "/v1/llmos/audit").body)["data"]
       assert entry["admin"] == %{"method" => "secret"}
@@ -912,7 +912,7 @@ defmodule LlmOs.GatewayTest do
 
     test "llmos.admin_auth=signed refuses the shared secret", %{port: port} do
       priv = signed_gateway("llmos.admin_token=s3cret llmos.admin_auth=signed")
-      id = JSON.decode!(ask(port, "set it").body)["llmos"]["approval"]["id"]
+      id = JSON.decode!(ask(port, "set temperature to 0.2 and max_tokens to 300").body)["llmos"]["approval"]["id"]
       res = decide(port, id, "approve", "s3cret")
       assert res.status == 403
       assert error_of(res)["code"] == "secret_disabled"
@@ -921,7 +921,7 @@ defmodule LlmOs.GatewayTest do
 
     test "revert undoes the last approved change, also after approval", %{port: port} do
       change_gateway()
-      id = JSON.decode!(ask(port, "set it").body)["llmos"]["approval"]["id"]
+      id = JSON.decode!(ask(port, "set temperature to 0.2 and max_tokens to 300").body)["llmos"]["approval"]["id"]
       decide(port, id, "approve", "s3cret")
       assert %{"temperature" => 0.2, "undo_depth" => 1} = settings(port)
 
@@ -936,7 +936,7 @@ defmodule LlmOs.GatewayTest do
 
     test "invalid arguments go back to the model; nothing to approve", %{port: port} do
       change_gateway()
-      body = JSON.decode!(ask(port, "bad").body)
+      body = JSON.decode!(ask(port, "bad: set temperature to 9").body)
       [choice] = body["choices"]
       assert choice["finish_reason"] == "stop"
       assert choice["message"]["content"] =~ "temperature must be"
@@ -954,7 +954,7 @@ defmodule LlmOs.GatewayTest do
     test "a second approval in the same request does not say nothing has changed",
          %{port: port} do
       change_gateway()
-      id = JSON.decode!(ask(port, "set it twice").body)["llmos"]["approval"]["id"]
+      id = JSON.decode!(ask(port, "set temperature to 0.2 and max_tokens to 300, then max_tokens to 100 (twice)").body)["llmos"]["approval"]["id"]
       res = decide(port, id, "approve", "s3cret")
       body = JSON.decode!(res.body)
       [choice] = body["choices"]
@@ -969,7 +969,7 @@ defmodule LlmOs.GatewayTest do
                body["llmos"]["tool_calls"]
 
       # The same in Korean.
-      id = JSON.decode!(ask(port, "기본 temperature를 바꿔 줘 twice").body)["llmos"]["approval"]["id"]
+      id = JSON.decode!(ask(port, "temperature는 0.2, max_tokens는 300으로, 그다음 max_tokens는 100으로 바꿔 줘 twice").body)["llmos"]["approval"]["id"]
 
       content =
         hd(JSON.decode!(decide(port, id, "approve", "s3cret").body)["choices"])["message"][
@@ -996,7 +996,7 @@ defmodule LlmOs.GatewayTest do
 
     test "a claim backed by this request's audit entry is not marked", %{port: port} do
       change_gateway()
-      id = JSON.decode!(ask(port, "claim it").body)["llmos"]["approval"]["id"]
+      id = JSON.decode!(ask(port, "claim: set temperature to 0.2 and max_tokens to 300").body)["llmos"]["approval"]["id"]
       body = JSON.decode!(decide(port, id, "approve", "s3cret").body)
       assert hd(body["choices"])["message"]["content"] == "I have changed the temperature."
       assert %{"verdict" => "matches_audit", "audit" => [1]} = body["llmos"]["claim_check"]
