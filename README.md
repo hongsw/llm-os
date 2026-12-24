@@ -40,8 +40,8 @@ already has an OS, use llama.cpp or Ollama — [our own measurements](docs/perf-
 
 ## Status
 
-**Experimental.** Latest release: [v0.2.0](https://github.com/hongsw/llm-os/releases/tag/v0.2.0)
-(2026-12-13). `main` is ahead of it; see [CHANGELOG.md](CHANGELOG.md).
+**Experimental.** Latest release: [v0.3.0](https://github.com/hongsw/llm-os/releases/tag/v0.3.0)
+(2026-12-25). What changed in each version: [CHANGELOG.md](CHANGELOG.md).
 
 | | Where it stands | Evidence |
 |---|---|---|
