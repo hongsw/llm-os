@@ -15,8 +15,11 @@ conditions behind every number.
 
 ## [Unreleased]
 
-Everything merged after v0.2.0, from #7 to #60. Not tagged yet; the proposed tag
-plan is in the pull request that added this file.
+## [0.3.0] - 2026-12-25
+
+Everything merged after v0.2.0, from #7 to #61: gateway mode, talking to the
+machine (read state, change settings behind admin approval), the console and
+Flutter screen, and the contracts that the machine enforces.
 
 ### M4: operate the machine by talking — contracts, judging and persistence
 
@@ -151,7 +154,7 @@ plan is in the pull request that added this file.
   v0.2.0 performance report and comparison with similar projects
   [#7](https://github.com/hongsw/llm-os/pull/7).
 - `CHANGELOG.md` and [docs/RELEASING.md](docs/RELEASING.md); `app/mix.exs` is the
-  version source and now reads `0.3.0-dev`.
+  version source ([#61](https://github.com/hongsw/llm-os/pull/61)).
 
 ## [0.2.0] - 2026-12-13
 
@@ -190,6 +193,7 @@ First release. Release notes: [v0.1.0](https://github.com/hongsw/llm-os/releases
 - Raspberry Pi API probe. [#2](https://github.com/hongsw/llm-os/pull/2),
   [docs/raspberry-pi-deploy.md](docs/raspberry-pi-deploy.md)
 
-[Unreleased]: https://github.com/hongsw/llm-os/compare/v0.2.0...HEAD
+[Unreleased]: https://github.com/hongsw/llm-os/compare/v0.3.0...HEAD
+[0.3.0]: https://github.com/hongsw/llm-os/compare/v0.2.0...v0.3.0
 [0.2.0]: https://github.com/hongsw/llm-os/compare/v0.1.0...v0.2.0
 [0.1.0]: https://github.com/hongsw/llm-os/releases/tag/v0.1.0
