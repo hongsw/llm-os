@@ -380,9 +380,18 @@ defmodule LlmOs.ToolsTest do
                words
       end
 
-      # Only the other one named.
-      assert {:error, "not asked: the user asked about max_tokens, not temperature" <> _} =
+      # Only the other one named: the value under the wrong key moves to
+      # the named one and is checked against the user's number.
+      assert {:ok, %{"temperature" => 0.2}, _} =
+               Tools.prepare(set, ~s({"max_tokens": 0.2}), "기본 temperature를 0.2로 바꿔 줘.")
+
+      assert {:ok, %{"max_tokens" => 64}, _} =
                Tools.prepare(set, ~s({"temperature": 0.3}), "max_tokens를 64로")
+
+      # A revert's values say nothing (the machine knows what to undo); an
+      # approval claim is still an unknown field (schema_test).
+      assert {:error, "nothing to revert" <> _} =
+               Tools.prepare("llmos_revert_generation", ~s({"max_tokens": 4096, "temperature": 0}))
 
       # Out of range stays out of range when the user said it.
       assert {:error, msg} = Tools.prepare(set, ~s({"temperature": 9}), "set temperature to 9")

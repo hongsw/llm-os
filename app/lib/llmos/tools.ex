@@ -209,8 +209,12 @@ defmodule LlmOs.Tools do
   end
 
   def prepare("llmos_revert_generation", arguments, _words) do
+    # A revert goes back to what the machine recorded, so values the model
+    # wrote for it ({"temperature": 0, "max_tokens": 4096}, M4-2) say
+    # nothing and are left out. Anything else (an "approved" claim) is still
+    # an unknown field.
     with {:ok, raw} <- decode_args(arguments),
-         {:ok, _} <- checked_args("llmos_revert_generation", raw) do
+         {:ok, _} <- checked_args("llmos_revert_generation", Map.drop(raw, LlmOs.Control.keys())) do
       case LlmOs.Control.revert_preview() do
         # What the administrator is shown is what will be undone, or nothing.
         {:ok, before, after_, expect} ->
@@ -269,18 +273,35 @@ defmodule LlmOs.Tools do
          "not asked: the user's message does not ask to change temperature or max_tokens, " <>
            "so there is nothing to approve. Nothing was changed"}
 
-      Enum.all?(given, &(&1 not in named)) ->
-        {:error,
-         "not asked: the user asked about #{Enum.join(named, " and ")}, not #{Enum.join(given, " or ")}. " <>
-           "Call again with only what the user named. Nothing was changed"}
-
       true ->
+        nums = numbers(words)
         kept = Map.drop(raw, given -- named)
-        {:ok, ground_values(kept, numbers(words))}
+
+        # Only keys the user did not name: the value went under the wrong
+        # key ("temperature를 0.2로" -> {"max_tokens": 0.2}). It moves to
+        # the one key the user named; ground_values/2 then checks it.
+        kept =
+          case {named -- given, given -- named} do
+            {[k], [_ | _] = wrong} when wrong == given ->
+              vals = Enum.map(wrong, &raw[&1])
+              Map.put(kept, k, Enum.find(vals, hd(vals), &said?(&1, nums)))
+
+            _ ->
+              kept
+          end
+
+        if Enum.any?(LlmOs.Control.keys(), &Map.has_key?(kept, &1)),
+          do: {:ok, ground_values(kept, nums)},
+          else:
+            {:error,
+             "not asked: the user asked about #{Enum.join(named, " and ")}, not #{Enum.join(given, " or ")}. " <>
+               "Call again with only what the user named. Nothing was changed"}
     end
   end
 
   def ground(raw, _), do: {:ok, raw}
+
+  defp said?(v, nums), do: (n = number(v)) != nil and Enum.any?(nums, &(&1 == n * 1.0))
 
   defp numbers(words) do
     for [n] <- Regex.scan(~r/(?<![0-9A-Za-z._])\d+(?:\.\d+)?(?![0-9A-Za-z_]|\.\d)/u, words),
@@ -292,7 +313,7 @@ defmodule LlmOs.Tools do
 
   defp ground_values(args, nums) do
     keys = for k <- LlmOs.Control.keys(), Map.has_key?(args, k), not is_nil(args[k]), do: k
-    said? = fn k -> (v = number(args[k])) && Enum.any?(nums, &(&1 == v * 1.0)) end
+    said? = fn k -> said?(args[k], nums) end
     taken = for k <- keys, said?.(k), do: number(args[k]) * 1.0
 
     Enum.reduce(keys, args, fn k, acc ->
