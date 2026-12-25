@@ -131,11 +131,12 @@ EOF
   entry "llm-os gateway, selftest on screen" "$G llmos.selftest=1 llmos.selftest_tokens=32"
   # linux-min only: no Flutter screen and no text console, every kernel message
   # on the screen (PCI IDs, NIC link, USB devices and input devices as they
-  # attach), then /init's DHCP line and the selftest. For checking new hardware
+  # attach), /init's DHCP line, the selftest and LLMOS hw_* device lists
+  # (llmos.hwinfo=1, LlmOs.HwInfo) that stay on the screen. For checking new hardware
   # with a camera when there is no serial port.
   if [ $KIND = linux ] && [ -n "$MODEL" ]; then
     entry "llm-os diagnostics: kernel device log on screen, selftest" \
-      "$B ignore_loglevel llmos.ui=off llmos.console=off llmos.selftest=1 llmos.selftest_tokens=32"
+      "$B ignore_loglevel llmos.ui=off llmos.console=off llmos.hwinfo=1 llmos.selftest=1 llmos.selftest_tokens=32"
   fi
   echo "menuentry 'Firmware setup (UEFI only)' { fwsetup }"
 } > "$STAGE/iso/boot/grub/grub.cfg"
