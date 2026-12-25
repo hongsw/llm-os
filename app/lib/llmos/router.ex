@@ -520,9 +520,12 @@ defmodule LlmOs.Router do
               :ok = LlmOs.Task.begin_chat(id)
               {id, true}
 
+            # A data disk that refuses writes gives an atom, not a list
+            # (this crashed the request with a 500 before).
             {:error, errs} ->
               require Logger
-              Logger.warning("no task for this change: #{Enum.join(errs, "; ")}")
+              why = if is_list(errs), do: Enum.join(errs, "; "), else: inspect(errs)
+              Logger.warning("no task for this change: #{why}")
               {nil, false}
           end
 
