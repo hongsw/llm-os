@@ -1,6 +1,6 @@
 # 첫 부팅의 시간대 (계약 초안, 2026-12-25)
 
-주인 요청(llm-os 봇 항목 670): "처음 부팅에서 설정 가능하도록 하자, 나라·위치별 시간이 다르니." 이 문서는 그 약속이다. 계약 PR은 OpenAPI의 `/v1/llmos/setup`만 바꾸고(아래 4절), 구현은 주인 승인 뒤 별도 PR로 한다.
+주인 요청(llm-os 봇 항목 670): "처음 부팅에서 설정 가능하도록 하자, 나라·위치별 시간이 다르니." 이 문서는 그 약속이다. 계약 PR #66(2026-12-25 주인 승인)이 OpenAPI의 `/v1/llmos/setup`만 바꿨고(아래 4절), 구현 PR이 코드를 맞췄다(7절).
 
 ## 1. 지키는 것: 시계는 UTC
 
@@ -85,7 +85,9 @@ Time zone: Asia/Seoul (UTC+09:00). It is 18:30 there now. Saved.
 - 위치를 자동으로 알아내기(IP, GPS). 사람이 고른다.
 - 앱에 시간대를 알려 주는 것(앱이 `GET /v1/llmos/setup`을 읽을 수는 있다).
 
-## 7. 구현 PR이 할 일 (주인 승인 뒤)
+## 7. 구현 (2026-12-25)
+
+처음 정한 할 일:
 
 1. `app/priv/timezones.json`과 `LlmOs.TimeZone`(찾기, 현재 오프셋 계산, 서머타임 규칙). 규칙마다 경계 앞뒤 시험(2026·2027년 전환 시각).
 2. `LlmOs.Setup`에 `tz`(백엔드 선택이 없는 파일 허용), `SetupApi`에 `tz`·`timezones`·셋째 형식, `openapi_test` 통과.
@@ -93,3 +95,30 @@ Time zone: Asia/Seoul (UTC+09:00). It is 18:30 there now. Saved.
 4. Flutter: 시간대 목록 화면, 홈 화면의 현지 시각.
 5. 모델 안내: `LlmOs.Lang`의 시스템 안내에 현재 현지 시각 한 줄.
 6. QEMU 게스트에서 고르고 재부팅해 유지 확인, PR에 기록. CHANGELOG [Unreleased] 한 줄.
+
+무엇이 어디에:
+
+| 것 | 파일 |
+|---|---|
+| 표, 찾기, 오프셋·서머타임, 모델 줄 | `app/priv/timezones.json`(55곳), `app/lib/llmos/time_zone.ex`, 시험 `app/test/time_zone_test.exs`(규칙마다 2026·2027 전환 시각 앞뒤 1초) |
+| 저장 | `LlmOs.Setup.tz/0`, `put_tz/1`. `save/2`는 `tz`를 가져오지 않으면 저장된 값을 지킨다 |
+| HTTP | `LlmOs.SetupApi`: GET `timezones`, 두 형식의 `tz`, 셋째 형식 `{"tz"}`(명령줄 409 없음). 시험 `setup_api_test` |
+| 콘솔 | `LlmOs.Console`: 백엔드 뒤(또는 명령줄이 백엔드를 정한 부팅의 첫 화면) 시간대가 없으면 묻는다. 한 곳이면 바로, 여러 곳이면 번호, 없으면 오프셋 목록. Enter는 UTC(이미 있으면 그대로). 채팅의 `/tz`·`/timezone`. 채팅 안내에 `Local time:`/`현지 시각:` 줄. 시간대 단계에서 라틴 글자 지명("Germany")은 영어로 되돌리는 신호로 보지 않는다 |
+| Flutter | `ui/flutter/lib/timezone.dart`(같은 다섯 규칙, 시험 `test/timezone_test.dart`), `main.dart`: 백엔드를 고른 뒤 시간대가 없으면 목록 화면(글자로 좁히기, 두벌식, ↑↓, Enter, Esc는 UTC), 홈에서 `T`로 다시, 위쪽 줄에 현지 시각 |
+| 모델 | `LlmOs.Lang.apply_time/4`: 라우터와 콘솔 채팅이 언어 안내 뒤에 부른다 |
+
+구현하며 정한 것:
+
+- **명령줄이 백엔드를 정한 부팅의 GET.** 저장된 백엔드 선택이 없고 시간대만 있으면 `current`는 지금 도는 백엔드와 그 `tz`다(그러지 않으면 화면이 재부팅 뒤 시간대를 못 본다). 셋째 형식의 응답도 같다(`SetupCurrent`가 `backend`를 요구한다). 명령줄 없이 시간대만 있는 경우 GET의 `current`는 지금처럼 null이다.
+- **모델 줄과 KV 캐시.** 줄이 분마다 바뀌어 프롬프트 맨 앞이 바뀐다. 분이 바뀐 뒤 첫 요청은 엔진의 캐시된 앞부분을 다시 쓰지 못하고 대화 전체를 다시 계산한다. 시간대를 고르지 않았으면 줄도 없다(전과 같다).
+
+게스트 확인 ([`scripts/tz-test.py`](../scripts/tz-test.py), 4090 머신, QEMU 10.0.13 + KVM, NVMe/virtio 데이터 디스크 ext2, 명령줄 `llmos.upstream=`로 게이트웨이):
+
+| 커널 | 첫 부팅 | 둘째 부팅(같은 디스크) | 결과 |
+|---|---|---|---|
+| linux-min | `hi.` → `Where are you? …` → `서울` 입력 → `시간대: Asia/Seoul (UTC+09:00) 2026-12-25 10:00`, GET `current.tz = Asia/Seoul`, 상류가 받은 시스템 메시지 `Current local time: 2026-12-25 10:00 Friday (Asia/Seoul, UTC+09:00).` | 묻지 않음, `Local time: Asia/Seoul …`, GET·모델 줄 같음 | 유지 |
+| Asterinas, 고른 뒤 약 30초 넘게 켜 둠(`HOLD=30`, `HOLD=60`) | 같음 | 같음 | 유지 |
+| Asterinas, 고른 뒤 약 13초 안에 전원 차단(`HOLD=0`, `HOLD=10`) | 같음 | 다시 묻는다. 디스크를 열어 보면 `/llmos/setup.json`이 없다 | **잃음** |
+
+- **Asterinas에서 fsync가 곧바로 디스크에 쓰지 않는다.** `LlmOs.Setup`은 쓰고 `:file.sync/1`한 뒤 돌아오지만, Asterinas ext2는 그 뒤 십수~30초 사이에야 블록 장치에 내려 보낸다. 시간대만의 문제가 아니라 같은 경로로 쓰는 백엔드 선택(`setup.json`), API 키, 상태 로그(docs/persistence.ko.md 118행 "Asterinas에서 확인")가 모두 같다. 커널 쪽 수정이 필요해 이 PR에서는 고치지 않았다. 고르고 30초 넘게 지나면 남는다. **고쳐졌다(PR #71, 2026-12-25)**: 커널 패치 9013 뒤로는 바로 전원을 끊어도 남는다(docs/persistence.ko.md 13절).
+- linux-min 둘째 부팅에서 `EXT4-fs error … failed to insert inode 13: doubly allocated?`와 함께 상태 디렉터리가 `:eio`로 막혔다. 첫 부팅을 전원 차단으로 끝낸 저널 없는 ext2의 비트맵 문제로 보인다(시간대 저장 자체는 읽혔다). 이것도 이 PR 밖이다. **고쳐졌다(PR #71)**: 동기 마운트, ext2 드라이버, `LlmOs.Store`가 열 때 fsync(docs/persistence.ko.md 13절).

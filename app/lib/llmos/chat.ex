@@ -20,6 +20,8 @@ defmodule LlmOs.Chat do
   """
   def stream(messages, on_text, opts \\ %{}) do
     {hinted, _lang} = Lang.apply_hints(messages)
+    base = if Upstream.backend() == :builtin, do: ChatTemplate.default_system() <> " ", else: ""
+    hinted = Lang.apply_time(messages, hinted, base)
     max = Map.get(opts, :max_tokens, @max_tokens)
 
     case Upstream.backend() do

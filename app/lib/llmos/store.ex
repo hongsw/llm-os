@@ -148,7 +148,23 @@ defmodule LlmOs.Store do
     end
   end
 
-  defp open_append(path), do: :file.open(path, [:append, :binary, :raw])
+  # Synced right after opening. On Linux's ext2 driver (the volume is
+  # mounted synchronous, builder/init-patches/0002) a new file's directory
+  # entry reaches the disk at once but its inode only with an fsync; a file
+  # created here and not written before a power cut was read at the next
+  # boot as a deleted inode, and every state write failed with EIO.
+  defp open_append(path) do
+    with {:ok, fd} <- :file.open(path, [:append, :binary, :raw]) do
+      case :file.sync(fd) do
+        :ok ->
+          {:ok, fd}
+
+        err ->
+          :file.close(fd)
+          err
+      end
+    end
+  end
 
   defp degrade(s, reason) do
     if s.mode != :degraded,
@@ -266,8 +282,7 @@ defmodule LlmOs.Store do
     :file.close(s.audit_fd)
 
     with :ok <- :file.rename(cur, Path.join(s.dir, "audit.1.jsonl")),
-         {:ok, fd} <- open_append(cur),
-         :ok <- :file.sync(fd) do
+         {:ok, fd} <- open_append(cur) do
       {:ok, %{s | audit_fd: fd, audit_size: 0}}
     else
       {:error, r} -> {:error, r, %{s | audit_fd: nil}}

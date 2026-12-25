@@ -393,6 +393,12 @@ defmodule LlmOs.Router do
   # engine keeps its default system prompt in front of it; an upstream gets
   # the hint alone, as its own default is not ours to know.
   defp language_hint(req) do
+    {messages, lang} = language_hint_only(req)
+    base = if gateway?(), do: "", else: LlmOs.ChatTemplate.default_system() <> " "
+    {LlmOs.Lang.apply_time(req["messages"], messages, base), lang}
+  end
+
+  defp language_hint_only(req) do
     tools? = match?([_ | _], req["tools"]) and req["tool_choice"] != "none"
 
     cond do

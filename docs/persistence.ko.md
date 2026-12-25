@@ -211,5 +211,59 @@
 - `LlmOs.Store`가 파일을 쓰고 읽는다. 감독 트리에서 `LlmOs.Control`, `LlmOs.Task`보다 먼저 시작하고, 둘은 `init`에서 읽어 온 것을 받는다. `LlmOs.Task.Machine.reboot/1`(모델의 `Reboot`)과 `corrupt/1`이 더해졌고, `task_property_test`가 `reboot/1`을 모델과 대조한다.
 - 시험은 `app/test/persistence_test.exs`(재부팅 흉내 14개: 감사 로그와 번호, 작업 복원, 승인 대기 소실, `change_reconciled`, `rechecked`, 잘린 마지막 줄, 감사 줄 변조, 작업 기록 손상, 지시 해시 불일치, 쓰기 불가 디렉터리, 회전·다시 쓰기, 디스크 위 줄의 스키마, 디스크 없음).
 - 사슬이 어긋난 작업 줄은 그 줄과 **바로 앞 줄** 모두 믿지 않는다. 어긋남은 앞 줄이 바뀌어도 생기기 때문이다.
-- 계약과 다른 점 하나: Erlang의 파일 API로는 디렉터리를 fsync할 수 없어서, 회전과 다시 쓰기 뒤 디렉터리는 fsync하지 않는다. 이름 바꾸기 직후 전원이 꺼지면 바뀌기 전이나 뒤의 파일이 남는다(둘 다 읽을 수 있다). 다만 감사 회전 직후 새 조각에 쓴 줄은 디렉터리 항목이 디스크에 닿기 전이면 잃을 수 있다. 실기에서 확인할 것으로 남긴다.
-- 아직 못 한 것: Asterinas ext2에서 rename·fsync 확인. linux-builder(4090 장비)에 2026-12-24 SSH 접속이 시간 초과였다. 접속되면 QEMU 전원 차단 시험으로 확인한다.
+- 계약과 다른 점 하나: Erlang의 파일 API로는 디렉터리를 fsync할 수 없어서, 회전과 다시 쓰기 뒤 디렉터리는 fsync하지 않는다. 이름 바꾸기 직후 전원이 꺼지면 바뀌기 전이나 뒤의 파일이 남는다(둘 다 읽을 수 있다). 디렉터리 항목은 13절의 고침으로 디스크에 닿는다. Asterinas는 다음 fsync 때 파일 시스템 전체를 쓰고, Linux는 동기 마운트라 이름 바꾸기가 바로 쓰인다.
+- Asterinas ext2의 fsync 확인: 13절(2026-12-25). 고치기 전에는 저장 직후 전원을 끊으면 잃었다.
+
+## 13. 전원 차단 실기 확인과 고침 (2026-12-25)
+
+설정·API 키·상태 기록을 저장한 직후 전원을 끊어도 다음 부팅에 남는지 실기에서 확인했다. 남지 않아서 고쳤다. 계약은 바꾸지 않았다.
+
+### 13.1 시험
+
+`scripts/powercut-test.py`(linux-builder, QEMU/KVM, 새 데이터 볼륨 `mkconfig-volume.sh`). 한 회차는 같은 볼륨으로 세 번 부팅하고, 할 일이 끝난 순간마다 QEMU를 바로 죽인다(종료가 아니라 전원 차단).
+
+| 부팅 | 하는 일 | 다음 부팅에서 확인 |
+|---|---|---|
+| 1 | `POST /v1/llmos/setup`(gateway, 호스트의 상류, API 키 a). 200이 오면 바로 차단 | 설정·`has_api_key`, 채팅이 키 a로 상류에 닿음, 감사 로그에 부팅 기록 2개 |
+| 2 | 키 b로 다시 저장(새 파일이 아니라 덮어쓰기). 바로 차단 | 키 b, 부팅 기록 3개 |
+
+부팅 기록은 HTTP가 응답하기 전에 fsync되므로, 부팅 k 직후에 차단해도 k개가 남아야 한다. 직렬 콘솔에 ext2/ext4 오류가 있거나 상태가 `degraded`이면 실패로 센다.
+
+### 13.2 원인
+
+| 커널 | 증상(고치기 전) | 원인 |
+|---|---|---|
+| Asterinas `ec5bb9e` | 3회차 중 0회차가 남음. 부팅 2·3마다 설정·키가 없고(첫 화면이 다시 나옴), 앞 부팅의 감사 줄도 없음. 30초 넘게 켜 두면 남음 | ext2 파일 fsync가 그 파일의 데이터·간접 블록·inode 표만 쓴다. 새 파일의 디렉터리 항목과 블록·inode 비트맵·그룹 서술자·슈퍼블록은 캐시에 남아, init이 30초마다 부르는 `sync(2)`(`uniapp.sync_s`) 때에야 디스크에 닿는다 |
+| linux-min 6.18(ext4 드라이버가 ext2를 맡음) | 5회차 중 0회차가 남음(두 번 돌림). 설정·키는 남지만 부팅 2에서 `EXT4-fs error ... failed to insert inode 13: doubly allocated?`, `block bitmap corrupt`, 이어서 상태 쓰기가 `:eio`로 `degraded`(재부팅까지 쓰기 거절) | Linux도 파일 fsync에 비트맵을 쓰지 않는다. 파일과 inode는 디스크에 있는데 비트맵에는 비어 있다고 남아, 다음 부팅이 같은 inode·블록을 또 준다 |
+
+Erlang의 파일 API로는 디렉터리를 fsync할 수도, `sync(2)`/`syncfs(2)`를 부를 수도 없다. 그래서 Asterinas 쪽은 llm-os 안에서 우회할 수 없다.
+
+### 13.3 고침
+
+- **Asterinas 패치 9013**(`builder/asterinas-patches/9013-ext2-fsync-syncs-filesystem.patch`): ext2 파일의 `fsync`/`fdatasync`가 `syncfs`처럼 파일 시스템 전체를 쓴다. 캐시의 모든 inode(디렉터리 포함), 비트맵, 그룹 서술자, 슈퍼블록을 쓰고 장치를 flush한다. 업스트림 초안: [asterinas-upstream-ext2-fsync.md](asterinas-upstream-ext2-fsync.md)(게시하지 않음, 주인 승인 뒤).
+- **linux-min**: 세 가지가 함께 필요했다. 하나씩 더해 가며 시험했다.
+  1. init이 데이터 볼륨을 `MS_SYNCHRONOUS`로 마운트한다(`builder/init-patches/0002`). ext4 드라이버만으로는 여전히 5회차 중 0회차였다. ext4는 no-journal에서 새 inode의 비트맵을 동기 마운트에서도 바로 쓰지 않는다.
+  2. linux-min이 ext2를 ext4 드라이버 대신 ext2 드라이버(`CONFIG_EXT2_FS`)로 읽는다. 이 드라이버는 동기 마운트면 비트맵과 디렉터리 항목을 바로 쓴다. 그래도 5회차 중 0회차였다. 설정·키는 남았지만 `EXT2-fs error: ext2_lookup: deleted inode referenced: 15`가 났다. 부팅 때 만들고 아직 쓰지 않은 `tasks.jsonl`의 디렉터리 항목은 디스크에 있는데, inode는 fsync 전이라 비어 있었다.
+  3. `LlmOs.Store`가 상태 파일을 열자마자 fsync한다(`open_append/1`). 부팅마다 fsync가 두 번 는다.
+  ext2 드라이버는 업스트림에서 deprecated(2038년 이후 시각 미지원)다. 그때까지 바꿀 대안은 저널 있는 볼륨이다. 다만 Asterinas가 ext2만 읽으므로 볼륨 형식을 바꾸는 일이 되고, 계약 밖이다.
+
+### 13.4 결과
+
+| 커널·구성 | 회차 | 남음 | 저장 응답 시간(첫 저장 / 덮어쓰기) |
+|---|---|---|---|
+| Asterinas, 고치기 전 | 3 | 0 | 1.0 s / 0.12 s |
+| Asterinas + 9013 | 5 | 5 | 1.0 s / 0.07–0.12 s |
+| Asterinas + 9013 + init 0002 + Store | 15 | 15 | 1.0 s / 0.1 s |
+| linux-min, 고치기 전(ext4 드라이버) | 10 | 0 | 0.3 s / 0.08 s |
+| linux-min + 동기 마운트(ext4 드라이버) | 5 | 0 | |
+| linux-min + 동기 마운트 + ext2 드라이버 | 5 | 0 | |
+| linux-min + 동기 마운트 + ext2 드라이버 + Store | 15 | 15 | 0.3 s / 0.07–0.12 s |
+
+저장 응답 시간은 `POST /v1/llmos/setup` 전체(백엔드 바꾸기 포함)다. Asterinas의 첫 저장 1 s는 고치기 전에도 같았다. `LLMOS listening`까지의 부팅 시간은 Asterinas 4.3–5.2 s에서 4.4–6.1 s, linux-min 4.7–5.4 s다.
+
+시험한 이미지의 앱은 PR #69 브랜치(시간대) 기준이다. 이 PR이 바꾸는 앱 코드는 `LlmOs.Store`뿐이고, 저장 경로(`LlmOs.Setup`, `LlmOs.Store`)는 main과 같다.
+
+남은 것:
+
+- 감사 회전과 작업 파일 다시 쓰기(이름 바꾸기) 직후의 차단은 시험하지 않았다. 한도(1 MiB, 4 MiB)를 명령줄로 줄일 수 없다. 이름 바꾸기는 Asterinas에서는 다음 fsync 때, Linux에서는 바로 디스크에 닿는다.
+- QEMU의 NVMe/virtio 쓰기 캐시는 기본값(writeback)이다. QEMU를 죽이면 호스트 페이지 캐시에 있던 것은 남는다. 그래서 이 시험은 게스트가 장치에 보내지 않은 것을 잡지만, 장치의 쓰기 캐시를 잃는 경우는 잡지 않는다. flush는 두 커널 모두 fsync 때 보낸다.
