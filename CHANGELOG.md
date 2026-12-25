@@ -15,6 +15,8 @@ conditions behind every number.
 
 ## [Unreleased]
 
+- **Memory-pressure handling `llmos-pressure`** implemented: Manager with enter/exit hysteresis, Engine gate that never compresses a tool or approval turn and writes the `kv_compressed` audit entry first, `sliding_window` policy, `503 memory_pressure` for new conversations at `critical`. On a 3 GB guest a long chat went from 18/21 turns (context overflow) to 40/40. [docs/memory-pressure.ko.md](docs/memory-pressure.ko.md#9-구현-2026-12-25)
+
 ## [0.3.0] - 2026-12-25
 
 Everything merged after v0.2.0, from #7 to #61: gateway mode, talking to the

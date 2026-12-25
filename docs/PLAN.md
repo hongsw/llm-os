@@ -223,3 +223,7 @@ NucBoxG3의 기준 구성(2 vCPU, 3 GB)에서 지금의 0.5B와 저비트 모델
 
 - 0.5B를 바꿀 이유는 찾지 못했다. BitNet은 CPU에서 잘 돌지만 도구 호출 형식을 쓰지 않는다. MMfree는 업스트림 그대로는 CUDA가 없어 멈추고, 순수 PyTorch로 바꾸면 돌지만 0.5B보다 느리고 크다.
 - 자세한 조건, 기준 VM 수치, MMfree 이식 기록: [low-spec-models](low-spec-models.ko.md)
+
+### 2026-12-25 추가: 메모리 압박 처리 `llmos-pressure` 구현
+
+계약 PR #58을 BEAM 안에 구현했다(`LlmOs.Pressure`: Manager, Engine 쪽 Gate, `sliding_window`). Heartbeat·Directive·Response는 스키마 모양 그대로 Erlang 메시지로 오가고, 도구 턴·승인 대기 턴은 압축하지 않으며(턴은 적용 순간에 본다), 압축은 `kv_compressed` 감사 항목을 먼저 쓴 뒤에만 한다. `critical`에서는 새 대화를 `503 memory_pressure`로 거부한다. linux-builder KVM, 게스트 3072 MB·2 vCPU, Asterinas, 0.5B, 컨텍스트 4096에서 긴 대화를 걸었더니 **구현 전에도 기계는 죽지 않았다**: KV가 로드 때 상주해서 RSS는 587 → 612 MB에 그쳤고, 대신 19턴째부터 컨텍스트 초과(500)로 대화가 막혔다(18/21). 구현 후에는 같은 대화가 40/40턴 이어졌고, 15턴부터 26번 압축(모두 채팅 턴, 감사 항목 26개), 압축한 턴은 프롬프트 재계산으로 평균 20.9 s(압축 전 5.4 s). 메모리가 실제로 모자라는 조건의 측정(E1)은 남았다. 기록: [memory-pressure 9~10절](memory-pressure.ko.md#9-구현-2026-12-25).

@@ -221,3 +221,43 @@ content-type: application/json
 - `mix test`의 `LlmOs.PressureTest`: hysteresis(들어가기·나오기·틈 안에서 그대로·한 칸씩 내려감·`free_ram` 방향), 설정, Gate의 응답 경우마다 스키마 검사, `sliding_window`, Manager(heartbeat → directive → hold → exit), `critical`의 503, `kv_compressed` 항목이 `llmos-state` 스키마를 통과하는지.
 - `LlmOs.PressurePropertyTest`: `Pressure.tla`의 행동(Move, DiskFails, Arrive, Apply, 턴 끝)을 무작위로 400번 × 최대 30단계 `Gate`에 걸고, 매 단계 `NoCompressOnToolTurn`, `EveryCompressionAudited`, `OneResponsePerDirective`와 모든 메시지의 스키마를 본다. 같은 검사기가 순진한 설계 두 개(`OldCheckAtReceipt`: 적용 때 턴을 보지 않음, `OldSilentCompress`: 버린 뒤 감사)에서는 반례를 찾아야 통과한다.
 - 스키마 예시 11개 통과·거절 예시 11개 거절은 `LlmOs.PressureSchemaTest`(PR #58)와 CI `contracts`가 그대로 본다.
+
+## 10. 측정 (2026-12-25)
+
+### 조건
+
+- linux-builder(Ryzen 5 7600, RAM 30 GB, 다른 사용자와 공유. RTX 4090은 게스트가 쓰지 않음), KVM, QEMU(`llmos-qemu` 컨테이너), **게스트 3072 MB, 2 vCPU**(NucBoxG3 VirtualBox VM과 같은 메모리·vCPU. CPU는 N100이 아니므로 속도는 N100 값이 아니다). Asterinas(커널은 linux-builder에 있던 2026-12-13 빌드를 두 이미지에 똑같이 다시 씀), Qwen2.5-0.5B-Instruct Q4_K_M, `llmos.load=mmap`(기본), 컨텍스트 4096, `llmos.console=off`, `llmos.memlog=2000`.
+- 구현 전 = `main`(`d8539fb`, v0.3.0), 구현 후 = 이 브랜치. 같은 빌드 방식(`UI=none scripts/build.sh release initramfs`), 같은 모델 볼륨 사본.
+- 부하: `scripts/pressure-test.py`. 대화 하나를 턴마다 키운다(매 요청에 기록 전체, OpenAI 클라이언트처럼). 질문마다 약 150단어 답을 요구하고 `max_tokens` 200, `temperature` 0. 40턴 또는 3턴 연속 실패까지. 턴마다 `/healthz`로 기계가 살아 있는지 본다.
+- 처음 시도에서 생성이 0.5 tok/s였다. 원인은 linux-builder의 `/dev/kvm`에 사용자 쓰기 권한이 없어 `scripts/run.sh`가 TCG(에뮬레이션)를 고른 것이었다(2026-12-13 빌드도 똑같이 느렸다). 측정 때만 `scripts/qemu.sh`가 `/dev/kvm`을 컨테이너에 넘기게 고쳐 KVM으로 돌렸다(커밋하지 않음). 같은 시간에 다른 측정과 다른 사용자의 부하가 있어 속도는 ±수십 % 흔들린다. 메모리 수치는 흔들리지 않는다.
+
+### 결과
+
+| | 구현 전 (`main`) | 구현 후 |
+|---|---|---|
+| 성공한 턴 | **18/21**. 19턴째부터 `500 server_error` "prompt has 4130 tokens, context is 4096", 3턴 연속 실패로 중단 | **40/40** |
+| 기계가 죽었나 | 아니오(끝까지 `/healthz` 200) | 아니오 |
+| 가장 긴 프롬프트 | 4,007토큰 | 3,058토큰(압축 직전 턴) |
+| 압박 단계 | — | 14턴 뒤 KV 3,258토큰(≥ 75%)에서 `elevated`/`enter` 한 번. 지시 1개, 답은 `refused`/`no_turn`(쉬는 중에 도착). 상한 2,457토큰 |
+| 압축 | — | 15~40턴, 26번 모두 `chat` 턴. `kv_compressed` 감사 항목 26개, 각 항목의 `turn_id`가 그 답의 `id`. 압축 뒤 프롬프트 2,283~2,422토큰. 마지막 턴은 대화 9,107토큰 중 6,686토큰을 버리고 2,421토큰 |
+| 턴 시간(평균) | 8.5 s(1~18턴) | 압축 전 5.4 s(1~14턴), 압축한 턴 20.9 s(최대 26.3 s) |
+| beam.smp `VmRSS` | 로드 뒤 587 MB, 최대 612 MB | 로드 뒤 587 MB, 최대 650 MB |
+| `MemFree` 최저 | 2,342 MB | 2,305 MB |
+
+- **구현 전에도 기계는 죽지 않았다.** 과제의 가정(구현 전엔 죽는다)은 이 구성에서 맞지 않았다. llama.cpp는 KV cache를 `n_ctx`만큼 로드 때 잡고, llm-os의 워밍업이 `llama_memory_clear(…, true)`로 그 버퍼를 0으로 채우므로 KV 페이지는 로드 때 이미 모두 상주한다. 대화가 길어져도 RSS는 거의 늘지 않는다(587 → 612 MB). 이 구성에서 긴 대화가 부딪히는 벽은 메모리가 아니라 **컨텍스트 크기**였고, 구현 전에는 그 벽에서 대화가 더 나아가지 못했다(이후 모든 요청이 500).
+- **구현 후에는 같은 대화가 40턴까지 이어졌다.** 대신 압축한 턴은 system 뒤부터 프롬프트를 다시 계산해서(재사용 25~26토큰) 4배쯤 느리다. 앞 대화를 잊은 것은 감사 로그에 턴마다 남는다.
+- `free_ram` 신호는 기본 임계값(256 MB)에 닿지 않았다. 0.5B·3 GB에서 메모리 여유는 2.3 GB였다.
+- 첫 구현은 KV가 상한을 넘을 때마다 `hold`를 보내서, 같은 조건의 앞선 40턴 실행에서 지시 17개가 오갔다(모두 `no_turn`, 압축 결과는 같음: 40/40, 26번). 9.2절대로 고친 뒤 지시는 1개다.
+
+### 다른 확인 (같은 게스트)
+
+| 확인 | 설정 | 결과 |
+|---|---|---|
+| `critical`에서 새 대화 거부 | `llmos.pressure.free_ram=2900,2950,2800,2850`(MB, 일부러 높게) | 첫 Heartbeat에서 `critical`/`enter`(`free_ram` 2,597 MB ≤ 2,800 MB). 새 대화 → `503`, `type: memory_pressure`, `retry-after: 30`. assistant 답이 있는 대화 → `200` |
+| 도구 턴은 압축하지 않음 | `llmos.pressure.kv=5,1,95,90`, `llmos.pressure.target=4,3`(상한 163토큰). 7턴 대화 뒤 상한이 걸린 상태에서 같은 기록으로 도구 턴(`tools: llmos_memory`) 하나, 채팅 턴 하나 | `kv_compressed` 항목 수: 도구 턴 전후 2 → 2, 채팅 턴 뒤 3. 늘어난 항목의 `turn_id`가 그 채팅 답의 `id` |
+
+### 남은 것
+
+- 메모리가 실제로 모자라는 조건(1.5B·3B, 함께 도는 ASR/TTS)에서 E1(7절). 이번 측정은 신호 경로와 압축 규칙이 이미지에서 돈다는 것까지다. KV가 로드 때 상주하는 한 KV 압축은 메모리를 돌려주지 않으므로, 메모리 압박을 줄이는 수단으로는 컨텍스트 크기(`llmos.ctx`)와 새 세션 거부가 남는다. 압축이 메모리를 돌려주려면 워밍업의 버퍼 지우기를 빼고(지연 할당) 다시 재야 한다.
+- N100 실기 측정. 속도(압축한 턴의 재계산 시간)는 N100에서 훨씬 길 것이다.
+- 디코드 스텝 사이 압축(NIF), `kv_q8_0`, `tokens_per_s` 신호의 기준선, 채팅 화면 표시(5절).
