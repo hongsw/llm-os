@@ -57,13 +57,15 @@ When no backend is given on the kernel command line and nothing is saved, the co
 
 The choice is written to `<data>/llmos/setup.json` (backend, URL, model, language). The key goes to `<data>/llmos/upstream_api_key`, mode 0600, never into `setup.json`, the screen or the log. Both are fsynced: a hard power-off right after the choice keeps it (on Asterinas since kernel patch 9013; before it, the new file's directory entry waited for init's 30-second `sync`. Checked with `scripts/powercut-test.py`, [persistence.ko.md](persistence.ko.md) 13절). The next boot says `hi again.` and goes straight to the chat.
 
+After the backend the console asks where you are (a country, a city or an offset) once and saves the time zone in the same file; `/tz` asks again. It is only for showing local time and telling the model the current time; the clock stays UTC ([timezone](timezone.ko.md)).
+
 To choose again: `/setup` in the chat, or boot once with `llmos.setup=1`. The command line still wins: with `llmos.backend=` or `llmos.upstream=` the saved choice is ignored and `/setup` says so.
 
 ## Chat
 
 ```text
 Answering with: built-in  qwen2.5-0.5b-instruct
-Type a message and press Enter.   /new new chat   /setup change   Ctrl-C stop
+Type a message and press Enter.   /new new chat   /setup change   /tz time zone   Ctrl-C stop
 ```
 
 Answers stream as they are generated, followed by `(N tokens, X tok/s)` (built-in) or `(N pieces in X s)` (API). `Ctrl-C` stops an answer. The conversation is kept until `/new`. The built-in path uses the same engine and chat template as `/v1/chat/completions`; the API path posts `stream: true` to `<url>/chat/completions` and reads the SSE stream.

@@ -7,6 +7,8 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
+import 'timezone.dart';
+
 class Status {
   Status({required this.backend, required this.state, this.model, this.upstream, this.error});
 
@@ -89,6 +91,7 @@ class Api {
       final cur = setup['current'] is Map ? setup['current'] as Map : const {};
       final body = <String, Object?>{'backend': backend};
       if (cur['lang'] != null) body['lang'] = cur['lang'];
+      if (cur['tz'] != null) body['tz'] = cur['tz'];
       if (backend == 'gateway') {
         if (cur['backend'] != 'gateway' || cur['upstream'] == null) return 'no_upstream';
         body['upstream'] = cur['upstream'];
@@ -97,6 +100,38 @@ class Api {
       final (post, _) = await _json('POST', '/v1/llmos/setup', body);
       if (post == 409) return 'fixed';
       return post == 200 ? null : 'HTTP $post';
+    } catch (e) {
+      return '$e';
+    }
+  }
+
+  /// The chosen time zone (`current.tz`, null when none) and the machine's
+  /// table (`timezones`) from GET /v1/llmos/setup (docs/timezone.ko.md).
+  /// Null when the API does not answer.
+  Future<(String?, List<Zone>)?> timeZones() async {
+    try {
+      final (code, setup) = await _json('GET', '/v1/llmos/setup');
+      if (code != 200 || setup is! Map) return null;
+      final cur = setup['current'] is Map ? setup['current'] as Map : const {};
+      final zones = [
+        if (setup['timezones'] is List)
+          for (final j in setup['timezones'] as List) ?Zone.fromJson(j),
+      ];
+      // `current` is null before any backend choice (then no zone is
+      // shown); with the backend fixed by the command line it carries the
+      // zone chosen alone.
+      return (cur['tz'] is String ? cur['tz'] as String : null, zones);
+    } catch (_) {
+      return null;
+    }
+  }
+
+  /// Saves the time zone alone (`POST /v1/llmos/setup {"tz"}`), keeping the
+  /// backend choice. Null on success, else why not.
+  Future<String?> setTimeZone(String id) async {
+    try {
+      final (code, _) = await _json('POST', '/v1/llmos/setup', {'tz': id});
+      return code == 200 ? null : 'HTTP $code';
     } catch (e) {
       return '$e';
     }
