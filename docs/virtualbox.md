@@ -16,6 +16,7 @@ The owner's VM `llmos-nucboxg3-qwen05b-vbox-v020` on the NucBox G3 (Windows, Vir
 | Data disk | NVMe, `/dev/nvme0n1`, ext2, label `llmos-qwen05b` (model, saved console choice, keys) |
 | Acceleration | Nested paging, PAE/NX |
 | Display | 800x600x32 (`gfxpayload`), 100 x 75 text cells with the 8x8 console font |
+| Hardware clock | **UTC** (`--rtc-use-utc on`). The reference VM had it off (2026-12-25, host time zone Korea Standard Time), so its guest clock ran 9 hours ahead and every fresh signed admin token was refused as expired; turn it on in System → Motherboard |
 
 ![Reference VM settings](images/virtualbox-reference-config.png)
 
@@ -215,5 +216,6 @@ How the console works and how to drive it: [console.md](console.md).
 ## Known limits
 
 - The built-in chat page cannot send the API key.
+- The guest has no NTP and reads the hardware clock as UTC. `run-virtualbox.ps1` sets `--rtc-use-utc on` (also on an existing VM it starts); a VM made by hand must too, or signed admin tokens expire early (host east of UTC) or are accepted after they expired (west of UTC). The boot line `LLMOS listening ... clock=` shows the guest's clock ([admin-token](admin-token.ko.md) 5절).
 - One vCPU is spent on the VirtualBox timer workaround. Without `spare_cpu=last`, more than one thread can hang.
 - `-Cpus` applies when a powered-off VM is started and defaults to `-Threads`; pass it explicitly to override the inference vCPU count. `-Threads` is written into `boot.iso`; delete `boot.iso` to change it or to pick up a new kernel.

@@ -319,8 +319,9 @@ function Start-ValidationVm {
         Assert-OwnedVm
         # Rebuild the boot ISO if it was removed to pick up a new kernel.
         if ((Get-VmState) -notin @('running', 'paused', 'saved')) {
-            # A VM created before the spare vCPU existed needs the extra one.
-            Invoke-VBox @('modifyvm', $VmName, '--cpus', "$($EffectiveCpus + 1)") | Write-Host
+            # A VM created before the spare vCPU existed needs the extra one,
+            # and one created before the UTC hardware clock needs that too.
+            Invoke-VBox @('modifyvm', $VmName, '--cpus', "$($EffectiveCpus + 1)", '--rtc-use-utc', 'on') | Write-Host
             Ensure-BootDisk
         }
     } else {
@@ -343,6 +344,11 @@ function Start-ValidationVm {
             '--chipset', 'ich9', '--firmware', 'bios', '--cpu-profile', 'host',
             '--boot1', 'dvd', '--boot2', 'none', '--boot3', 'none', '--boot4', 'none',
             '--acpi', 'on', '--ioapic', 'on', '--x86-long-mode', 'on', '--x86-pae', 'on',
+            # The guest reads the hardware clock as UTC (no NTP, no time zone).
+            # VirtualBox keeps it in host local time unless told otherwise, and
+            # signed admin tokens then expire or start early by the zone offset
+            # (docs/admin-token.ko.md 5절).
+            '--rtc-use-utc', 'on',
             '--nic1', 'nat', '--nictype1', 'virtio', '--natpf1', $natRule,
             '--uart1', '0x3F8', '4', '--uartmode1', 'file', $SerialLog,
             '--audio-enabled', 'off', '--clipboard-mode', 'disabled', '--drag-and-drop', 'disabled'
