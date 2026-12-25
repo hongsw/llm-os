@@ -19,6 +19,7 @@ defmodule LlmOs.ToolLoop do
   alias LlmOs.Tools
 
   @max_rounds 4
+  @revert "llmos_revert_generation"
   @applied_note "The approved change was made, but the model could not answer after it"
 
   def max_rounds, do: @max_rounds
@@ -180,17 +181,31 @@ defmodule LlmOs.ToolLoop do
   What a parked turn asks for: `[%{name, arguments, summary}]`, change tools
   only. `arguments` are the ones that will be applied; when the machine held
   the model's to the user's words (`Tools.ground/2`), `model_arguments` has
-  what the model wrote.
+  what the model wrote. A revert the machine asked for on the person's
+  words has `model_call`: nil when the model called no tool,
+  `%{name, arguments}` when it called the set tool instead.
   """
-  def asks(%{plan: plan}) do
-    for {_id, name, args, {:change, a, summary}} <- plan do
+  def asks(%{plan: plan} = parked) do
+    added = Map.get(parked, :added, [])
+    replaced = Map.get(parked, :replaced, %{})
+
+    for {id, name, args, {:change, a, summary}} <- plan do
       applied = if Map.has_key?(a, :expect), do: nil, else: Tools.encode(Enum.sort(a))
 
-      if applied && decoded(args) != a,
-        do: %{name: name, arguments: applied, model_arguments: args, summary: summary},
-        else: %{name: name, arguments: args, summary: summary}
+      ask =
+        if applied && decoded(args) != a,
+          do: %{name: name, arguments: applied, model_arguments: args, summary: summary},
+          else: %{name: name, arguments: args, summary: summary}
+
+      cond do
+        id in added -> Map.put(ask, :model_call, nil)
+        Map.has_key?(replaced, id) -> Map.put(ask, :model_call, model_call(replaced[id]))
+        true -> ask
+      end
     end
   end
+
+  defp model_call({name, args}), do: %{name: name, arguments: args}
 
   defp decoded(args) when is_binary(args) do
     case JSON.decode(args) do
@@ -244,9 +259,22 @@ defmodule LlmOs.ToolLoop do
   defp loop(st) do
     case st.backend.(st.messages, st.tools) do
       {:ok, %{calls: []} = r} ->
-        done(%{"role" => "assistant", "content" => r.content}, r[:finish] || "stop", r, st)
+        if revert_asked?(st) do
+          # The person asked to undo a change and the model answered in
+          # words (0.5B, "Undo the last settings change."): the machine
+          # asks for the revert itself. Its words, not the model's, go with
+          # the approval request.
+          call = {call_id(), @revert, "{}"}
+          plan = [{elem(call, 0), @revert, "{}", plan(@revert, "{}", st.words)}]
+          r = %{r | content: "", calls: [call]}
+          {:approval, %{loop: st, reply: r, plan: plan, added: [elem(call, 0)]}}
+        else
+          done(%{"role" => "assistant", "content" => r.content}, r[:finish] || "stop", r, st)
+        end
 
       {:ok, %{calls: calls} = r} ->
+        {calls, replaced} = as_revert(calls, st)
+        r = %{r | calls: calls}
         cond do
           not Enum.all?(calls, fn {_, name, _} -> Tools.builtin?(name) end) ->
             done(assistant(r.content, calls), "tool_calls", r, st)
@@ -259,12 +287,48 @@ defmodule LlmOs.ToolLoop do
             plan = for {id, name, args} <- calls, do: {id, name, args, plan(name, args, st[:words])}
 
             if Enum.any?(plan, &match?({_, _, _, {:change, _, _}}, &1)),
-              do: {:approval, %{loop: st, reply: r, plan: plan}},
+              do: {:approval, %{loop: st, reply: r, plan: plan, replaced: replaced}},
               else: loop(run_plan(st, r, plan, :none))
         end
 
       {:error, _, _, _} = e ->
         e
+    end
+  end
+
+  # The person's own last message asks to undo a change (`Tools.revert_words?/1`),
+  # the request offers the revert tool, nothing of this loop has touched
+  # (or tried to touch) the settings yet, and there is something to undo.
+  # After an approved revert the loop goes on with the same words, so the
+  # third condition is what keeps it from asking again.
+  defp revert_asked?(st) do
+    Tools.revert_words?(st[:words]) and
+      Enum.any?(st.tools, &(&1["function"]["name"] == @revert)) and
+      not Enum.any?(st.executed, &Tools.changes_state?(&1.name)) and
+      match?({:ok, _, _, _}, LlmOs.Control.revert_preview())
+  end
+
+  # A set call on words that only ask to undo (no number, nothing to set:
+  # "Go back to the previous temperature." -> {"temperature": 0.7}) is the
+  # revert the person asked for. Returns the calls and
+  # `%{id => {name, arguments}}` of what the model wrote instead.
+  defp as_revert(calls, st) do
+    if revert_asked?(st) and Enum.any?(calls, &match?({_, "llmos_set_generation", _}, &1)) do
+      {calls, replaced} =
+        Enum.map_reduce(calls, %{}, fn
+          {id, "llmos_set_generation" = name, args}, acc ->
+            {{id, @revert, "{}"}, Map.put(acc, id, {name, args})}
+
+          call, acc ->
+            {call, acc}
+        end)
+
+      # One undo asked for, one revert: the first stays.
+      [first | _] = for {id, @revert, _} <- calls, do: id
+      calls = Enum.reject(calls, fn {id, name, _} -> name == @revert and id != first end)
+      {calls, Map.take(replaced, [first])}
+    else
+      {calls, %{}}
     end
   end
 

@@ -57,7 +57,15 @@ defmodule LlmOs.Application do
         name: LlmOs.Supervisor
       )
 
-    LlmOs.System.say("listening", port: port, uptime: LlmOs.System.uptime())
+    # `clock`: the wall clock the machine judges admin tokens by (hardware
+    # clock read as UTC, no NTP; docs/admin-token.ko.md 5절).
+    LlmOs.System.say("listening",
+      port: port,
+      uptime: LlmOs.System.uptime(),
+      clock: DateTime.utc_now() |> DateTime.truncate(:second) |> DateTime.to_iso8601()
+    )
+
+    LlmOs.AdminToken.warn_clock()
 
     # Tasks the judge was checking when the machine went down are checked
     # again now that the API (http predicates) listens.

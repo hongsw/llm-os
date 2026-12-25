@@ -208,7 +208,7 @@ Asterinas 대신 최소 설정 리눅스 커널 등을 쓰는 경우의 비교�
 
 - 외부 판정 결과를 llm-os 작업에 돌려주는 API. 지금은 외부 술어가 있는 작업이 `awaiting_external_judge`에서 멈춘다.
 - 작업 영구 저장. 작업과 감사 로그가 메모리에만 있다(부팅 뒤 것만, 작업 최대 256개).
-- ~~서명된 관리 토큰~~ → 2026-12-23 계약 PR #54, 구현 PR(Ed25519, 만료·범위·키 교체, [admin-token](admin-token.ko.md)). 공유 비밀은 전환 기간 동안 받는다. 게스트 시계 확인은 아직.
+- ~~서명된 관리 토큰~~ → 2026-12-23 계약 PR #54, 구현 PR(Ed25519, 만료·범위·키 교체, [admin-token](admin-token.ko.md)). 공유 비밀은 전환 기간 동안 받는다. 게스트 시계는 2026-12-25에 쟀다: Asterinas·linux-min 모두 RTC를 UTC로 그대로 믿고(NTP 없음), VirtualBox 기본(RTC 현지 시각)에서는 한국 호스트면 정상 토큰이 모두 만료로, UTC 서쪽이면 그만큼 지난 만료 토큰이 통과했다. `run-virtualbox.ps1`이 `--rtc-use-utc on`을 주고, 부팅 줄에 `clock=`, 시계가 설정 안 됐거나 이미지 빌드 시각보다 이르면 경고([admin-token](admin-token.ko.md) 5절).
 - 7B 측정. M4-1, M4-2, 주입 측정 모두 7B로는 재지 않았다.
 
 ### 2026-12-25 추가: 저사양 모델 비교(BitNet b1.58 2B, MatMul-free LM)

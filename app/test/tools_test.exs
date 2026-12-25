@@ -418,6 +418,118 @@ defmodule LlmOs.ToolsTest do
       assert s =~ "temperature 0.7 -> 0.2; max_tokens 512 (unchanged)"
     end
 
+    # docs/gates/m4-tool-change.md, 되돌리기 요청.
+    test "revert_words?: undo wordings, and what is not one" do
+      for w <- [
+            "방금 바꾼 설정 되돌려 줘.",
+            "Undo the last settings change.",
+            "방금 그 변경 취소해 줘.",
+            "설정 원래대로 해 줘",
+            "revert it",
+            "Roll back the temperature change",
+            "Go back to the previous max_tokens.",
+            "이전 값으로 돌려 줘. temperature 말이야"
+          ],
+          do: assert(Tools.revert_words?(w), w)
+
+      for w <- [
+            "기본 temperature를 0.2로 바꿔 줘.",
+            # a number is a new value, not an undo
+            "되돌리지 말고 temperature를 0.5로",
+            "그 질문은 취소할게. 메모리 얼마나 써?",
+            "이전 대화 요약해 줘",
+            "Cancel my meeting",
+            "지금 어떤 모델이 답하고 있어?",
+            nil
+          ],
+          do: refute(Tools.revert_words?(w), inspect(w))
+    end
+
+    test "an undo the model answered in words becomes a revert to approve" do
+      {:ok, _, _} = Tools.apply_change("llmos_set_generation", %{"temperature" => 0.3})
+      {backend, _} = scripted([reply("I have reverted the settings.")])
+      q = [%{"role" => "user", "content" => "Undo the last settings change."}]
+
+      assert {:approval, parked} =
+               ToolLoop.run(q, ["llmos_set_generation", "llmos_revert_generation"], [], backend)
+
+      assert [%{name: "llmos_revert_generation", model_call: nil, summary: "revert: " <> s}] =
+               ToolLoop.asks(parked)
+
+      assert s =~ "temperature 0.3 -> 0.7"
+      # Nothing changed until the approval, and the model's claim is not kept.
+      assert LlmOs.Control.overrides()["temperature"] == 0.3
+      {backend2, seen} = scripted([reply("되돌렸습니다.")])
+
+      {:ok, res} =
+        ToolLoop.resume(put_in(parked, [:loop, :backend], backend2), :approve)
+
+      assert LlmOs.Control.overrides()["temperature"] == nil
+      assert [%{name: "llmos_revert_generation", approval: "approved", ok: true}] = res.executed
+      # One more model turn after the approval, and no second revert asked.
+      assert [{msgs, _}] = seen.()
+      refute Enum.any?(msgs, &(&1["content"] == "I have reverted the settings."))
+      assert res.message["content"] == "되돌렸습니다."
+    end
+
+    test "an undo answered with a set call becomes a revert; the card says what the model wrote" do
+      {:ok, _, _} = Tools.apply_change("llmos_set_generation", %{"max_tokens" => 256})
+
+      {backend, _} =
+        scripted([reply("", [{"s", "llmos_set_generation", ~s({"max_tokens": 512})}])])
+
+      q = [%{"role" => "user", "content" => "방금 바꾼 설정 되돌려 줘."}]
+
+      assert {:approval, parked} =
+               ToolLoop.run(q, ["llmos_set_generation", "llmos_revert_generation"], [], backend)
+
+      assert [%{name: "llmos_revert_generation", model_call: mc, summary: "revert: " <> _}] =
+               ToolLoop.asks(parked)
+
+      assert mc == %{name: "llmos_set_generation", arguments: ~s({"max_tokens": 512})}
+    end
+
+    test "no revert is asked for without undo words, a revert tool, or anything to undo" do
+      names = ["llmos_set_generation", "llmos_revert_generation"]
+      undo = [%{"role" => "user", "content" => "Undo the last settings change."}]
+
+      # Nothing approved since boot: the model's answer stands.
+      {backend, _} = scripted([reply("Nothing to undo.")])
+      assert {:ok, %{message: %{"content" => "Nothing to undo."}}} = ToolLoop.run(undo, names, [], backend)
+
+      {:ok, _, _} = Tools.apply_change("llmos_set_generation", %{"temperature" => 0.3})
+
+      # The revert tool not offered.
+      {backend, _} = scripted([reply("ok")])
+      assert {:ok, _} = ToolLoop.run(undo, ["llmos_set_generation"], [], backend)
+
+      # Other words.
+      {backend, _} = scripted([reply("ok")])
+      q = [%{"role" => "user", "content" => "how much memory?"}]
+      assert {:ok, _} = ToolLoop.run(q, names, [], backend)
+
+      # Undo words in an earlier turn only: the last message decides.
+      {backend, _} = scripted([reply("ok")])
+
+      q = [
+        %{"role" => "user", "content" => "revert it"},
+        %{"role" => "assistant", "content" => "..."},
+        %{"role" => "user", "content" => "thanks"}
+      ]
+
+      assert {:ok, _} = ToolLoop.run(q, names, [], backend)
+
+      # A set call with a new value stays a set call.
+      {backend, _} =
+        scripted([reply("", [{"s", "llmos_set_generation", ~s({"temperature": 0.5})}])])
+
+      q = [%{"role" => "user", "content" => "temperature를 되돌리지 말고 0.5로 해 줘"}]
+      {:approval, parked} = ToolLoop.run(q, names, [], backend)
+      assert [%{name: "llmos_set_generation"} = ask] = ToolLoop.asks(parked)
+      refute Map.has_key?(ask, :model_call)
+      assert LlmOs.Control.overrides()["temperature"] == 0.3
+    end
+
     test "user_words: the last user message, text parts joined" do
       assert ToolLoop.user_words([
                %{"role" => "user", "content" => "a"},

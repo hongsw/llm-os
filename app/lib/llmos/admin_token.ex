@@ -26,6 +26,9 @@ defmodule LlmOs.AdminToken do
   # 2026-01-01T00:00:00Z: before it the clock is not set and exp means nothing.
   @clock_floor 1_767_225_600
   @scopes ~w(approve setup tasks.submit tasks.verdict)
+  # When this module was compiled. The image cannot be older than that, so a
+  # clock before it is certainly behind (docs/admin-token.ko.md 5절).
+  @built_at System.os_time(:second)
 
   @schema_path Path.expand("../../priv/schemas/llmos-admin-token.v1.schema.json", __DIR__)
   @external_resource @schema_path
@@ -147,6 +150,48 @@ defmodule LlmOs.AdminToken do
   end
 
   defp invalid, do: {:error, :token_invalid, "invalid admin token"}
+
+  @doc """
+  What the machine can tell about its own wall clock at `now` (unix
+  seconds). The guest reads the hardware clock as UTC and has no NTP
+  (docs/admin-token.ko.md 5절), so this is only what the clock gives away:
+
+    * `:unset`: before 2026-01-01. Every signed token is refused
+      (`clock_unset`).
+    * `{:behind, seconds}`: before this image was built, so at least that far
+      behind. Tokens are still judged by it (the contract's `now`), and a
+      token up to that far past its `exp` passes. Said once at boot.
+    * `:ok`: nothing against it. A clock that runs ahead, or behind by less
+      than the image's age, cannot be told from a right one.
+  """
+  def clock_state(now) do
+    cond do
+      now < @clock_floor -> :unset
+      now < @built_at -> {:behind, @built_at - now}
+      true -> :ok
+    end
+  end
+
+  @doc "When this module was compiled (unix seconds)."
+  def built_at, do: @built_at
+
+  @doc "Says at boot, on the console, what `clock_state/1` found when it is not `:ok`."
+  def warn_clock(now \\ System.os_time(:second)) do
+    case clock_state(now) do
+      :ok ->
+        :ok
+
+      :unset ->
+        Logger.warning(
+          "the clock is not set (before 2026-01-01): signed admin tokens are refused with clock_unset until it is"
+        )
+
+      {:behind, s} ->
+        Logger.warning(
+          "the clock is at least #{s} s behind (before this image was built): admin tokens up to that far past exp would pass; set the hardware clock to UTC"
+        )
+    end
+  end
 
   @doc """
   The configuration `check/4` needs, from the command line and the data
