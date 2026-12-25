@@ -148,6 +148,11 @@ fn llama_load(
         ("file_type".to_string(), meta(h, "general.file_type")),
         ("trained_context_length".to_string(), meta(h, &format!("{arch}.context_length"))),
         ("context_length".to_string(), unsafe { llmos_llama_n_ctx(h) }.to_string()),
+        // For the KV size in llmos-pressure heartbeats (LlmOs.Engine.kv_bytes_per_token/1).
+        ("block_count".to_string(), meta(h, &format!("{arch}.block_count"))),
+        ("embedding_length".to_string(), meta(h, &format!("{arch}.embedding_length"))),
+        ("head_count".to_string(), meta(h, &format!("{arch}.attention.head_count"))),
+        ("head_count_kv".to_string(), meta(h, &format!("{arch}.attention.head_count_kv"))),
         ("threads".to_string(), threads.to_string()),
         ("load_mode".to_string(), load_mode.to_string()),
         ("load_total_ms".to_string(), t0.elapsed().as_millis().to_string()),

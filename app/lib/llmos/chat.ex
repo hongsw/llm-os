@@ -34,7 +34,7 @@ defmodule LlmOs.Chat do
   defp builtin(messages, on_text, max) do
     with :ok <- engine_ready(),
          {:ok, prompt} <- ChatTemplate.render(messages),
-         {:ok, ref, _queue} <- generate(prompt, max) do
+         {:ok, ref, _queue} <- generate(prompt, max, messages) do
       collect(ref, on_text, [])
     end
   end
@@ -52,8 +52,16 @@ defmodule LlmOs.Chat do
     :exit, _ -> {:error, "the built-in engine is not running"}
   end
 
-  defp generate(prompt, max) do
-    case Engine.generate(prompt, %{max_tokens: max}) do
+  # llmos-pressure: a console turn is a chat turn the Engine may compress.
+  defp generate(prompt, max, messages) do
+    turn = %{
+      id: LlmOs.Pressure.turn_id(),
+      kind: LlmOs.Pressure.turn_kind(%{"messages" => messages}),
+      messages: messages,
+      tools: []
+    }
+
+    case Engine.generate(prompt, %{max_tokens: max, turn: turn}) do
       {:ok, ref, queue} -> {:ok, ref, queue}
       {:error, reason} -> {:error, "engine: #{inspect(reason)}"}
     end
