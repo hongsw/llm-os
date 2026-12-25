@@ -15,6 +15,8 @@ conditions behind every number.
 
 ## [Unreleased]
 
+- Guest clock checked for signed admin tokens: the guest trusts the hardware clock as UTC, so VirtualBox VMs now get `--rtc-use-utc on` (its local-time default made fresh tokens expire on a Korean host and let expired ones through west of UTC); the boot line shows `clock=` and warns when the clock is unset or older than the image ([docs/admin-token.ko.md](docs/admin-token.ko.md) 5절, `scripts/clock-test.py`).
+
 ## [0.3.0] - 2026-12-25
 
 Everything merged after v0.2.0, from #7 to #61: gateway mode, talking to the

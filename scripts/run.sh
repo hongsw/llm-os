@@ -14,6 +14,8 @@
 #   DISK=nvme|virtio         how the volume is attached (default: nvme on
 #                            Asterinas, virtio on Linux: the reference Linux
 #                            kernel has no NVMe driver; linux-min has both)
+#   QEMU_RTC=base=utc        QEMU -rtc (base=localtime imitates VirtualBox's default
+#                            local-time hardware clock; scripts/clock-test.py)
 #   BUILD=build
 set -euo pipefail
 cd "$(dirname "$0")/.."
@@ -54,6 +56,7 @@ exec scripts/qemu.sh \
   -device virtio-net-pci,netdev=n0,disable-legacy=on,disable-modern=off \
   -device virtio-rng-pci,disable-legacy=on,disable-modern=off \
   -device isa-debug-exit,iobase=0xf4,iosize=0x04 \
+  -rtc "${QEMU_RTC:-base=utc}" \
   "${DATA[@]}" \
   -kernel "$KIMG" -initrd "$BUILD/initramfs.cpio.gz" \
   -append "$CMD uniapp.mode=$MODE $*"

@@ -133,6 +133,47 @@ defmodule LlmOs.AdminTokenTest do
       t = token(p, %{"iat" => 900, "exp" => 1_100})
       assert {:error, :clock_unset, _} = AdminToken.check([t], "approve", "a", c)
     end
+
+    # Measured in QEMU guests (scripts/clock-test.py, docs/admin-token.ko.md
+    # 5절): the guest takes the hardware clock as UTC, exactly. Shifted the way
+    # a local-time hardware clock shifts it, the same tokens give these answers.
+    test "a clock 9 hours ahead (local-time RTC, UTC+9) refuses fresh tokens as expired",
+         %{priv: p, config: c} do
+      c = %{c | now: @now + 9 * 3600}
+      fresh = token(p, %{"iat" => @now, "exp" => @now + 300})
+      assert {:error, :token_expired, _} = AdminToken.check([fresh], "approve", "a", c)
+    end
+
+    test "a clock 5 hours behind (local-time RTC, UTC-5) refuses fresh tokens and lets old ones through",
+         %{priv: p, config: c} do
+      c = %{c | now: @now - 5 * 3600}
+      fresh = token(p, %{"iat" => @now, "exp" => @now + 300})
+      assert {:error, :token_not_yet_valid, _} = AdminToken.check([fresh], "approve", "a", c)
+      # Issued five hours ago and expired 4 h 55 min ago by the real time
+      # (a leaked old token), still good by the guest's.
+      old = token(p, %{"iat" => @now - 5 * 3600 - 100, "exp" => @now - 5 * 3600 + 200})
+      assert {:ok, _} = AdminToken.check([old], "approve", "a", c)
+      # One from two hours ago is "not yet valid" there.
+      old2h = token(p, %{"iat" => @now - 7500, "exp" => @now - 7200})
+      assert {:error, :token_not_yet_valid, _} = AdminToken.check([old2h], "approve", "a", c)
+    end
+
+    test "what the clock gives away about itself" do
+      assert AdminToken.clock_state(0) == :unset
+      assert AdminToken.clock_state(1_767_225_599) == :unset
+      built = AdminToken.built_at()
+      assert AdminToken.clock_state(built - 3600) == {:behind, 3600}
+      assert AdminToken.clock_state(built) == :ok
+      assert AdminToken.clock_state(System.os_time(:second)) == :ok
+      assert AdminToken.clock_state(built + 86_400) == :ok
+    end
+
+    test "the boot warning says what is wrong" do
+      import ExUnit.CaptureLog
+      assert capture_log(fn -> AdminToken.warn_clock(1_000) end) =~ "clock_unset"
+      assert capture_log(fn -> AdminToken.warn_clock(AdminToken.built_at() - 60) end) =~ "at least 60 s behind"
+      assert capture_log(fn -> AdminToken.warn_clock(System.os_time(:second)) end) == ""
+    end
   end
 
   describe "scope" do
