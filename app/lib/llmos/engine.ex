@@ -301,23 +301,31 @@ defmodule LlmOs.Engine do
         o = job.opts
         seed = o.seed || :erlang.unique_integer([:positive]) + System.os_time(:millisecond)
 
-        start =
-          if state.backend == :llama,
-            do: &LlmOs.Native.llama_generate/10,
-            else: &LlmOs.Native.generate/10
+        args = [
+          state.model,
+          self(),
+          job.id,
+          job.prompt,
+          o.max_tokens,
+          o.temperature * 1.0,
+          o.top_p * 1.0,
+          o.top_k,
+          seed,
+          o.repeat_penalty * 1.0
+        ]
 
-        case start.(
-               state.model,
-               self(),
-               job.id,
-               job.prompt,
-               o.max_tokens,
-               o.temperature * 1.0,
-               o.top_p * 1.0,
-               o.top_k,
-               seed,
-               o.repeat_penalty * 1.0
-             ) do
+        # A turn the safe point compressed reuses the KV of what it kept
+        # (llmos-pressure, docs/memory-pressure.ko.md 9.3);
+        # llmos.pressure.reuse_gap=0 evaluates it again instead.
+        reuse_gap? =
+          Map.get(job, :compressed, false) and LlmOs.Cmdline.get("llmos.pressure.reuse_gap") != "0"
+
+        started =
+          if state.backend == :llama,
+            do: apply(LlmOs.Native, :llama_generate, args ++ [reuse_gap?]),
+            else: apply(LlmOs.Native, :generate, args)
+
+        case started do
           {:ok, _} ->
             heartbeat(%{state | current: job, queue: rest})
 
@@ -377,7 +385,7 @@ defmodule LlmOs.Engine do
 
     job =
       case action do
-        {:prompt, p} -> %{job | prompt: p}
+        {:prompt, p} -> Map.merge(job, %{prompt: p, compressed: true})
         :as_is -> job
       end
 

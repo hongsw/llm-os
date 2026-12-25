@@ -16,7 +16,7 @@ CRITICAL=1 instead sends one new conversation and one continuation and
 prints their statuses (for a run where the thresholds put the Manager at
 critical: a new session must get 503 memory_pressure, the continuation not).
 """
-import json, os, sys, time, urllib.error, urllib.request
+import hashlib, json, os, sys, time, urllib.error, urllib.request
 
 BASE = sys.argv[1] if len(sys.argv) > 1 else "http://127.0.0.1:18080"
 TURNS = int(sys.argv[2]) if len(sys.argv) > 2 else 40
@@ -82,10 +82,13 @@ def main():
                "error": (j.get("error") or {}).get("type"),
                "message": ((j.get("error") or {}).get("message") or "")[:120],
                "prompt_tokens": llmos.get("prompt_tokens"), "reused": llmos.get("reused_tokens"),
-               "completion": llmos.get("completion_tokens"), "alive": None}
+               "completion": llmos.get("completion_tokens"), "shifted": llmos.get("shifted_tokens"),
+               "prompt_s": round((llmos.get("prompt_ms") or 0) / 1000, 2), "alive": None}
         if status == 200:
             fails = 0
-            messages.append({"role": "assistant", "content": j["choices"][0]["message"]["content"]})
+            text = j["choices"][0]["message"]["content"]
+            row["sha"] = hashlib.sha256(text.encode()).hexdigest()[:12]
+            messages.append({"role": "assistant", "content": text})
         else:
             fails += 1
             messages.pop()
@@ -94,6 +97,19 @@ def main():
         print("TURN " + json.dumps(row), flush=True)
         if not row["alive"] or fails >= 3:
             break
+    # Recall probe: the code words of the last three turns are still in the
+    # context after compression; the first turn's is not.
+    recall = None
+    if os.environ.get("RECALL", "1") == "1" and rows and rows[-1]["status"] == 200:
+        n = rows[-1]["turn"]
+        asked = [n - 2, n - 1, n, 1]
+        q = "List the code words you were given for turns %s. Answer like 'turn N: word'." % ", ".join(map(str, asked))
+        status, j, secs, _ = post(messages + [{"role": "user", "content": q}])
+        text = j["choices"][0]["message"]["content"] if status == 200 else ""
+        recall = {"status": status, "s": secs, "answer": text[:300],
+                  "hits": {str(t): ("code%03d" % (t * 7)) in text for t in asked},
+                  "shifted": (j.get("llmos") or {}).get("shifted_tokens")}
+        print("RECALL " + json.dumps(recall), flush=True)
     audit = get("/v1/llmos/audit")
     entries = audit.get("data", []) if isinstance(audit, dict) else []
     kv = [e for e in entries if e.get("change") == "kv_compressed"]
@@ -104,6 +120,8 @@ def main():
         "alive_at_end": alive(), "max_prompt_tokens": max([r["prompt_tokens"] or 0 for r in ok] or [0]),
         "kv_compressed_entries": len(kv), "tokens_dropped_total": sum(e["kv"]["tokens_dropped"] for e in kv),
         "kv_compressed_last": kv[-1] if kv else None, "wall_s": round(time.time() - t_start, 1),
+        "kv_compressed_turn_ids_match": len(kv) > 0 and all(e["kv"]["turn_id"].startswith("chatcmpl-") for e in kv),
+        "recall": recall,
     }
     print("SUMMARY " + json.dumps(summary), flush=True)
 

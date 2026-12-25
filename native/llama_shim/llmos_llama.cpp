@@ -192,8 +192,32 @@ extern "C" int32_t llmos_llama_generate(llmos_llama *m, const char *prompt, int3
         // prompt token must be evaluated again to get fresh logits.
         size_t keep = 0;
         while (keep < m->cached.size() && keep < tokens.size() && m->cached[keep] == tokens[keep]) keep++;
-        if (keep == tokens.size()) keep--;
         llama_memory_t mem = llama_get_memory(m->ctx);
+
+        // llmos-pressure sliding_window: the new prompt is the cached one
+        // with whole messages cut out after the protected prefix. Find where
+        // the rest of the prompt picks up again in the cache, remove the cut
+        // run from the KV cache and shift what follows back by its length
+        // (RoPE shift, as llama.cpp's own context shift does), so the kept
+        // recent turns are not evaluated again. Only asked for on a turn the
+        // Engine compressed; any other prompt keeps the plain prefix reuse.
+        int32_t shifted = 0;
+        if (p->reuse_gap && keep < m->cached.size() && keep < tokens.size() && llama_memory_can_shift(mem)) {
+            size_t best_q = 0, best_len = 0;
+            for (size_t q = keep + 1; q < m->cached.size(); q++) {
+                if (m->cached[q] != tokens[keep]) continue;
+                size_t len = 0;
+                while (q + len < m->cached.size() && keep + len < tokens.size() && m->cached[q + len] == tokens[keep + len]) len++;
+                if (len > best_len) { best_len = len; best_q = q; }
+            }
+            if (best_len >= 16 && llama_memory_seq_rm(mem, 0, (llama_pos)keep, (llama_pos)best_q)) {
+                llama_memory_seq_add(mem, 0, (llama_pos)best_q, -1, -(llama_pos)(best_q - keep));
+                m->cached.erase(m->cached.begin() + (long)keep, m->cached.begin() + (long)best_q);
+                keep += best_len;
+                shifted = (int32_t)best_len;
+            }
+        }
+        if (keep == tokens.size()) { keep--; if (shifted > 0) shifted--; }
         if (keep < m->cached.size()) {
             if (!llama_memory_seq_rm(mem, 0, (llama_pos)keep, -1)) {
                 llama_memory_clear(mem, true);
@@ -234,6 +258,7 @@ extern "C" int32_t llmos_llama_generate(llmos_llama *m, const char *prompt, int3
 
         stats->prompt_tokens = (int32_t)tokens.size();
         stats->reused_tokens = (int32_t)keep;
+        stats->shifted_tokens = shifted;
         stats->completion_tokens = 0;
         stats->finish = 1;
         stats->prompt_ms = 0;

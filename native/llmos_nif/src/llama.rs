@@ -3,7 +3,7 @@
 //! the ggml archives; nothing here is found at build time of this crate).
 //!
 //! Same contract as the candle backend in `llm.rs`: `llama_load/4` runs on a
-//! dirty I/O scheduler, `llama_generate/10` returns at once and the model's
+//! dirty I/O scheduler, `llama_generate/11` returns at once and the model's
 //! native thread sends `{:llmos_token, job, text}` and a final
 //! `{:llmos_done, job, reason, stats}` or `{:llmos_error, job, message}`.
 
@@ -22,6 +22,7 @@ struct GenParams {
     top_k: i32,
     seed: u32,
     repeat_penalty: f32,
+    reuse_gap: i32,
 }
 
 #[repr(C)]
@@ -33,6 +34,7 @@ struct GenStats {
     prompt_ms: f64,
     gen_ms: f64,
     finish: i32,
+    shifted_tokens: i32,
 }
 
 type PieceCb = extern "C" fn(user: *mut c_void, piece: *const c_char, len: c_int) -> c_int;
@@ -207,6 +209,7 @@ fn run(h: *mut c_void, pid: &LocalPid, job: u64, prompt: &str, params: &GenParam
         let s: Vec<(&str, f64)> = vec![
             ("prompt_tokens", stats.prompt_tokens as f64),
             ("reused_tokens", stats.reused_tokens as f64),
+            ("shifted_tokens", stats.shifted_tokens as f64),
             ("completion_tokens", stats.completion_tokens as f64),
             ("prompt_ms", stats.prompt_ms),
             ("gen_ms", stats.gen_ms),
@@ -231,6 +234,7 @@ fn llama_generate(
     top_k: usize,
     seed: u64,
     repeat_penalty: f64,
+    reuse_gap: bool,
 ) -> Result<rustler::Atom, rustler::Atom> {
     if model.busy.swap(true, Ordering::SeqCst) {
         return Err(atoms::busy());
@@ -243,6 +247,7 @@ fn llama_generate(
         top_k: top_k.min(i32::MAX as usize) as i32,
         seed: seed as u32,
         repeat_penalty: repeat_penalty as f32,
+        reuse_gap: reuse_gap as i32,
     };
     let sent = model.tx.lock().map(|tx| tx.send(Job::Generate { pid, job, prompt, params }).is_ok()).unwrap_or(false);
     if sent {
