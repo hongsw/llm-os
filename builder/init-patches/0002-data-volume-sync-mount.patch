@@ -1,0 +1,24 @@
+--- a/init/init.c
++++ b/init/init.c
+@@ -611,10 +611,19 @@
+ 
+ static int try_mount(const char *dev, const char *dir, const char *what) {
+     mkdir(dir, 0755);
+-    if (mount(dev, dir, "ext2", 0, NULL) == 0) {
++    /* MS_SYNCHRONOUS: ext2 has no journal, and Linux (the ext4 driver, which
++       serves ext2) does not write the block and inode bitmaps on fsync of a
++       file. A power cut right after one left the file in place but its inode
++       and blocks free in the bitmaps, and the next boot allocated them again
++       ("doubly allocated", then EIO). Synchronous writes put the bitmaps on
++       the disk with the rest. The data volume holds small files written
++       here; models are put on it on the host. Asterinas accepts the flag and
++       its ext2 ignores it (fsync there writes the whole filesystem, llm-os
++       kernel patch 9013). */
++    if (mount(dev, dir, "ext2", MS_SYNCHRONOUS, NULL) == 0) {
+         char l[17] = "";
+         ext2_label(dev, l, sizeof l);
+-        logmsg("%s: %s mounted on %s (ext2, rw%s%s)", what, dev, dir, *l ? ", label " : "", l);
++        logmsg("%s: %s mounted on %s (ext2, rw, sync%s%s)", what, dev, dir, *l ? ", label " : "", l);
+         if (g_mounted_n < 8) snprintf(g_mounted[g_mounted_n++], 64, "%s", dir);
+         return 0;
+     }

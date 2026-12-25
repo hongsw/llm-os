@@ -26,7 +26,7 @@ The screen is 800x600 with an 8x8 font: **100 columns, 75 rows**. Every line is 
 
 [init] init     elixir_unikernel /init, uptime 0.978 s
 [init] net      eth0 10.0.2.15/24 gw 10.0.2.2 dns 100.100.100.100 (kernel dhcp)
-[init] data     /dev/nvme0n1 mounted on /data (ext2, rw, label llmos-models)
+[init] data     /dev/nvme0n1 mounted on /data (ext2, rw, sync, label llmos-models)
 [init] exec     /rel/erts-17.1/bin/beam.smp  mode=app  on_exit=reboot
 
 
@@ -55,7 +55,7 @@ When no backend is given on the kernel command line and nothing is saved, the co
 - **2** uses the `.gguf` on the data disk. With several it asks which; with none it says where to get one (`make model model-volume`: Qwen2.5-0.5B, about 400 MB, or 7B, about 4.7 GB) and goes back to the menu.
 - Typing anything else is taken as a greeting: the console follows the person's language (Hangul → Korean, per [UX.md](UX.md)) and asks again in it.
 
-The choice is written to `<data>/llmos/setup.json` (backend, URL, model, language). The key goes to `<data>/llmos/upstream_api_key`, mode 0600, never into `setup.json`, the screen or the log. Both are fsynced: a hard power-off right after the choice keeps it. The next boot says `hi again.` and goes straight to the chat.
+The choice is written to `<data>/llmos/setup.json` (backend, URL, model, language). The key goes to `<data>/llmos/upstream_api_key`, mode 0600, never into `setup.json`, the screen or the log. Both are fsynced: a hard power-off right after the choice keeps it (on Asterinas since kernel patch 9013; before it, the new file's directory entry waited for init's 30-second `sync`. Checked with `scripts/powercut-test.py`, [persistence.ko.md](persistence.ko.md) 13절). The next boot says `hi again.` and goes straight to the chat.
 
 To choose again: `/setup` in the chat, or boot once with `llmos.setup=1`. The command line still wins: with `llmos.backend=` or `llmos.upstream=` the saved choice is ignored and `/setup` says so.
 
@@ -111,6 +111,6 @@ Last run (linux-builder, KVM, 2 vCPU, 3 GB): first screen 6.8 s after QEMU start
 
 - **화면 폭**: 800x600, 8x8 글꼴 → 100열 75행. 모든 줄을 100열 안에 맞춘다. 긴 줄은 값 열 아래로 이어 쓰고, 자세한 내용은 debug로 내렸다(`llmos.verbose=1`로 다시 볼 수 있다).
 - **첫 화면**: `hi.` → 1(API: URL, 키는 `*`로 가림, 모델 목록에서 선택) 또는 2(데이터 디스크의 모델, 없으면 받는 방법 안내). 다른 말을 치면 인사로 보고 그 사람의 언어로 다시 묻는다(한글이면 한국어).
-- **저장**: `<data>/llmos/setup.json`, 키는 `<data>/llmos/upstream_api_key`(0600)에 따로. 둘 다 fsync하므로 바로 전원을 끊어도 남는다. 다시 고르려면 채팅에서 `/setup`, 또는 `llmos.setup=1`로 한 번 부팅. 커널 명령줄 설정이 있으면 그것이 우선한다.
+- **저장**: `<data>/llmos/setup.json`, 키는 `<data>/llmos/upstream_api_key`(0600)에 따로. 둘 다 fsync하므로 바로 전원을 끊어도 남는다(Asterinas는 커널 패치 9013부터. `scripts/powercut-test.py`, [persistence.ko.md](persistence.ko.md) 13절). 다시 고르려면 채팅에서 `/setup`, 또는 `llmos.setup=1`로 한 번 부팅. 커널 명령줄 설정이 있으면 그것이 우선한다.
 - **입력**: 키보드(PS/2 i8042)는 커널이 `/dev/tty1`로 보내므로 앱이 그것을 직접 열어 읽는다. QEMU와 VirtualBox 7.2에서 확인했다. 시리얼도 같이 받는다. Asterinas의 canonical 모드는 0x80 이상 바이트를 버려서 한글이 사라졌기 때문에, 시리얼도 non-canonical로 바꾸고 줄 편집은 Elixir에서 한다.
 - **한글 화면 출력**: 지금 글꼴에는 한글이 없어 화면에는 빈칸으로 나온다(시리얼과 API는 정상). 계획은 위의 "Hangul on the screen" 절: 8x16 글꼴로 옮기고, 한글은 두 칸에 조합형 자모 조각으로 그린다.

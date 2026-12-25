@@ -15,6 +15,7 @@ conditions behind every number.
 
 ## [Unreleased]
 
+- Saves survive a power cut right after them. On Asterinas, ext2 `fsync` left a new file's directory entry and the bitmaps in the cache until init's 30-second `sync`, so the backend choice, the API key and the newest audit line were lost. Kernel patch `9013` makes ext2 fsync write back the whole filesystem. On linux-min the bitmaps were not written either, and the next boot reported `doubly allocated` inodes and refused state writes. Fixed there by mounting data volumes synchronously (init patch `0002`), using the ext2 driver, and fsyncing state files when `LlmOs.Store` opens them. `scripts/powercut-test.py` repeats the save-then-cut cycle ([docs/persistence.ko.md](docs/persistence.ko.md) 13절). An upstream Asterinas draft is in [docs/asterinas-upstream-ext2-fsync.md](docs/asterinas-upstream-ext2-fsync.md); it has not been posted.
 - Guest clock checked for signed admin tokens: the guest trusts the hardware clock as UTC, so VirtualBox VMs now get `--rtc-use-utc on` (its local-time default made fresh tokens expire on a Korean host and let expired ones through west of UTC); the boot line shows `clock=` and warns when the clock is unset or older than the image ([docs/admin-token.ko.md](docs/admin-token.ko.md) 5절, `scripts/clock-test.py`).
 
 ## [0.3.0] - 2026-12-25
