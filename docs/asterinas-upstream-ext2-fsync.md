@@ -1,12 +1,20 @@
 # Draft: Asterinas ext2 fsync does not make a new file durable
 
-**Status: draft, not posted.** It is published upstream only after the owner
-approves (task 671). llm-os carries the fix as
+**Status: posted on 2026-12-25 as
+[asterinas/asterinas#4617](https://github.com/asterinas/asterinas/issues/4617)** (an issue,
+because patch 9013 does not apply to upstream `main`). The text below is the draft as approved.
+The posted issue differs from it in three ways:
+
+- it follows the bug report template;
+- it is narrowed to the parent directory entry, since `main` (`2a18de4`) already syncs the bitmaps
+  in `fsync`;
+- it adds an untested sketch of the change for `main`.
+
+llm-os carries the fix as
 [`builder/asterinas-patches/9013-ext2-fsync-syncs-filesystem.patch`](../builder/asterinas-patches/9013-ext2-fsync-syncs-filesystem.patch);
 the measurements are in [persistence.ko.md](persistence.ko.md) 13절.
 
-Asterinas commit: `ec5bb9ed` (the one llm-os pins). The code below has not
-been checked against current `main`. Check it there before posting.
+Asterinas commit: `ec5bb9ed` (the one llm-os pins).
 
 ---
 
