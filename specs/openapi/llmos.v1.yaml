@@ -609,6 +609,15 @@ paths:
                       type: string
                     examples:
                       - ["/data/models/x.gguf"]
+                  timezones:
+                    description: |
+                      The time zones the machine knows (its own table; the
+                      guest has no tzdata, docs/timezone.ko.md). `tz` in
+                      POST must be one of their `id`s. Absent on a machine
+                      without the table (clients treat it as empty).
+                    type: array
+                    items:
+                      $ref: "#/components/schemas/TimeZone"
         "401":
           $ref: "#/components/responses/Unauthorized"
     post:
@@ -620,6 +629,15 @@ paths:
         token in `x-llmos-admin-token` (a signed token needs scope `setup`).
         Applies at once. The API key never
         comes back. `saved` is false when there is no data volume.
+
+        `tz` (optional in every form) is the time zone the person chose on
+        the first screen. It only changes what is shown as local time and
+        the current time the model is told; the machine's clock, audit
+        times and admin token checks stay UTC (docs/admin-token.ko.md 5절).
+        The third form changes `tz` alone and keeps the backend choice;
+        with no saved choice it is kept until one is made. The kernel
+        command line fixing the backend (409 below) does not stop the
+        third form.
       parameters:
         - $ref: "#/components/parameters/AdminToken"
       requestBody:
@@ -643,6 +661,8 @@ paths:
                       description: Absent keeps the saved key, "" deletes it.
                     lang:
                       enum: [ko, en]
+                    tz:
+                      $ref: "#/components/schemas/TimeZoneId"
                 - type: object
                   required: [backend]
                   properties:
@@ -653,8 +673,20 @@ paths:
                       description: One of `models` from GET.
                     lang:
                       enum: [ko, en]
+                    tz:
+                      $ref: "#/components/schemas/TimeZoneId"
                   not:
                     required: [api_key]
+                - type: object
+                  required: [tz]
+                  description: Only the time zone; the backend choice stays.
+                  properties:
+                    tz:
+                      $ref: "#/components/schemas/TimeZoneId"
+                  not:
+                    anyOf:
+                      - required: [backend]
+                      - required: [api_key]
       responses:
         "200":
           description: Saved and applied.
@@ -683,7 +715,9 @@ paths:
               schema:
                 $ref: "#/components/schemas/Error"
         "409":
-          description: The kernel command line chooses the backend (`configured_by_cmdline`).
+          description: |
+            The kernel command line chooses the backend
+            (`configured_by_cmdline`). Not for the `tz`-only form.
           content:
             application/json:
               schema:
@@ -1749,6 +1783,50 @@ components:
           type: string
         lang:
           enum: [ko, en]
+        tz:
+          $ref: "#/components/schemas/TimeZoneId"
+    TimeZoneId:
+      type: string
+      description: |
+        A time zone of the machine's table: an IANA name ("Asia/Seoul",
+        "Europe/Berlin") or "UTC". One of `timezones[].id` from
+        `GET /v1/llmos/setup`.
+      pattern: "^(UTC|[A-Za-z]+(/[A-Za-z0-9_+-]+){1,2})$"
+      examples: ["Asia/Seoul"]
+    TimeZone:
+      type: object
+      required: [id, offset_minutes, dst, names]
+      properties:
+        id:
+          $ref: "#/components/schemas/TimeZoneId"
+        offset_minutes:
+          type: integer
+          description: Standard-time offset from UTC in minutes (Seoul 540, New York -300).
+        dst:
+          enum: [none, eu, us, au, nz]
+          description: |
+            Daylight saving rule the machine applies (docs/timezone.ko.md):
+            none; eu (+1 h from the last Sunday of March 01:00 UTC to the
+            last Sunday of October 01:00 UTC); us (+1 h from the second
+            Sunday of March 02:00 local to the first Sunday of November
+            02:00 local); au (+1 h from the first Sunday of October to the
+            first Sunday of April, 02:00 standard time); nz (+1 h from the
+            last Sunday of September 02:00 to the first Sunday of April
+            03:00 local).
+        names:
+          type: object
+          description: |
+            What the person can type or pick, per language (`en` always;
+            `ko` and others when the table has them): the country and the
+            city. Matching is case-insensitive.
+          required: [en]
+          additionalProperties:
+            type: array
+            minItems: 1
+            items:
+              type: string
+          examples:
+            - {"en": ["Korea", "Seoul"], "ko": ["한국", "대한민국", "서울"]}
     App:
       type: object
       required: [id, name, version, kind, state, screen, mount, expose, license]
