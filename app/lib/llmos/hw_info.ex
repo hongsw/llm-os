@@ -105,7 +105,7 @@ defmodule LlmOs.HwInfo do
   defp fb(root) do
     dir = Path.join(root, "sys/class/graphics")
 
-    for name <- ls(dir), String.starts_with?(name, "fb"), d = Path.join(dir, name) do
+    for name <- ls(dir), name =~ ~r/^fb\d+$/, d = Path.join(dir, name) do
       [name, read(d, "name"), read(d, "virtual_size") |> String.replace(",", "x")]
     end
   end

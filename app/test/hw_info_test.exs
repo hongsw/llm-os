@@ -47,6 +47,7 @@ defmodule LlmOs.HwInfoTest do
 
     put(root, "sys/class/graphics/fb0/name", "simpledrmdrmfb")
     put(root, "sys/class/graphics/fb0/virtual_size", "1920,1080")
+    put(root, "sys/class/graphics/fbcon/rotate", "0")
 
     assert LlmOs.HwInfo.lines(root) == [
              {"hw_pci", [{"total", 2}, {"shown", 1}]},
