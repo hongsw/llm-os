@@ -177,7 +177,13 @@ paths:
             Model loading (`model_loading`) or unavailable
             (`model_unavailable`), or the request names a task
             (`llmos.task_id`) and the machine cannot record its steps
-            (`persistence_degraded`, see that response).
+            (`persistence_degraded`, see that response), or memory is low
+            (`memory_pressure`: the built-in engine's pressure level is
+            `critical` and the request would start a new conversation, i.e.
+            has no `assistant` message and no `llmos.task_id`; it comes with
+            `retry-after` and `x-llmos-pressure: critical`, and
+            conversations already going on are still served;
+            docs/memory-pressure.ko.md 9.4절).
           content:
             application/json:
               schema:
@@ -936,6 +942,7 @@ components:
                 - screen_unavailable
                 - configured_by_cmdline
                 - task_state
+                - memory_pressure
             code:
               type: string
               description: |
