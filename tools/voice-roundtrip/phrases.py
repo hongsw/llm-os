@@ -24,12 +24,13 @@ def is_filler(phrase):
 class Splitter:
     """feed() returns the phrases completed by a piece of text, flush() the rest."""
 
-    def __init__(self):
+    def __init__(self, first_wrap=FIRST_WRAP, comma_min=COMMA_MIN):
         self.buf = ""
         self.count = 0
+        self.first_wrap, self.comma_min = first_wrap, comma_min
 
     def _cut(self):
-        wrap = NEXT_WRAP if self.count else FIRST_WRAP
+        wrap = NEXT_WRAP if self.count else self.first_wrap
         for i, c in enumerate(self.buf):
             head = self.buf[:i + 1]
             if not _WORD.search(head):
@@ -43,7 +44,7 @@ class Splitter:
                     return i + 1
                 if i + 1 < len(self.buf) and not self.buf[i + 1].isdigit():
                     return i + 1
-            if c in ",;:" and size >= (wrap if self.count else COMMA_MIN) and not (i and self.buf[i - 1].isdigit()):
+            if c in ",;:" and size >= (wrap if self.count else self.comma_min) and not (i and self.buf[i - 1].isdigit()):
                 return i + 1
             if c == " " and size >= wrap:
                 return i + 1
