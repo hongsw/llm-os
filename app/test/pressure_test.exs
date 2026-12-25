@@ -367,7 +367,8 @@ defmodule LlmOs.PressureTest do
       assert %{"level" => "elevated", "transition" => "enter", "target_kv_tokens" => 2457} =
                d["directive"]
 
-      # Answered; still over the ceiling: hold (hold_ms 0 here).
+      # Answered, but the heartbeat says the Engine runs no ceiling (it
+      # restarted): hold (hold_ms 0 here).
       resp =
         Pressure.message("response", 3, %{
           "directive_seq" => 1,
@@ -387,18 +388,21 @@ defmodule LlmOs.PressureTest do
                         "directive" => %{"transition" => "hold"}
                       }}
 
-      # Under the ceiling, above exit: nothing.
+      # The Engine runs the ceiling now: no hold, even over it (it
+      # compresses later chat turns by itself), and no exit above 40%.
+      running = %{"policy" => %{"name" => "sliding_window", "budget_tokens" => 2457}}
       send(
         m,
         {:llmos_pressure,
          Map.put(resp, "response", Map.put(resp["response"], "directive_seq", 2))}
       )
 
-      send(m, {:llmos_pressure, hb(5, 2000)})
+      send(m, {:llmos_pressure, hb(5, 2600, running)})
+      send(m, {:llmos_pressure, hb(6, 2000, running)})
       refute_receive {:llmos_pressure, _}, 50
 
       # 40% = 1638: exit to normal, every limit lifted.
-      send(m, {:llmos_pressure, hb(6, 1500)})
+      send(m, {:llmos_pressure, hb(7, 1500, running)})
 
       assert_receive {:llmos_pressure,
                       %{"directive" => %{"level" => "normal", "target_kv_tokens" => nil}}}

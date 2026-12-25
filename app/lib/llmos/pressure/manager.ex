@@ -5,9 +5,9 @@ defmodule LlmOs.Pressure.Manager do
   Reads the Engine's heartbeats (`{:llmos_pressure, heartbeat}`, about one a
   second), decides the pressure level with enter/exit thresholds per signal
   (`LlmOs.Pressure.decide/3`), and sends the Engine a directive when the
-  level changes (`enter`, `exit`) or, at the same level, when the KV is over
-  the ceiling again and `hold_ms` has passed since the last directive
-  (`hold`). Every response is checked against the schema and logged.
+  level changes (`enter`, `exit`) or, at the same level, when the Engine's
+  heartbeat shows it does not run this level's ceiling and `hold_ms` has
+  passed since the last directive (`hold`). Every response is checked against the schema and logged.
 
   The level is published with `LlmOs.Pressure.put_level/1`; at `critical`
   the router refuses new sessions.
@@ -94,7 +94,7 @@ defmodule LlmOs.Pressure.Manager do
         send_directive(s, level, transition, reason, capacity)
 
       :same ->
-        maybe_hold(s, used, capacity, values)
+        maybe_hold(s, hb, capacity, values)
     end
   end
 
@@ -116,19 +116,23 @@ defmodule LlmOs.Pressure.Manager do
 
   defp handle(_other, _msg, s), do: s
 
-  # Same level, KV over the ceiling again (a long chat keeps growing): renew
-  # the budget, at most every hold_ms.
-  defp maybe_hold(%{level: "normal"} = s, _used, _capacity, _values), do: s
+  # Same level: renew the budget (`hold`) when the Engine does not run the
+  # ceiling of this level (it restarted and lost it, or a directive was
+  # lost), at most every hold_ms. A ceiling the Engine already runs needs
+  # no renewal: it keeps compressing later chat turns by itself
+  # (LlmOs.Pressure.Gate), so a long chat that stays over it costs no
+  # directive per turn.
+  defp maybe_hold(%{level: "normal"} = s, _hb, _capacity, _values), do: s
 
-  defp maybe_hold(s, used, capacity, values) do
+  defp maybe_hold(s, hb, capacity, values) do
     target = Pressure.target(s.level, capacity, s.cfg.targets)
     now = Pressure.uptime_ms()
-
     since = if s.last_directive_at, do: now - s.last_directive_at, else: s.cfg.hold_ms
     # An answer that never came (the Engine restarted) blocks no longer than 4 holds.
     waiting? = map_size(s.outstanding) > 0 and since < 4 * s.cfg.hold_ms
+    running? = hb["policy"]["budget_tokens"] == target
 
-    if used > target and not waiting? and since >= s.cfg.hold_ms do
+    if not running? and not waiting? and since >= s.cfg.hold_ms do
       reason = hold_reason(s, values, capacity)
       send_directive(s, s.level, "hold", reason, capacity)
     else
