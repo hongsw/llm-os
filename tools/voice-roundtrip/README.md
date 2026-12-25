@@ -9,7 +9,8 @@
 | `guest.sh` | 이미지를 그대로 띄운다. 게스트 메모리를 파일로 받쳐 기존 서비스의 메모리를 밀어내지 않는다 |
 | `roundtrip.py` | 측정. 턴마다 JSON 한 줄 |
 | `speed.py` | 생성 속도만 비교. TTS가 쉴 때와 돌 때, 파일로 받친 메모리와 보통 메모리 |
-| `report.py` | JSON에서 표와 폭포 그림을 만든다 |
+| `report.py` | JSON에서 표와 폭포 그림을 만든다. `--variant`로 한 가지만 고른다 |
+| `compare.py` | `--variants`로 돌린 결과를 가지끼리 나란히 놓는다 |
 | `phrases.py`, `test_phrases.py` | 구절 나누기와 재생 계산, 그 시험(`python3 -m unittest test_phrases`) |
 | `select_backchannels.py` → `backchannels.tsv`, `background.tsv` | 실험 2: 멈추면 안 되는 녹음(맞장구 7개, 배경 말소리 20개)을 정해진 규칙으로 고른다 |
 | `barge.py` | 실험 2 측정. 답하는 중에 녹음을 겹쳐 틀고, 멈추면 연결을 끊고 곧바로 다음 요청을 보낸다 |
@@ -34,5 +35,7 @@ cd tools/voice-roundtrip
 ~/llmos-voice/venv/bin/python barge.py ~/llmos-voice ~/llmos-voice/exp2.jsonl    # 0.5B와 게이트웨이
 ~/llmos-voice/venv/bin/python barge_report.py ~/llmos-voice/exp2.jsonl
 ```
+
+지연을 줄이는 가지를 같은 부팅 안에서 번갈아 재려면 `--variants base,short,quiet,both`를 준다(`short`: 첫 구절을 아무 쉼표나 6자 넘은 띄어쓰기에서 끊음, `quiet`: 턴 끝 침묵 0.3초, `both`: 둘 다). `--asr cpu`로 ASR을 하나만 쓸 수 있다. 결과는 `compare.py`로 본다.
 
 7B는 `--configs 7b,0.5b,gateway`로 넣는다. 가용 메모리가 12 GB보다 적으면 7B 차례에서 멈춘다.
