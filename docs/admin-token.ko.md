@@ -118,7 +118,7 @@ OpenSSL 3으로도 만들 수 있다(`openssl genpkey -algorithm ed25519`, `open
 
 알게 된 것:
 
-1. **게스트는 RTC를 UTC로 읽고 그대로 믿는다.** Asterinas도 linux-min도 부팅 때 CMOS RTC 값을 벽시계로 쓰고, NTP도 시간대 보정도 없다. RTC가 맞으면 시계도 맞다(QEMU 기본 `-rtc base=utc`가 그렇다). 시계가 맞으면 토큰 검사는 계약대로 된다.
+1. **게스트는 RTC를 UTC로 읽고 그대로 믿는다.** Asterinas도 linux-min도 부팅 때 CMOS RTC 값을 벽시계로 쓰고, NTP도 시간대 보정도 없다. RTC가 맞으면 시계도 맞다(QEMU 기본 `-rtc base=utc`가 그렇다). Asterinas에서 부팅 뒤 15분 동안 차이가 −2초에서 −1초로, 흐름(드리프트)은 보이지 않았다(`CLOCK_WAIT=900`). 시계가 맞으면 토큰 검사는 계약대로 된다.
 2. **VirtualBox는 기본으로 RTC를 호스트 현지 시각에 둔다.** 기준 VM `llmos-nucboxg3-qwen05b-vbox-v020`(NucBox G3, Windows 시간대 Korea Standard Time)은 `rtcuseutc="off"`였다(2026-12-25 `VBoxManage showvminfo`로 확인). 그래서 그 게스트의 시계는 9시간 빠르고, **정상 토큰이 모두 `token_expired`로 거절된다**(수명이 최대 3600초라 9시간을 넘을 수 없다). 위 UTC+9 줄이 그것을 QEMU로 재현한 것이다.
 3. **시계가 늦으면 만료된 토큰이 통과한다.** UTC보다 서쪽 호스트(예: UTC−5)의 같은 설정, 또는 RTC가 몇 시간 늦은 실기에서는 새 토큰은 `token_not_yet_valid`로 막히고, 대신 **그만큼 전에 발급된 만료 토큰이 통과한다**(5시간 전 만료 토큰 400). 엿들은 옛 토큰을 다시 쓸 수 있다는 뜻이고, TLA+로는 `OldNoExpiry`(만료 검사 없음)와 같은 상황이다. 빠른 시계는 거절만 늘린다(서비스 거부이지 권한 상승은 아니다).
 4. **설정 안 된 시계는 `clock_unset`으로 막힌다.** 2026-01-01 하한이 의도대로 동작한다.
