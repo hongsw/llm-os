@@ -16,7 +16,7 @@ conditions behind every number.
 ## [Unreleased]
 
 - Guest clock checked for signed admin tokens: the guest trusts the hardware clock as UTC, so VirtualBox VMs now get `--rtc-use-utc on` (its local-time default made fresh tokens expire on a Korean host and let expired ones through west of UTC); the boot line shows `clock=` and warns when the clock is unset or older than the image ([docs/admin-token.ko.md](docs/admin-token.ko.md) 5절, `scripts/clock-test.py`).
-- **Memory-pressure handling `llmos-pressure`** implemented: Manager with enter/exit hysteresis, Engine gate that never compresses a tool or approval turn and writes the `kv_compressed` audit entry first, `sliding_window` policy, `503 memory_pressure` for new conversations at `critical`. On a 3 GB guest a long chat went from 18/21 turns (context overflow) to 40/40. [docs/memory-pressure.ko.md](docs/memory-pressure.ko.md#9-구현-2026-12-25)
+- **Memory-pressure handling `llmos-pressure`** implemented: Manager with enter/exit hysteresis, Engine gate that never compresses a tool or approval turn and writes the `kv_compressed` audit entry first, `sliding_window` policy, `503 memory_pressure` for new conversations at `critical`. On a 3 GB guest a long chat went from 18/21 turns (context overflow) to 40/40. A compressed turn keeps the KV of the kept messages (`llama_memory_seq_rm` + RoPE shift) and is evaluated in full every fifth time (`llmos.pressure.reuse_gap=4`): 8.4–9.3 s instead of 16.1–20.4 s, with the same recall of the last turns. [docs/memory-pressure.ko.md](docs/memory-pressure.ko.md#9-구현-2026-12-25)
 
 ## [0.3.0] - 2026-12-25
 
