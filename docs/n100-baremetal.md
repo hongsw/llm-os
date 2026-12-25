@@ -99,7 +99,8 @@ GRUB 메뉴(기본 5초 뒤 0번):
 | 1 | built-in, selftest on screen | 위 + `llmos.selftest=1 llmos.selftest_tokens=32` |
 | 2 | gateway → `$UPSTREAM` | `llmos.upstream=… llmos.upstream_model=…` |
 | 3 | gateway, selftest on screen | 위 + `llmos.selftest=1` |
-| 4 | Firmware setup | UEFI 설정 화면으로(UEFI에서만) |
+| 4 | diagnostics(linux-min 커널일 때만) | 위 + `ignore_loglevel llmos.ui=off llmos.console=off llmos.hwinfo=1 llmos.selftest=1`. 커널 메시지와 `LLMOS hw_*` 장치 목록이 화면에 남는다 |
+| 5 (linux-min) / 4 | Firmware setup | UEFI 설정 화면으로(UEFI에서만) |
 
 `MODEL=`(빈 값)으로 만들면 모델 없이 게이트웨이 항목만 있는 33.8 MB 이미지가 된다. `DEFAULT=`, `TIMEOUT=`, `THREADS=`, `UPSTREAM=`, `UPSTREAM_MODEL=`, `API_KEY=`는 스크립트 머리말 참고.
 
@@ -189,7 +190,8 @@ NucBox G3는 **Secure Boot가 이미 꺼져 있고 BitLocker도 꺼져 있다**(
 
 - 이미지: `MODEL=build/models/qwen2.5-0.5b-instruct-q4_k_m.gguf THREADS=3 CONSOLE="console=ttyS0 console=tty0" scripts/mkusb.sh build/usb/llmos-usb-linuxmin.iso` → 523,253,760바이트. `CONSOLE`은 `/init`·`LLMOS` 줄을 화면에 보내려는 것이다(실물에는 시리얼 포트가 없다). 커널은 GRUB의 `linux`/`initrd`로 올라간다.
 - **확인**: linux-builder QEMU, OVMF, xHCI 위 `usb-storage`로 이 이미지를 부팅: `BdsDxe: starting Boot0001 "UEFI QEMU QEMU USB HARDDRIVE …"` → QEMU 시작 9초 뒤 `/healthz` 200, API 채팅(16토큰, 58 tok/s) 응답. 같은 커널의 BIOS 경로는 VirtualBox에서 확인했다.
-- **실물은 하지 않았다.** 2026-12-19 주인이 이번에는 실물 부팅을 하지 않기로 했다. 할 때의 순서는 위 "사람이 기계 앞에서 할 일"과 같고, 랜이 되므로 같은 LAN의 다른 기계에서 `http://<IP>:8080/healthz`를 100 ms마다 폴링해 시간을 잴 수 있다(NucBox G3는 192.168.219.0/24에 있다). 실물을 재부팅하면 NucBox에서 도는 VirtualBox VM도 꺼진다.
+- **2026-12-25 주인용 이미지와 절차.** 주인이 linux-min 이미지로 실물 확인을 하기로 했다. PR #37 브랜치(`e443c33`)로 다시 빌드한 `llmos-n100-linuxmin.iso`(523,397,120바이트, SHA256 `0D0EDC8B…C7B7545`)를 NucBox G3의 `C:\Users\hongb\Downloads`에 두었다(예전 Asterinas 이미지는 `llmos-n100-asterinas-20261219.iso`로 이름만 바꿔 남김). 굽기·F7 부팅·찍을 사진·Windows로 돌아가기는 [n100-usb-steps.ko.md](n100-usb-steps.ko.md). 이 이미지에는 linux-min 전용 GRUB 5번째 항목(4번, `diagnostics`)이 있다: Flutter·콘솔 없이 커널 메시지를 모두 화면에 보이고(`ignore_loglevel`), 시작 8초 뒤 sysfs·`/proc`에서 읽은 PCI(드라이버 포함)·USB·입력·네트워크 링크·프레임버퍼 목록을 `LLMOS hw_*` 줄로 찍는다(`llmos.hwinfo=1`). 시리얼 포트도 랜도 없이 사진 한 장으로 장치 상태를 읽으려는 것이다. QEMU(OVMF, xHCI 위 USB 저장장치와 USB 키보드)에서 이 이미지 그대로 0번(Flutter 첫 화면, 키 입력, 답)과 4번(`hw_*` 줄)을 확인했다.
+- **실물은 아직 하지 않았다.** 2026-12-19에는 주인이 실물 부팅을 하지 않기로 했었다. 할 때의 순서는 위 "사람이 기계 앞에서 할 일"과 같고, 랜이 되므로 같은 LAN의 다른 기계에서 `http://<IP>:8080/healthz`를 100 ms마다 폴링해 시간을 잴 수 있다(NucBox G3는 192.168.219.0/24에 있다). 실물을 재부팅하면 NucBox에서 도는 VirtualBox VM도 꺼진다.
 
 ## 확인하지 못한 것
 
