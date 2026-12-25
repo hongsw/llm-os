@@ -19,6 +19,7 @@ struct llmos_llama {
     ggml_threadpool *threadpool = nullptr;
     int32_t n_batch = 512;
     std::vector<llama_token> cached; // tokens currently in the KV cache (sequence 0)
+    int32_t shift_streak = 0;        // reuse_gap turns in a row since KV was last evaluated in full
 };
 
 namespace {
@@ -201,8 +202,17 @@ extern "C" int32_t llmos_llama_generate(llmos_llama *m, const char *prompt, int3
         // (RoPE shift, as llama.cpp's own context shift does), so the kept
         // recent turns are not evaluated again. Only asked for on a turn the
         // Engine compressed; any other prompt keeps the plain prefix reuse.
+        //
+        // The kept KV was computed while the cut tokens were still in front
+        // of it, so it is an approximation of evaluating again, and it
+        // compounds: measured on Qwen2.5-0.5B, answers fell into a loop and
+        // lost the code words of the last turns after ~8 shifts in a row. So
+        // after p->reuse_gap shifted turns the next compressed turn is
+        // evaluated in full (from the protected prefix on), which refreshes it.
         int32_t shifted = 0;
-        if (p->reuse_gap && keep < m->cached.size() && keep < tokens.size() && llama_memory_can_shift(mem)) {
+        bool refresh = p->reuse_gap > 0 && m->shift_streak >= p->reuse_gap;
+        if (refresh) m->shift_streak = 0;
+        if (p->reuse_gap > 0 && !refresh && keep < m->cached.size() && keep < tokens.size() && llama_memory_can_shift(mem)) {
             size_t best_q = 0, best_len = 0;
             for (size_t q = keep + 1; q < m->cached.size(); q++) {
                 if (m->cached[q] != tokens[keep]) continue;
@@ -215,6 +225,7 @@ extern "C" int32_t llmos_llama_generate(llmos_llama *m, const char *prompt, int3
                 m->cached.erase(m->cached.begin() + (long)keep, m->cached.begin() + (long)best_q);
                 keep += best_len;
                 shifted = (int32_t)best_len;
+                m->shift_streak++;
             }
         }
         if (keep == tokens.size()) { keep--; if (shifted > 0) shifted--; }

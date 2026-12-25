@@ -326,6 +326,14 @@ defmodule LlmOs.PressureTest do
 
   # ------------------------------------------------------------- manager
 
+  test "reuse_gap: shifted turns in a row before a full evaluation" do
+    assert LlmOs.Engine.reuse_gap(nil) == 4
+    assert LlmOs.Engine.reuse_gap("0") == 0
+    assert LlmOs.Engine.reuse_gap("8") == 8
+    assert LlmOs.Engine.reuse_gap("-1") == 4
+    assert LlmOs.Engine.reuse_gap("x") == 4
+  end
+
   describe "Manager" do
     setup do
       cfg = %{Pressure.config(fn _ -> nil end) | free_ram: nil, hold_ms: 0}

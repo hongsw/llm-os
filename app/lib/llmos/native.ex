@@ -52,10 +52,11 @@ defmodule LlmOs.Native do
 
   @doc """
   Same contract and messages as `generate/10`, for a `llama_load/4` model.
-  `reuse_gap`: the prompt is the cached one with whole messages cut out
-  (llmos-pressure `sliding_window`); the cut run is dropped from the KV
+  `reuse_gap` (N >= 0): the prompt is the cached one with whole messages cut
+  out (llmos-pressure `sliding_window`); the cut run is dropped from the KV
   cache and the kept tokens after it are shifted back instead of evaluated
-  again (stats `shifted_tokens`).
+  again (stats `shifted_tokens`), at most N such turns in a row, then one is
+  evaluated in full. 0: off.
   """
   def llama_generate(_model, _pid, _job, _prompt, _max_tokens, _temperature, _top_p, _top_k, _seed, _repeat_penalty, _reuse_gap),
     do: :erlang.nif_error(:nif_not_loaded)

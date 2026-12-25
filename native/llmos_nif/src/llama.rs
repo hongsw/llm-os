@@ -234,7 +234,7 @@ fn llama_generate(
     top_k: usize,
     seed: u64,
     repeat_penalty: f64,
-    reuse_gap: bool,
+    reuse_gap: i64,
 ) -> Result<rustler::Atom, rustler::Atom> {
     if model.busy.swap(true, Ordering::SeqCst) {
         return Err(atoms::busy());
@@ -247,7 +247,7 @@ fn llama_generate(
         top_k: top_k.min(i32::MAX as usize) as i32,
         seed: seed as u32,
         repeat_penalty: repeat_penalty as f32,
-        reuse_gap: reuse_gap as i32,
+        reuse_gap: reuse_gap.clamp(0, i32::MAX as i64) as i32,
     };
     let sent = model.tx.lock().map(|tx| tx.send(Job::Generate { pid, job, prompt, params }).is_ok()).unwrap_or(false);
     if sent {

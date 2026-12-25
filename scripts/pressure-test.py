@@ -88,6 +88,8 @@ def main():
             fails = 0
             text = j["choices"][0]["message"]["content"]
             row["sha"] = hashlib.sha256(text.encode()).hexdigest()[:12]
+            row["id"] = j.get("id")
+            row["head"] = text[:80]
             messages.append({"role": "assistant", "content": text})
         else:
             fails += 1
@@ -97,22 +99,27 @@ def main():
         print("TURN " + json.dumps(row), flush=True)
         if not row["alive"] or fails >= 3:
             break
-    # Recall probe: the code words of the last three turns are still in the
+    # Recall probe: one question per turn, each against the same history
+    # (nothing appended). The code words of the last turns are still in the
     # context after compression; the first turn's is not.
-    recall = None
+    recall, ids = None, []
     if os.environ.get("RECALL", "1") == "1" and rows and rows[-1]["status"] == 200:
         n = rows[-1]["turn"]
-        asked = [n - 2, n - 1, n, 1]
-        q = "List the code words you were given for turns %s. Answer like 'turn N: word'." % ", ".join(map(str, asked))
-        status, j, secs, _ = post(messages + [{"role": "user", "content": q}])
-        text = j["choices"][0]["message"]["content"] if status == 200 else ""
-        recall = {"status": status, "s": secs, "answer": text[:300],
-                  "hits": {str(t): ("code%03d" % (t * 7)) in text for t in asked},
-                  "shifted": (j.get("llmos") or {}).get("shifted_tokens")}
+        recall = {"hits": {}, "answers": {}, "shifted": {}, "s": {}}
+        for t in [n, n - 1, n - 2, 1]:
+            q = "What was the code word for turn %d? Reply with the code word only." % t
+            status, j, secs, _ = post(messages + [{"role": "user", "content": q}])
+            text = j["choices"][0]["message"]["content"] if status == 200 else ""
+            recall["hits"][str(t)] = ("code%03d" % (t * 7)) in text
+            recall["answers"][str(t)] = text[:60]
+            recall["shifted"][str(t)] = (j.get("llmos") or {}).get("shifted_tokens")
+            recall["s"][str(t)] = secs
+            ids.append(j.get("id"))
         print("RECALL " + json.dumps(recall), flush=True)
     audit = get("/v1/llmos/audit")
     entries = audit.get("data", []) if isinstance(audit, dict) else []
     kv = [e for e in entries if e.get("change") == "kv_compressed"]
+    answer_ids = {r.get("id") for r in rows} | set(ids)
     ok = [r for r in rows if r["status"] == 200]
     summary = {
         "turns_sent": len(rows), "turns_ok": len(ok),
@@ -120,7 +127,8 @@ def main():
         "alive_at_end": alive(), "max_prompt_tokens": max([r["prompt_tokens"] or 0 for r in ok] or [0]),
         "kv_compressed_entries": len(kv), "tokens_dropped_total": sum(e["kv"]["tokens_dropped"] for e in kv),
         "kv_compressed_last": kv[-1] if kv else None, "wall_s": round(time.time() - t_start, 1),
-        "kv_compressed_turn_ids_match": len(kv) > 0 and all(e["kv"]["turn_id"].startswith("chatcmpl-") for e in kv),
+        # every kv_compressed entry names the id of an answer this client got
+        "kv_compressed_turn_ids_match": len(kv) > 0 and all(e["kv"]["turn_id"] in answer_ids for e in kv),
         "recall": recall,
     }
     print("SUMMARY " + json.dumps(summary), flush=True)

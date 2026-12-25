@@ -22,10 +22,14 @@ typedef struct {
     int32_t  top_k;           /* <= 0: off */
     uint32_t seed;
     float    repeat_penalty;  /* 1.0: off */
-    int32_t  reuse_gap;       /* 1: the prompt is the cached one with a run of
-                                 tokens cut out (llmos-pressure sliding_window):
-                                 drop that run from the KV cache and shift what
-                                 follows back instead of evaluating it again */
+    int32_t  reuse_gap;       /* N > 0: the prompt is the cached one with a run
+                                 of tokens cut out (llmos-pressure
+                                 sliding_window): drop that run from the KV
+                                 cache and shift what follows back instead of
+                                 evaluating it again, at most N turns in a row;
+                                 the next such turn evaluates it again, which
+                                 refreshes KV computed against dropped tokens.
+                                 0: off */
 } llmos_gen_params;
 
 typedef struct {

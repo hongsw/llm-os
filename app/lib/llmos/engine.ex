@@ -314,15 +314,14 @@ defmodule LlmOs.Engine do
           o.repeat_penalty * 1.0
         ]
 
-        # A turn the safe point compressed reuses the KV of what it kept
-        # (llmos-pressure, docs/memory-pressure.ko.md 9.3);
-        # llmos.pressure.reuse_gap=0 evaluates it again instead.
-        reuse_gap? =
-          Map.get(job, :compressed, false) and LlmOs.Cmdline.get("llmos.pressure.reuse_gap") != "0"
+        # A turn the safe point compressed reuses the KV of what it kept,
+        # at most reuse_gap/0 turns in a row (llmos-pressure,
+        # docs/memory-pressure.ko.md 9.3).
+        gap = if Map.get(job, :compressed, false), do: reuse_gap(), else: 0
 
         started =
           if state.backend == :llama,
-            do: apply(LlmOs.Native, :llama_generate, args ++ [reuse_gap?]),
+            do: apply(LlmOs.Native, :llama_generate, args ++ [gap]),
             else: apply(LlmOs.Native, :generate, args)
 
         case started do
@@ -426,6 +425,21 @@ defmodule LlmOs.Engine do
     end
 
     :ok
+  end
+
+  @reuse_gap_default 4
+
+  @doc """
+  How many compressed turns in a row keep the KV of what `sliding_window`
+  kept (shifted back, not evaluated again) before one is evaluated in full:
+  `llmos.pressure.reuse_gap=N`, default #{@reuse_gap_default}; 0 evaluates
+  every compressed turn in full.
+  """
+  def reuse_gap(value \\ LlmOs.Cmdline.get("llmos.pressure.reuse_gap")) do
+    case value && Integer.parse(value) do
+      {n, ""} when n >= 0 -> n
+      _ -> @reuse_gap_default
+    end
   end
 
   # One heartbeat to the Manager (when there is one and the memory can be
