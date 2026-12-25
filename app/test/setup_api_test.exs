@@ -31,6 +31,11 @@ defmodule LlmOs.SetupApiTest do
     assert {400, _, _} = SetupApi.validate(%{"backend" => "builtin", "lang" => "fr"})
     assert {400, _, _} = SetupApi.validate([1])
     assert {:ok, %{"backend" => "builtin"}, nil} = SetupApi.validate(%{"backend" => "builtin"})
+    assert {400, _, _} = SetupApi.validate(%{"backend" => "builtin", "tz" => "Mars/Olympus"})
+    assert {400, _, _} = SetupApi.validate(%{"backend" => "builtin", "tz" => 9})
+
+    assert {:ok, %{"backend" => "builtin", "tz" => "Asia/Seoul"}, nil} =
+             SetupApi.validate(%{"backend" => "builtin", "tz" => "Asia/Seoul"})
   end
 end
 
@@ -84,6 +89,62 @@ defmodule LlmOs.SetupApiLiveTest do
              req(:get)
 
     refute JSON.encode!(g) =~ "sk-x"
+  end
+
+  test "the time zone: listed in GET, saved alone or with a choice, kept across reloads", %{
+    dir: dir
+  } do
+    assert {200, %{"timezones" => zones}} = req(:get)
+    assert %{"id" => "Asia/Seoul", "offset_minutes" => 540, "dst" => "none"} =
+             Enum.find(zones, &(&1["id"] == "Asia/Seoul"))
+
+    # Only the zone, before any backend choice: kept, the first screen is
+    # still needed, and `current` names the backend running now.
+    assert {200, %{"saved" => true, "current" => %{"backend" => _, "tz" => "Asia/Seoul"}}} =
+             req(:post, %{"tz" => "Asia/Seoul"})
+
+    assert JSON.decode!(File.read!(Path.join([dir, "llmos", "setup.json"]))) == %{"tz" => "Asia/Seoul"}
+    assert {200, %{"needed" => true, "current" => nil}} = req(:get)
+    assert LlmOs.Setup.reload() == nil
+    assert LlmOs.Setup.tz() == "Asia/Seoul"
+
+    # A backend choice without tz keeps the saved zone.
+    assert {200, %{"current" => %{"backend" => "gateway", "tz" => "Asia/Seoul"}}} =
+             req(:post, %{"backend" => "gateway", "upstream" => "http://h/v1"})
+
+    # The zone alone again: the backend stays.
+    assert {200, %{"current" => %{"backend" => "gateway", "tz" => "Europe/Berlin"}}} =
+             req(:post, %{"tz" => "Europe/Berlin"})
+
+    LlmOs.Setup.reload()
+
+    assert LlmOs.Setup.current() ==
+             %{"backend" => "gateway", "upstream" => "http://h/v1", "tz" => "Europe/Berlin"}
+    assert {200, %{"current" => %{"tz" => "Europe/Berlin"}}} = req(:get)
+
+    assert {400, _} = req(:post, %{"tz" => "Nowhere/City"})
+    assert {400, _} = req(:post, %{"tz" => "Asia/Seoul", "api_key" => "k"})
+  end
+
+  test "the time-zone-only form is not refused when the command line chose the backend" do
+    old = System.get_env("KERNEL_CMDLINE")
+    System.put_env("KERNEL_CMDLINE", "llmos.backend=builtin")
+
+    try do
+      assert {409, _} = req(:post, %{"backend" => "builtin"})
+
+      assert {200, %{"current" => %{"backend" => "builtin", "tz" => "Asia/Tokyo"}}} =
+               req(:post, %{"tz" => "Asia/Tokyo"})
+
+      assert {200, %{"configured_by" => "cmdline", "current" => %{"backend" => "builtin", "tz" => "Asia/Tokyo"}}} =
+               req(:get)
+    after
+      if old, do: System.put_env("KERNEL_CMDLINE", old), else: System.delete_env("KERNEL_CMDLINE")
+    end
+  end
+
+  test "over the network a time zone change needs the admin token too" do
+    assert {403, _} = req(:post, %{"tz" => "Asia/Seoul"}, false)
   end
 
   test "over the network a change needs the admin token" do

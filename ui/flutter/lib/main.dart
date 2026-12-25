@@ -9,6 +9,7 @@ import 'package:flutter/widgets.dart';
 
 import 'api.dart';
 import 'hangul.dart';
+import 'timezone.dart';
 
 const _bg = Color(0xFF0B0F14);
 const _panel = Color(0xFF131A22);
@@ -26,7 +27,12 @@ const _strings = {
     'choose': 'Who should answer?',
     'builtin': 'Model on this machine',
     'gateway': 'External API (gateway)',
-    'hint_home': '↑ ↓ to choose, Enter to start',
+    'hint_home': '↑ ↓ to choose, Enter to start · T time zone',
+    'tz_title': 'Where are you?',
+    'tz_sub': 'Type a country or a city (Seoul, Germany, New York) or an offset (+9)',
+    'tz_hint': 'Type to search · ↑ ↓ choose · Enter set · Esc skip (UTC) · Shift+Space 한/A',
+    'tz_none': 'Not in this machine\'s list: try a nearby city or an offset like +9',
+    'tz_failed': 'Time zone not saved: %s',
     'apps': 'Apps',
     'hint_chat': 'Enter send · Esc stop / back · Shift+Space 한/A',
     'placeholder': 'Type a message',
@@ -43,7 +49,12 @@ const _strings = {
     'choose': '누가 답할까요?',
     'builtin': '이 기계의 모델',
     'gateway': '외부 API (게이트웨이)',
-    'hint_home': '↑ ↓ 로 고르고 Enter 로 시작',
+    'hint_home': '↑ ↓ 로 고르고 Enter 로 시작 · T 시간대',
+    'tz_title': '어디에 계세요?',
+    'tz_sub': '나라나 도시(서울, 독일, 뉴욕) 또는 오프셋(+9)을 입력하세요',
+    'tz_hint': '입력해서 찾기 · ↑ ↓ 고르기 · Enter 정하기 · Esc 건너뛰기(UTC) · Shift+Space 한/A',
+    'tz_none': '이 기계의 목록에 없습니다. 가까운 도시나 +9 같은 오프셋으로 찾아 보세요',
+    'tz_failed': '시간대를 저장하지 못했습니다: %s',
     'apps': '앱',
     'hint_chat': 'Enter 보내기 · Esc 중지/뒤로 · Shift+Space 한/A',
     'placeholder': '메시지를 입력하세요',
@@ -83,6 +94,16 @@ class _LlmOsAppState extends State<LlmOsApp> {
   String lang = 'en';
   Status status = Status.offline('starting');
   bool home = true;
+  // The time zone screen (docs/timezone.ko.md 2절): after the backend is
+  // chosen when none is set yet, or T on the home screen.
+  bool picking = false;
+  String? tz;
+  List<Zone> zones = const [];
+  String tzQuery = '';
+  int tzChoice = 0;
+
+  Zone? get zone => tz == null ? null : zones.where((z) => z.id == tz).firstOrNull;
+  List<Zone> get tzMatches => findZones(zones, tzQuery + ime.preedit, DateTime.now().toUtc());
   int choice = 0; // 0 builtin, 1 gateway, 2.. apps with a screen
   String? note;
   List<AppInfo> apps = const [];
@@ -107,6 +128,7 @@ class _LlmOsAppState extends State<LlmOsApp> {
       return '';
     });
     _refresh();
+    _loadZones();
     poll = Timer.periodic(const Duration(seconds: 2), (_) => _refresh());
   }
 
@@ -127,11 +149,20 @@ class _LlmOsAppState extends State<LlmOsApp> {
     });
   }
 
+  Future<void> _loadZones() async {
+    final r = await widget.api.timeZones();
+    if (r == null || !mounted) return;
+    setState(() {
+      tz = r.$1;
+      zones = r.$2;
+    });
+  }
+
   // ------------------------------------------------------------------ keys
 
   void _onKey(String m) {
     final kind = m.substring(0, 2), v = m.substring(2);
-    setState(() => home ? _homeKey(kind, v) : _chatKey(kind, v));
+    setState(() => picking ? _tzKey(kind, v) : (home ? _homeKey(kind, v) : _chatKey(kind, v)));
   }
 
   void _homeKey(String kind, String v) {
@@ -140,6 +171,8 @@ class _LlmOsAppState extends State<LlmOsApp> {
       if (v == 'Down' || v == 'Tab') choice = (choice + 1) % n;
       if (v == 'Up') choice = (choice + n - 1) % n;
       if (v == 'Enter') choice < 2 ? _start() : _openApp(screenApps[choice - 2]);
+    } else if ((v == 't' || v == 'T') && zones.isNotEmpty) {
+      _openPicker();
     } else {
       final i = int.tryParse(v);
       if (i != null && i >= 1 && i <= n) {
@@ -170,7 +203,64 @@ class _LlmOsAppState extends State<LlmOsApp> {
       }
       await _refresh();
     }
-    setState(() => home = false);
+    await _loadZones();
+    // Once: the time zone next, when none is set and the machine has a table.
+    setState(() {
+      if (tz == null && zones.isNotEmpty) {
+        _openPicker();
+      } else {
+        home = false;
+      }
+    });
+  }
+
+  void _openPicker() {
+    picking = true;
+    tzQuery = '';
+    ime.commit();
+    tzChoice = 0;
+  }
+
+  void _tzKey(String kind, String v) {
+    if (kind == 'c:') {
+      final j = hangul ? jamoFor(v) : null;
+      tzQuery += j != null ? ime.input(j) : ime.commit() + v;
+      tzChoice = 0;
+      return;
+    }
+    final n = tzMatches.length;
+    switch (v) {
+      case 'HanEng':
+        tzQuery += ime.commit();
+        hangul = !hangul;
+      case 'Backspace':
+        if (!ime.backspace() && tzQuery.isNotEmpty) {
+          tzQuery = String.fromCharCodes(tzQuery.runes.toList()..removeLast());
+        }
+        tzChoice = 0;
+      case 'Down' || 'Tab':
+        if (n > 0) tzChoice = (tzChoice + 1) % n;
+      case 'Up':
+        if (n > 0) tzChoice = (tzChoice + n - 1) % n;
+      case 'Enter':
+        tzQuery += ime.commit();
+        final m = tzMatches;
+        if (m.isNotEmpty) _setZone(m[tzChoice.clamp(0, m.length - 1)].id);
+      case 'Escape':
+        _setZone(tz ?? 'UTC');
+    }
+  }
+
+  Future<void> _setZone(String id) async {
+    final err = await widget.api.setTimeZone(id);
+    print('time zone $id${err == null ? '' : ' ($err)'}');
+    if (!mounted) return;
+    setState(() {
+      tz = id;
+      note = err == null ? null : t('tz_failed').replaceFirst('%s', err);
+      picking = false;
+      home = false;
+    });
   }
 
   void _chatKey(String kind, String v) {
@@ -272,7 +362,7 @@ class _LlmOsAppState extends State<LlmOsApp> {
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
               _bar(),
-              Expanded(child: home ? _home() : _chat()),
+              Expanded(child: picking ? _picker() : (home ? _home() : _chat())),
               _footer(),
             ],
           ),
@@ -307,7 +397,13 @@ class _LlmOsAppState extends State<LlmOsApp> {
           child: Text('${_stateText(status)}  $what',
               overflow: TextOverflow.ellipsis, style: const TextStyle(color: _dim, fontSize: 14)),
         ),
-        if (!home)
+        if (zone != null)
+          Padding(
+            padding: const EdgeInsets.only(right: 12),
+            child: Text('${localClock(zone!, DateTime.now().toUtc())}  ${zone!.id}',
+                style: const TextStyle(color: _dim, fontSize: 14)),
+          ),
+        if (!home || picking)
           Text(hangul ? '한' : 'A',
               style: const TextStyle(color: _accent, fontWeight: FontWeight.w700, fontSize: 14)),
       ]),
@@ -317,7 +413,8 @@ class _LlmOsAppState extends State<LlmOsApp> {
   Widget _footer() => Container(
         color: _panel,
         padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 6),
-        child: Text(home ? t('hint_home') : t('hint_chat'), style: const TextStyle(color: _dim, fontSize: 13)),
+        child: Text(picking ? t('tz_hint') : (home ? t('hint_home') : t('hint_chat')),
+            style: const TextStyle(color: _dim, fontSize: 13)),
       );
 
   Widget _home() {
@@ -371,6 +468,57 @@ class _LlmOsAppState extends State<LlmOsApp> {
           ],
           if (home && note != null && choice >= 2)
             Text(note!, style: const TextStyle(color: _err, fontSize: 13)),
+        ]),
+      ),
+    );
+  }
+
+  Widget _picker() {
+    final now = DateTime.now().toUtc();
+    final m = tzMatches;
+    final pre = ime.preedit;
+    // A window of the list around the highlighted row.
+    final start = (tzChoice - 4).clamp(0, (m.length - 9).clamp(0, m.length));
+    final shown = m.skip(start).take(9).toList();
+    return Center(
+      child: SizedBox(
+        width: 620,
+        child: Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+          Text(t('tz_title'), style: const TextStyle(fontSize: 26, fontWeight: FontWeight.w700)),
+          Text(t('tz_sub'), style: const TextStyle(color: _dim, fontSize: 14)),
+          const SizedBox(height: 16),
+          Container(
+            padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+            decoration: BoxDecoration(
+              color: _panel,
+              border: Border.all(color: _accent, width: 1.5),
+              borderRadius: BorderRadius.circular(8),
+            ),
+            child: Text.rich(TextSpan(children: [
+              TextSpan(text: tzQuery),
+              if (pre.isNotEmpty)
+                TextSpan(text: pre, style: const TextStyle(decoration: TextDecoration.underline, decorationColor: _accent)),
+              const TextSpan(text: '▏', style: TextStyle(color: _accent)),
+            ])),
+          ),
+          const SizedBox(height: 12),
+          if (m.isEmpty) Text(t('tz_none'), style: const TextStyle(color: _err, fontSize: 14)),
+          for (final (i, z) in shown.indexed)
+            Container(
+              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+              decoration: BoxDecoration(
+                color: start + i == tzChoice ? _user : null,
+                borderRadius: BorderRadius.circular(6),
+              ),
+              child: Row(children: [
+                SizedBox(width: 92, child: Text(formatOffset(z.offsetAt(now)), style: const TextStyle(color: _accent, fontSize: 14))),
+                SizedBox(width: 60, child: Text(localClock(z, now), style: const TextStyle(fontSize: 14))),
+                Expanded(
+                  child: Text('${z.namesIn(lang)}  ·  ${z.id}',
+                      overflow: TextOverflow.ellipsis, style: const TextStyle(fontSize: 15)),
+                ),
+              ]),
+            ),
         ]),
       ),
     );

@@ -184,6 +184,44 @@ defmodule LlmOs.Lang do
 
   def apply_tool_hint(messages, _base), do: {messages, @default}
 
+  @doc """
+  Tells the model the current local time (docs/timezone.ko.md 1절), once a
+  time zone was chosen on the first screen (`LlmOs.Setup.tz/0`): a line
+  `Current local time: ...` in the system message. `original` is the
+  request as the client sent it, `hinted` the messages after the language
+  hint. Requests that bring their own system message are left alone, as for
+  the language hint. When the language hint already put a system message in
+  front (`apply_tool_hint/2`), the line goes at its end; otherwise a system
+  message `base <> line` goes in front (`base`: the built-in engine's default
+  system prompt, which the chat template would have used, or "" for an
+  upstream).
+
+  The line changes every minute, and with it the start of the prompt: the
+  first request after the minute turns computes the conversation again
+  instead of reusing the engine's cached prefix.
+  """
+  def apply_time(original, hinted, base, tz \\ LlmOs.Setup.tz())
+
+  def apply_time(_original, hinted, _base, nil), do: hinted
+
+  def apply_time(original, hinted, base, tz) when is_list(original) and is_list(hinted) do
+    line = LlmOs.TimeZone.model_line(tz)
+
+    cond do
+      Enum.any?(original, &match?(%{"role" => "system"}, &1)) ->
+        hinted
+
+      match?([%{"role" => "system", "content" => c} | _] when is_binary(c), hinted) ->
+        [%{"content" => c} = sys | rest] = hinted
+        [%{sys | "content" => c <> " " <> line} | rest]
+
+      true ->
+        [%{"role" => "system", "content" => base <> line} | hinted]
+    end
+  end
+
+  def apply_time(_original, hinted, _base, _tz), do: hinted
+
   defp system_hint(lang), do: "Reply in #{Map.get(@names, lang, "the user's language")}."
 
   defp hint(%{"content" => c} = m, lang) when is_binary(c),

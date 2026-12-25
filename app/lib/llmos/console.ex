@@ -4,8 +4,11 @@ defmodule LlmOs.Console do
 
   First screen: say hi, and ask how this machine should answer, (1) through
   an external OpenAI-compatible API (URL, model, API key) or (2) with a
-  model on the data disk. The choice is saved there (`LlmOs.Setup`), so the
-  next boot goes straight to the chat. `/setup` in the chat, `llmos.setup=1`
+  model on the data disk. Then: where are you? A country or a city picks the
+  time zone (`LlmOs.TimeZone`, docs/timezone.ko.md), used only for showing
+  local time and telling the model the current time; the clock stays UTC.
+  Both are saved there (`LlmOs.Setup`), so the next boot goes straight to
+  the chat. `/tz` in the chat asks for the time zone again. `/setup` in the chat, `llmos.setup=1`
   on the kernel command line, or deleting `/data/llmos/setup.json` asks
   again. `llmos.console=off` turns the console off.
 
@@ -29,7 +32,7 @@ defmodule LlmOs.Console do
   use GenServer
   require Logger
 
-  alias LlmOs.{Chat, Engine, Lang, Setup, Upstream}
+  alias LlmOs.{Chat, Engine, Lang, Setup, TimeZone, Upstream}
   alias LlmOs.Console.LineEditor
 
   @keyboard "/dev/tty1"
@@ -86,7 +89,7 @@ defmodule LlmOs.Console do
     case result do
       :ready ->
         say(st, "local_ready")
-        {:noreply, chat_intro(st)}
+        {:noreply, after_backend(st)}
 
       {:error, reason} ->
         out(["\n", t(st, "local_failed"), reason, "\n"])
@@ -136,7 +139,7 @@ defmodule LlmOs.Console do
       menu(%{st | lang: (Setup.current() || %{})["lang"] || Lang.default()}, :first)
     else
       out(["\n", t(st, if(Setup.current(), do: "welcome_back", else: "hi")), "\n"])
-      chat_intro(st)
+      after_backend(st)
     end
   end
 
@@ -159,8 +162,39 @@ defmodule LlmOs.Console do
   end
 
   defp chat_intro(st) do
-    out(["\n", t(st, "backend"), backend_label(), "\n", t(st, "chat_help"), "\n"])
+    out(["\n", t(st, "backend"), backend_label(), "\n", tz_label(st), t(st, "chat_help"), "\n"])
     prompt(%{st | stage: :chat})
+  end
+
+  # The backend is chosen (or the command line chose it): the time zone next,
+  # once, then the chat.
+  defp after_backend(st) do
+    if Setup.tz(), do: chat_intro(st), else: tz_ask(st)
+  end
+
+  defp tz_label(st) do
+    case Setup.tz() do
+      nil -> ""
+      tz -> [t(st, "tz_now"), tz_line(tz), "\n"]
+    end
+  end
+
+  # `Asia/Seoul (UTC+09:00) 2026-12-25 18:30`
+  defp tz_line(tz) do
+    "#{tz} (#{TimeZone.format_offset(TimeZone.offset_minutes(tz))})  #{TimeZone.local_string(tz)}"
+  end
+
+  defp tz_ask(st) do
+    keep = if Setup.tz(), do: [" ", t(st, "tz_keep"), Setup.tz()], else: [" ", t(st, "tz_utc")]
+    out(["\n", t(st, "tz_question"), keep, "\n"])
+    prompt(%{st | stage: :tz, models: []})
+  end
+
+  defp tz_choose(st, tz) do
+    result = Setup.put_tz(tz)
+    out(["\n", t(st, "tz_set"), tz_line(tz), "\n"])
+    if result != :ok, do: saved_note(st, result)
+    chat_intro(%{st | models: []})
   end
 
   defp backend_label do
@@ -206,7 +240,8 @@ defmodule LlmOs.Console do
 
   # Only what the person says counts: a URL, an API key or a model name is
   # not a choice of language.
-  defp follow_language(%{stage: stage} = st, _line) when stage not in [:menu, :chat], do: st
+  defp follow_language(%{stage: stage} = st, _line) when stage not in [:menu, :chat, :tz],
+    do: st
   defp follow_language(st, "/" <> _command), do: st
 
   defp follow_language(st, line) do
@@ -215,6 +250,11 @@ defmodule LlmOs.Console do
         st
 
       lang when lang == st.lang ->
+        st
+
+      # A place name in Latin letters ("Germany") is not a switch back to
+      # English.
+      lang when st.stage == :tz and lang == "en" ->
         st
 
       lang ->
@@ -306,7 +346,7 @@ defmodule LlmOs.Console do
 
       LlmOs.Application.apply_backend()
       saved_note(st, result)
-      chat_intro(%{st | history: [], form: %{}})
+      after_backend(%{st | history: [], form: %{}})
     end
   end
 
@@ -315,6 +355,40 @@ defmodule LlmOs.Console do
       {n, ""} when n >= 1 and n <= length(st.models) -> use_model(st, Enum.at(st.models, n - 1))
       _ when line == "" -> menu(st)
       _ -> prompt(st)
+    end
+  end
+
+  defp handle_line(:tz, "", st), do: tz_choose(st, Setup.tz() || "UTC")
+
+  defp handle_line(:tz, line, st) do
+    case TimeZone.find(line) do
+      [one] ->
+        tz_choose(st, one["id"])
+
+      [] ->
+        out([t(st, "tz_none"), "\n", tz_offsets(st), t(st, "tz_question"), "\n"])
+        prompt(st)
+
+      many ->
+        lines =
+          many
+          |> Enum.with_index(1)
+          |> Enum.map(fn {z, i} ->
+            off = TimeZone.format_offset(TimeZone.offset_minutes(z))
+            "  #{i}  #{z["id"]}  #{off}  #{TimeZone.names_text(z["id"], st.lang)}\n"
+          end)
+
+        out(["\n", t(st, "tz_pick"), "\n", lines])
+        prompt(%{st | stage: :tz_pick, models: Enum.map(many, & &1["id"])})
+    end
+  end
+
+  defp handle_line(:tz_pick, line, st) do
+    case Integer.parse(line) do
+      {n, ""} when n >= 1 and n <= length(st.models) -> tz_choose(st, Enum.at(st.models, n - 1))
+      _ when line == "" -> tz_ask(st)
+      {_, _} -> prompt(st)
+      :error -> handle_line(:tz, line, %{st | stage: :tz})
     end
   end
 
@@ -329,6 +403,9 @@ defmodule LlmOs.Console do
         else
           menu(st)
         end
+
+      c when c in ["tz", "timezone"] ->
+        tz_ask(st)
 
       c when c in ["new", "reset"] ->
         out([t(st, "new_chat"), "\n"])
@@ -388,6 +465,17 @@ defmodule LlmOs.Console do
   defp saved_note(st, :ok), do: out([t(st, "saved"), "\n"])
   defp saved_note(st, {:error, :no_data_volume}), do: out([t(st, "not_saved"), "\n"])
   defp saved_note(st, {:error, r}), do: out([t(st, "not_saved"), " (", inspect(r), ")\n"])
+
+  # Every offset in force now, with the cities that have it.
+  defp tz_offsets(st) do
+    TimeZone.all()
+    |> Enum.group_by(&TimeZone.offset_minutes/1)
+    |> Enum.sort()
+    |> Enum.map(fn {off, zones} ->
+      cities = zones |> Enum.map(&List.last((&1["names"][st.lang] || &1["names"]["en"]))) |> Enum.take(4)
+      "  #{TimeZone.format_offset(off)}  #{Enum.join(cities, ", ")}\n"
+    end)
+  end
 
   defp stats_line(%{"completion_tokens" => n, "completion_tokens_per_s" => tps})
        when is_number(n),
@@ -529,8 +617,16 @@ defmodule LlmOs.Console do
       "not_saved" => "No data disk: this choice lasts until the next boot.",
       "backend" => "Answering with: ",
       "chat_help" =>
-        "Type a message and press Enter.   /new new chat   /setup change   Ctrl-C stop",
+        "Type a message and press Enter.   /new new chat   /setup change   /tz time zone   Ctrl-C stop",
       "cmdline_set" => "The kernel command line sets the backend (llmos.backend/llmos.upstream).",
+      "tz_question" =>
+        "Where are you? Type a country or a city (for example Seoul, Germany, New York) or an offset (+9).",
+      "tz_utc" => "Enter: UTC.",
+      "tz_keep" => "Enter keeps ",
+      "tz_pick" => "Which one? (type a number; Enter: ask again)",
+      "tz_none" => "Not in this machine's list. Pick a place with the same offset:",
+      "tz_set" => "Time zone: ",
+      "tz_now" => "Local time: ",
       "new_chat" => "New conversation.",
       "stopped" => "stopped",
       "error" => "Error: "
@@ -562,8 +658,15 @@ defmodule LlmOs.Console do
       "saved" => "데이터 디스크에 저장했습니다. 다음 부팅부터 바로 채팅으로 갑니다.",
       "not_saved" => "데이터 디스크가 없어 이번 부팅에만 적용됩니다.",
       "backend" => "대답하는 쪽: ",
-      "chat_help" => "메시지를 입력하고 Enter.   /new 새 대화   /setup 바꾸기   Ctrl-C 중지",
+      "chat_help" => "메시지를 입력하고 Enter.   /new 새 대화   /setup 바꾸기   /tz 시간대   Ctrl-C 중지",
       "cmdline_set" => "커널 명령줄(llmos.backend/llmos.upstream)이 백엔드를 정하고 있습니다.",
+      "tz_question" => "어디에 계세요? 나라나 도시를 입력하세요 (예: 서울, 독일, 뉴욕). 오프셋(+9)도 됩니다.",
+      "tz_utc" => "Enter는 UTC.",
+      "tz_keep" => "Enter는 그대로: ",
+      "tz_pick" => "어느 곳인가요? (번호를 입력하세요. Enter는 다시 묻기)",
+      "tz_none" => "이 기계의 목록에 없습니다. 같은 오프셋의 곳을 고르세요:",
+      "tz_set" => "시간대: ",
+      "tz_now" => "현지 시각: ",
       "new_chat" => "새 대화를 시작합니다.",
       "stopped" => "중지됨",
       "error" => "오류: "
