@@ -212,7 +212,7 @@ content-type: application/json
            "type": "memory_pressure"}}
 ```
 
-- 상태 코드와 본문은 OpenAPI의 `503`과 `Error` 모양(`message`, `type` 필수) 안에 있다. `type`은 자유 문자열이고 예시 목록에 없는 값이다. OpenAPI의 `503` 설명에 `memory_pressure`를 적는 것은 문서 변경이라 별도 계약 PR로 남긴다.
+- 상태 코드와 본문은 OpenAPI의 `503`과 `Error` 모양(`message`, `type` 필수) 안에 있다. `type`은 자유 문자열이고 예시 목록에 없는 값이다. OpenAPI의 `503` 설명에 `memory_pressure`를 적는 것은 문서 변경이라 별도 계약 PR(#68)로 냈다.
 - `429`(큐가 참)가 아니라 `503`을 쓴 이유: 요청 수가 아니라 기계 상태 때문이고, 같은 요청을 다른 기계로 보내도 되는 상황이다.
 - 게이트웨이 모드에는 Engine이 없어 Manager가 `critical`이 되지 않는다. 콘솔은 거절하지 않는다(로컬 사용자 한 명).
 
