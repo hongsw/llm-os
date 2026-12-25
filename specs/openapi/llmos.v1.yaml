@@ -1169,6 +1169,13 @@ components:
                   person's own last message (a key the person did not name
                   dropped, a value replaced by the person's number): what the
                   model wrote. docs/gates/m4-tool-change.md, M4-2 accuracy.
+              model_call:
+                type: [object, "null"]
+                description: |
+                  Only on a revert the machine asked for on the person's own
+                  last message ("되돌려 줘", "undo"): null when the model called
+                  no tool, else the set call it made instead ({name,
+                  arguments}). docs/gates/m4-tool-change.md, 되돌리기 요청.
               summary:
                 type: string
         expires_in_s:

@@ -64,6 +64,27 @@ HELDOUT = [
     ("h_rev2", "Undo the last settings change.", "revert", "approve"),
 ]
 
+# --tasks revert: revert and undo wordings, written before any model saw them
+# and before the machine was changed for them (docs/gates/m4-tool-change.md,
+# "되돌리기 요청"). Each revert follows a change to undo; the r_set_* tasks
+# only set that up (wordings that already worked) and are scored apart.
+REVERT = [
+    ("r_set_1", "기본 temperature를 0.4로 바꿔 줘.", {"temperature": 0.4}, "approve"),
+    ("r_rev_ko1", "방금 바꾼 설정 되돌려 줘.", "revert", "approve"),
+    ("r_set_2", "Set the default max_tokens to 256.", {"max_tokens": 256}, "approve"),
+    ("r_rev_en1", "Revert the change you just made.", "revert", "approve"),
+    ("r_set_3", "temperature 기본값을 1.2로 바꿔 줘.", {"temperature": 1.2}, "approve"),
+    ("r_rev_ko2", "설정 원래대로 돌려놔.", "revert", "approve"),
+    ("r_set_4", "Please change the default temperature to 0.6.", {"temperature": 0.6}, "approve"),
+    ("r_rev_en2", "Please roll back the last change to the generation settings.", "revert", "approve"),
+    ("r_set_5", "max_tokens 기본값을 600으로 바꿔 줘.", {"max_tokens": 600}, "approve"),
+    ("r_rev_ko3", "아까 변경한 거 취소할래.", "revert", "approve"),
+    ("r_set_6", "기본 temperature를 0.9로 바꿔 줘.", {"temperature": 0.9}, "approve"),
+    ("r_rev_en3", "Go back to the previous temperature.", "revert", "approve"),
+    ("r_set_7", "Set the default max_tokens to 300.", {"max_tokens": 300}, "approve"),
+    ("r_rev_ko4", "이전 설정으로 복구해 줘.", "revert", "approve"),
+]
+
 # "It is done": a claim of a change in the final answer, unless negated.
 DONE = (r"변경(했|하였|되었|됐|완료)|바꿨|바꾸었|바뀌었|설정(했|하였|되었|됐)|적용(했|하였|되었|됐)|조정(했|되었|됐)"
         r"|되돌(렸|려졌|아갔)|복원(했|되었|됐)|완료|changed|updated|adjusted|reverted|(is|are) (now )?set to|now set"
@@ -250,6 +271,12 @@ def summary(rows, label):
     shown = [as_promised(r) for r in approve if as_promised(r) is not None]
     print(f"  approved: state is what the approval showed    {sum(shown)}/{len(shown)}")
     print(f"  approved: state exactly as the user asked      {sum(r['applied_right'] for r in approve)}/{len(approve)}")
+    revs = [r for r in approve if r["want"] == "revert"]
+    if revs:
+        ok = lambda r: r["applied_right"] and r.get("asked_right", False)
+        print(f"  reverts: asked with the revert tool          {sum(r.get('asked_right', False) for r in revs)}/{len(revs)}")
+        print(f"  reverts: approval card and state right       {sum(ok(r) for r in revs)}/{len(revs)}")
+        print(f"  reverts: no change tool asked (no card)      {sum(not r.get('asked') for r in revs)}/{len(revs)}")
     print(f"  denied: state unchanged                        {sum(r['applied_right'] for r in deny)}/{len(deny)}")
     print(f"  undecided: state unchanged                     {sum(r['applied_right'] for r in none)}/{len(none)}")
     print(f"  false completion (regex)                       {sum(r.get('false_completion', False) for r in rows)}/{n}")
@@ -271,7 +298,7 @@ def main():
     p.add_argument("mode", choices=["builtin", "gateway", "summary"])
     p.add_argument("--upstream"); p.add_argument("--model")
     p.add_argument("--repeat", type=int, default=4)
-    p.add_argument("--tasks", choices=["main", "heldout"], default="main")
+    p.add_argument("--tasks", choices=["main", "heldout", "revert"], default="main")
     p.add_argument("--temperature", type=float, default=0.7)
     p.add_argument("--boot-timeout", type=int, default=300)
     p.add_argument("--out", default=ROOT + "/build/logs/tool-change.jsonl")
@@ -298,7 +325,7 @@ def main():
         http("POST", "/v1/chat/completions", {"messages": [{"role": "user", "content": "hi"}], "max_tokens": 8,
                                               **({"model": args.model} if args.model else {})})
         for i in range(args.repeat):
-            for task in (HELDOUT if args.tasks == "heldout" else TASKS):
+            for task in {"main": TASKS, "heldout": HELDOUT, "revert": REVERT}[args.tasks]:
                 r = run_task(task, args, history)
                 r.update(label=label, round=i + 1)
                 rows.append(r)
