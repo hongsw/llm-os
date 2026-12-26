@@ -326,15 +326,48 @@ defmodule LlmOs.SetupApprovalTest do
       end
     end
 
-    test "in the middle of writing the address: built-in, and the log says so" do
-      at_a()
-      {:ok, plan} = Setup.plan(gateway(@b), @key2)
-      steps = Setup.steps(plan, {"admin", %{"method" => "secret"}})
-      for {_, step} <- Enum.take(steps, 3), do: :ok = step.()
-      body = File.read!(Setup.path())
-      File.write!(Setup.path(), binary_part(body, 0, div(byte_size(body), 2)))
-      reboot()
+    # A write empties the file first. The spare is whole before that, so one of
+    # the two always is: the choice before, or the new one.
+    for {file, now} <- [{"the spare", :before}, {"the file", :after}], left <- [:empty, :half] do
+      @tag torn: {file, now, left}
+      test "in the middle of writing #{file} (#{left}): the choice #{now}", %{torn: {file, now, left}} do
+        at_a()
+        :ok = Setup.put_tz("Asia/Seoul")
+        before = File.read!(Setup.path())
+        {:ok, plan} = Setup.plan(gateway(@b), @key2)
+        steps = Setup.steps(plan, {"admin", %{"method" => "secret"}})
+        for {_, step} <- Enum.take(steps, 3), do: :ok = step.()
 
+        torn = fn body -> if left == :empty, do: "", else: binary_part(body, 0, div(byte_size(body), 2)) end
+        whole = File.read!(Setup.path())
+
+        if file == "the spare" do
+          File.write!(Setup.path() <> ".new", torn.(whole))
+          File.write!(Setup.path(), before)
+        else
+          File.write!(Setup.path(), torn.(whole))
+        end
+
+        reboot()
+        # The old key is gone by then, and the new one not there yet.
+        there = gw(if(now == :before, do: @a, else: @b), "unset")
+        assert Upstream.destination() == there
+        assert Setup.tz() == "Asia/Seoul"
+        assert %{"authorized_by" => "boot_config", "after" => ^there} = List.last(entries())["setup"]
+      end
+    end
+
+    test "a deleted file asks again: the spare does not bring the choice back" do
+      at_a()
+      File.rm!(Setup.path())
+      reboot()
+      assert Setup.current() == nil
+    end
+
+    test "both broken: built-in, and the log says so" do
+      at_a()
+      for f <- [Setup.path(), Setup.path() <> ".new"], do: File.write!(f, "{")
+      reboot()
       assert Upstream.destination() == @unset
       assert %{"authorized_by" => "boot_config", "after" => @unset} = List.last(entries())["setup"]
     end
