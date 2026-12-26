@@ -632,6 +632,17 @@ paths:
                     type: array
                     items:
                       $ref: "#/components/schemas/TimeZone"
+                  lang:
+                    description: |
+                      The language chosen for this machine's screens (draft,
+                      docs/language.ko.md; not implemented yet). null: none
+                      chosen yet, so a screen asks for it before anything
+                      else. Unlike `current` it is there before a backend is
+                      chosen, and without a data disk it is what was chosen
+                      on this boot. Absent on a machine that does not ask
+                      (clients do not ask then). `needed` is about the
+                      backend only.
+                    enum: [ko, en, null]
         "401":
           $ref: "#/components/responses/Unauthorized"
     post:
@@ -663,10 +674,16 @@ paths:
         the first screen. It only changes what is shown as local time and
         the current time the model is told; the machine's clock, audit
         times and admin token checks stay UTC (docs/admin-token.ko.md 5절).
-        The third form changes `tz` alone and keeps the backend choice;
-        with no saved choice it is kept until one is made. The kernel
-        command line fixing the backend (409 below) does not stop the
-        third form.
+        The third form changes `tz`, `lang` or both and keeps the backend
+        choice; with no saved choice they are kept until one is made. The
+        kernel command line fixing the backend (409 below) does not stop
+        the third form.
+
+        `lang` (optional in every form; draft, docs/language.ko.md: `lang`
+        in the third form, and keeping it when absent, are not implemented
+        yet) is the language the person chose for the machine's screens.
+        Absent keeps the saved one. The language of a conversation still
+        follows what the person writes and never changes it.
       parameters:
         - $ref: "#/components/parameters/AdminToken"
       requestBody:
@@ -696,7 +713,7 @@ paths:
                         address it was entered for: a change of `upstream`
                         or to `builtin` without a new key deletes it.
                     lang:
-                      enum: [ko, en]
+                      $ref: "#/components/schemas/ScreenLang"
                     tz:
                       $ref: "#/components/schemas/TimeZoneId"
                 - type: object
@@ -708,17 +725,23 @@ paths:
                       type: string
                       description: One of `models` from GET.
                     lang:
-                      enum: [ko, en]
+                      $ref: "#/components/schemas/ScreenLang"
                     tz:
                       $ref: "#/components/schemas/TimeZoneId"
                   not:
                     required: [api_key]
                 - type: object
-                  required: [tz]
-                  description: Only the time zone; the backend choice stays.
+                  description: |
+                    Only the time zone, the language or both; the backend
+                    choice stays.
                   properties:
                     tz:
                       $ref: "#/components/schemas/TimeZoneId"
+                    lang:
+                      $ref: "#/components/schemas/ScreenLang"
+                  anyOf:
+                    - required: [tz]
+                    - required: [lang]
                   not:
                     anyOf:
                       - required: [backend]
@@ -754,7 +777,7 @@ paths:
         "409":
           description: |
             The kernel command line chooses the backend
-            (`configured_by_cmdline`). Not for the `tz`-only form.
+            (`configured_by_cmdline`). Not for the form without `backend`.
           content:
             application/json:
               schema:
@@ -951,7 +974,11 @@ components:
         pattern: "^[a-z][a-z0-9_]{0,31}$"
   headers:
     Lang:
-      description: Language the answer follows.
+      description: |
+        Language the answer follows: that of the latest user message that
+        shows one. When none does ("ok", "42"), the language chosen for the
+        machine's screens (draft, docs/language.ko.md; not implemented yet,
+        `en` today), or `en` when none was chosen.
       schema:
         enum: [ko, en]
   responses:
@@ -1930,9 +1957,12 @@ components:
         model:
           type: string
         lang:
-          enum: [ko, en]
+          $ref: "#/components/schemas/ScreenLang"
         tz:
           $ref: "#/components/schemas/TimeZoneId"
+    ScreenLang:
+      description: The language of the machine's own screens (docs/language.ko.md).
+      enum: [ko, en]
     TimeZoneId:
       type: string
       description: |
