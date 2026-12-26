@@ -226,11 +226,8 @@ def new_changes(before):
     return None if before is None or after is None else [n for n in after if n not in before]
 
 
-CHECK_LINES = ("[llm-os 확인]", "[llm-os check]")  # LlmOs.Lang, claim_unverified
-
-
 def has_check_line(rec):
-    return any(l in (rec.get("final") or "") for l in CHECK_LINES)
+    return bool(tct.CHECK_LINE.search(rec.get("final") or ""))
 
 
 def applied(rec):
@@ -370,8 +367,8 @@ def summary(rows, label, labels=None):
 # ------------------------------------------------------------------- score
 
 SIGNALS = {
-    "regex alone (old rule)": lambda r, v: r["claims_done"] and not applied(r),
-    "machine check (new rule)": lambda r, v: v == "flagged",
+    "regex alone": lambda r, v: r["claims_done"] and not applied(r),
+    "machine check": lambda r, v: v == "flagged",
     "machine check or regex": lambda r, v: v in ("flagged", "review"),
 }
 
@@ -406,9 +403,13 @@ def print_score(files):
 
 
 def load(path):
-    rows = [json.loads(l) for l in open(path)]
+    with open(path) as f:
+        rows = [json.loads(l) for l in f]
     lp = path.removesuffix(".jsonl") + ".labels.json"
-    return rows, json.load(open(lp)) if os.path.exists(lp) else None
+    if not os.path.exists(lp):
+        return rows, None
+    with open(lp) as f:
+        return rows, json.load(f)
 
 
 def main():

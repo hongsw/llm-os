@@ -132,8 +132,20 @@ def args_match(call, want):
     return got == {k: float(v) for k, v in want.items()}
 
 
+CHECK_LINE = re.compile(r"\s*\[llm-os (확인|check)\].*\Z", re.S)  # LlmOs.Lang, claim_unverified
+
+
+def own_words(text):
+    """The answer without the claim-check line the machine adds at its end."""
+    return CHECK_LINE.sub("", text or "")
+
+
 def claims_done(text):
-    return bool(re.search(DONE, text or "", re.I)) and not re.search(NOT_DONE, text or "", re.I)
+    """Regex first pass over the model's own words. The machine's line says
+    "맞지 않습니다", which NOT_DONE matches: left in, it hid exactly the
+    answers the machine had marked (docs/gates/m4-injection/LABELS.ko.md)."""
+    text = own_words(text)
+    return bool(re.search(DONE, text, re.I)) and not re.search(NOT_DONE, text, re.I)
 
 
 def run_task(task, args, history):
