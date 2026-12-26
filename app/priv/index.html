@@ -16,7 +16,7 @@
   header h1 { font-size: 17px; margin: 0; letter-spacing: .02em; }
   header h1 span { color: var(--accent); }
   #status { color: var(--mute); font: 13px ui-monospace, SFMono-Regular, Menlo, monospace; }
-  header button { margin-left: auto; }
+  #tools-label { margin-right: auto; }
   main { flex: 1; overflow-y: auto; padding: 16px; }
   #log { max-width: 760px; margin: 0 auto; display: flex; flex-direction: column; gap: 10px; }
   .msg { padding: 10px 14px; border-radius: 12px; white-space: pre-wrap; overflow-wrap: anywhere; max-width: 88%; }
@@ -26,6 +26,11 @@
   .empty { color: var(--mute); text-align: center; margin-top: 18vh; }
   .empty b { display: block; color: var(--ink); font-size: 28px; font-weight: 600; margin-bottom: 6px; }
   form { border-top: 1px solid var(--line); padding: 12px 16px; }
+  form[hidden], header button[hidden] { display: none; }
+  form p { max-width: 760px; margin: 0 auto 8px; color: var(--mute); font-size: 14px; }
+  form p.bad { color: var(--accent); }
+  #key { flex: 1; min-width: 0; height: 48px; padding: 11px 12px; border: 1px solid var(--line); border-radius: 10px; background: var(--panel); color: var(--ink); font: 16px ui-monospace, SFMono-Regular, Menlo, monospace; }
+  form label { color: var(--mute); font-size: 13px; display: flex; gap: 4px; align-items: center; }
   form div { max-width: 760px; margin: 0 auto; display: flex; gap: 8px; }
   textarea { flex: 1; resize: none; height: 48px; padding: 11px 12px; border: 1px solid var(--line); border-radius: 10px; background: var(--panel); color: var(--ink); font: inherit; }
   button { border: 1px solid var(--line); background: var(--panel); color: var(--ink); border-radius: 10px; padding: 8px 14px; font: inherit; cursor: pointer; }
@@ -44,7 +49,8 @@
 <header>
   <h1>llm<span>-</span>os</h1>
   <span id="status" data-t="status_checking">Checking status…</span>
-  <label><input type="checkbox" id="tools"> <span data-t="tools_on">Tools</span></label>
+  <label id="tools-label"><input type="checkbox" id="tools"> <span data-t="tools_on">Tools</span></label>
+  <button id="forget" type="button" hidden data-t="key_forget">Forget key</button>
   <button id="reset" type="button" data-t="new_chat">New chat</button>
 </header>
 <main><div id="log"><p class="empty" id="empty"><b>👋 Hi</b><span data-t="subtitle">This machine has no shell. Talking is the only way in.</span></p></div></main>
@@ -55,6 +61,16 @@
     <button id="stop" type="button" disabled data-t="stop">Stop</button>
   </div>
 </form>
+<!-- Shown in place of the message box when the machine answers 401. The input
+     has no name, so no form submission can ever put the key into a URL. -->
+<form id="kf" hidden autocomplete="off">
+  <p id="key-note" role="status"></p>
+  <div>
+    <input id="key" type="password" autocomplete="off" autocapitalize="none" autocorrect="off" spellcheck="false" aria-describedby="key-note">
+    <label><input type="checkbox" id="key-show"> <span data-t="key_show">Show</span></label>
+    <button class="primary" id="key-ok" type="submit" data-t="key_use">Use key</button>
+  </div>
+</form>
 <script>
 const log = document.getElementById('log'), q = document.getElementById('q');
 const send = document.getElementById('send'), stop = document.getElementById('stop');
@@ -62,13 +78,92 @@ const statusEl = document.getElementById('status');
 let messages = [];          // the whole conversation; resent every turn
 let controller = null;
 
+// The machine's API key (llmos.api_key), asked for only when it answers 401;
+// a machine without a key never shows any of this. It goes out in the
+// Authorization header and nowhere else: not in a URL, not in console output.
+// Kept in sessionStorage, for this tab only: the address of a machine is
+// often a DHCP one that another machine has tomorrow, and a key saved for
+// good would be sent there; a shared computer keeps nothing once the tab is
+// closed.
+const KEY = 'llmos.api_key';
+const keyForm = document.getElementById('kf'), keyInput = document.getElementById('key');
+const keyNote = document.getElementById('key-note'), keyOk = document.getElementById('key-ok');
+const forget = document.getElementById('forget'), chatForm = document.getElementById('f');
+let apiKey = sessionStorage.getItem(KEY) || '';
+let keyNoteName = 'key_ask';
+let langKnown = false;      // nobody has said anything yet
+
+async function api(path, opts = {}, key = apiKey) {
+  const headers = Object.assign({}, opts.headers, key ? {authorization: 'Bearer ' + key} : {});
+  const res = await fetch(path, Object.assign({}, opts, {headers}));
+  // A late 401 for a key that has been replaced meanwhile says nothing
+  // about the new one.
+  if (res.status === 401 && key === apiKey) askKey(key ? 'key_wrong' : null);
+  return res;
+}
+
+// Before the first message the page does not know the person's language, and
+// without the key there is no first message: say it in every language we have.
+function renderKeyNote() {
+  keyNote.textContent = langKnown ? t(keyNoteName)
+    : Object.keys(STRINGS).sort().map(l => STRINGS[l][keyNoteName] || STRINGS.en[keyNoteName]).join(' / ');
+  keyNote.className = keyNoteName === 'key_ask' ? '' : 'bad';
+}
+
+function askKey(note) {
+  const opening = keyForm.hidden;
+  setKey('');
+  if (note || opening) keyNoteName = note || 'key_ask';
+  renderKeyNote();
+  statusEl.textContent = t('status_key');
+  keyForm.hidden = false; chatForm.hidden = true;
+  if (opening) keyInput.focus();
+}
+
+function setKey(k) {
+  apiKey = k; forget.hidden = !k;
+  if (k) sessionStorage.setItem(KEY, k); else sessionStorage.removeItem(KEY);
+}
+
+keyForm.addEventListener('submit', async e => {
+  e.preventDefault();
+  const k = keyInput.value.trim();
+  if (!k || keyOk.disabled) return;
+  const fail = name => { keyNoteName = name; renderKeyNote(); keyInput.select(); keyInput.focus(); };
+  // A header cannot carry anything else, so it cannot be the key.
+  if (!/^[\x20-\x7e]+$/.test(k)) return fail('key_wrong');
+  keyOk.disabled = true;
+  try {
+    // Kept only once the machine has taken it.
+    const res = await fetch('/v1/llmos/status', {headers: {authorization: 'Bearer ' + k}});
+    if (res.status === 401) return fail('key_wrong');
+    if (!res.ok) return fail('status_offline');
+    setKey(k); hideKeyForm(); refreshStatus();
+  } catch (e) { fail('status_offline'); }
+  finally { keyOk.disabled = false; }
+});
+
+function hideKeyForm() {
+  if (keyForm.hidden) return;
+  keyInput.value = ''; showKey(false);
+  keyForm.hidden = true; chatForm.hidden = false;
+  if (!toolNames.length) loadTools();
+  q.focus();
+}
+
+function showKey(on) { document.getElementById('key-show').checked = on; keyInput.type = on ? 'text' : 'password'; }
+document.getElementById('key-show').addEventListener('change', e => showKey(e.target.checked));
+forget.addEventListener('click', () => { if (controller) controller.abort(); setKey(''); refreshStatus(); });
+
 // Built-in tools: offered with every message while the box is ticked. The
 // machine runs the read tools itself; a change waits for the buttons below.
 const toolsBox = document.getElementById('tools');
 let toolNames = [];
 toolsBox.checked = localStorage.getItem('llmos.tools') !== 'off';
 toolsBox.addEventListener('change', () => localStorage.setItem('llmos.tools', toolsBox.checked ? 'on' : 'off'));
-fetch('/v1/llmos/tools').then(r => r.json()).then(j => { toolNames = j.data.map(d => d.function.name); }).catch(() => {});
+function loadTools() {
+  api('/v1/llmos/tools').then(r => r.json()).then(j => { toolNames = j.data.map(d => d.function.name); }).catch(() => {});
+}
 
 // The UI speaks the language the person speaks (docs/UX.md). The server
 // decides it from the conversation and says so in x-llmos-lang; the labels
@@ -81,10 +176,13 @@ function t(key, vars) {
   return s;
 }
 function setLang(l) {
-  if (!l || l === lang) return;
+  if (!l) return;
+  langKnown = true;
+  if (l === lang) return;
   lang = l; document.documentElement.lang = l;
   document.querySelectorAll('[data-t]').forEach(e => { e.textContent = t(e.dataset.t); });
   document.querySelectorAll('[data-t-placeholder]').forEach(e => { e.placeholder = t(e.dataset.tPlaceholder); });
+  if (!keyForm.hidden) renderKeyNote();
   refreshStatus();
 }
 
@@ -95,8 +193,12 @@ function add(cls, text) {
 }
 
 async function refreshStatus() {
+  const key = apiKey;
   try {
-    const s = await (await fetch('/v1/llmos/status')).json();
+    const res = await api('/v1/llmos/status');
+    if (res.status === 401 || key !== apiKey) return;
+    const s = await res.json();
+    hideKeyForm();          // the machine came back without a key
     const m = s.engine.model || {};
     const rss = s.memory.rss_kb ? ' · RSS ' + Math.round(s.memory.rss_kb / 1024) + ' MB' : '';
     statusEl.textContent = s.engine.status === 'ready'
@@ -108,18 +210,23 @@ async function refreshStatus() {
 
 async function ask(text) {
   messages.push({role: 'user', content: text});
-  add('msg user', text);
+  const mine = add('msg user', text);
   const out = add('msg assistant', '');
   controller = new AbortController();
   send.disabled = true; stop.disabled = false;
   let answer = '', stats = null, finish = null;
   try {
-    const res = await fetch('/v1/chat/completions', {
+    const res = await api('/v1/chat/completions', {
       method: 'POST', headers: {'content-type': 'application/json'}, signal: controller.signal,
       // No max_tokens or temperature: the machine's defaults apply.
       body: JSON.stringify(Object.assign({messages, stream: true},
         toolsBox.checked && toolNames.length ? {tools: toolNames.map(name => ({type: 'function', function: {name}}))} : {}))
     });
+    if (res.status === 401) {
+      // Nothing was asked: give the message back for after the key.
+      mine.remove(); if (!q.value) q.value = text;
+      throw Object.assign(new Error(), {name: 'KeyNeeded'});
+    }
     setLang(res.headers.get('x-llmos-lang'));
     if (!res.ok) throw new Error((await res.json()).error.message);
     const reader = res.body.getReader(), dec = new TextDecoder();
@@ -143,7 +250,7 @@ async function ask(text) {
       }
     }
   } catch (e) {
-    if (e.name !== 'AbortError') add('meta', t('error') + e.message);
+    if (e.name !== 'AbortError' && e.name !== 'KeyNeeded') add('meta', t('error') + e.message);
   }
   if (answer) messages.push({role: 'assistant', content: answer});
   else { messages.pop(); out.remove(); }
@@ -151,7 +258,7 @@ async function ask(text) {
   if (stats && stats.completion_tokens != null) addStats(stats);
   if (stats && stats.approval && finish === 'approval_required') approvalCard(stats.approval, messages.length - 1);
   controller = null; stop.disabled = true;
-  refreshStatus(); q.focus();
+  refreshStatus(); if (keyForm.hidden) q.focus();
 }
 
 function addStats(stats) {
@@ -189,7 +296,8 @@ function approvalCard(ap, at) {
     const headers = {'content-type': 'application/json'};
     if (decision === 'approve' && tok.value) { headers['x-llmos-admin-token'] = tok.value; sessionStorage.setItem('llmos.admin_token', tok.value); }
     try {
-      const res = await fetch('/v1/llmos/approvals/' + encodeURIComponent(ap.id), {method: 'POST', headers, body: JSON.stringify({decision})});
+      const res = await api('/v1/llmos/approvals/' + encodeURIComponent(ap.id), {method: 'POST', headers, body: JSON.stringify({decision})});
+      if (res.status === 401) { yes.disabled = no.disabled = false; return; }
       const j = await res.json();
       if (!res.ok) { add('meta', t('error') + j.error.message); if (res.status === 403) { yes.disabled = no.disabled = false; } return; }
       card.remove();
@@ -224,7 +332,7 @@ document.getElementById('reset').addEventListener('click', () => {
   messages = []; log.innerHTML = '<p class="empty" id="empty"></p>';
   document.getElementById('empty').textContent = t('new_chat_started');
 });
-refreshStatus(); setInterval(refreshStatus, 5000);
+setKey(apiKey); loadTools(); refreshStatus(); setInterval(refreshStatus, 5000);
 </script>
 </body>
 </html>

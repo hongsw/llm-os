@@ -27,6 +27,22 @@ The console follows the same rules: it greets with `hi.`, and its prompts switch
 - **The UI string table** (`en`, `ko`) is `LlmOs.Lang.strings/0`. The router puts it into the page at compile time (`__LLMOS_STRINGS__` in `app/priv/index.html`). Adding a language is adding one map with the same keys (a test checks the keys match).
 - **The reply-language hint.** The user turn where the conversation's language first appears (if not English) or changes gets `(Reply in Korean.)` appended, and only that turn. A request that offers tools gets the hint as a system message instead (the default system prompt plus `Reply in Korean.`; in gateway mode `Reply in Korean.` alone): in the user turn it kept Qwen2.5-0.5B and -3B from calling the tools ([gates/m4-tool-change.md](gates/m4-tool-change.md#언어-힌트가-도구-호출을-막았다)). Requests that bring their own `system` message are left alone: that client has decided how the model behaves. API errors stay English; they are part of the API contract, not of the conversation.
 
+## When the machine has an API key
+
+A machine with an API key (`llmos.api_key`, or `/data/llmos/api_key`) answers 401 on the network port until a request brings it. The page then shows a key box in place of the message box. A machine without a key never shows it, and the page works as before.
+
+| Asks for the key | Wrong or replaced key |
+|---|---|
+| ![key box](images/web-key-ask.png) | ![wrong key](images/web-key-wrong.png) |
+
+- **When.** On any 401: when the page opens, when a message is sent (the message goes back into the box), or when the status poll finds that the machine has a new key. The old key is dropped at once.
+- **Language.** Nobody can say anything before the key is in, so the note is shown in every language of the string table until the first answer.
+- **Where it is kept.** In `sessionStorage`: this tab only, gone when the tab closes, and only after the machine has accepted it. Not in `localStorage`: the address of a machine is often a DHCP one that belongs to another machine later, and a saved key would be sent there; a shared computer would keep it; and a machine that makes its own key at boot would make the saved one useless. The cost is typing it again in a new tab.
+- **Forget key** in the header removes it. It is there only while the page has a key.
+- **Where it goes.** Only into the `Authorization` header. The input has no `name`, so no form can put it into a URL, and the page logs nothing.
+
+Pages of apps at `/apps/<id>/` are not covered: opening one in a browser cannot send the header, so with a key they still answer 401. The connection is plain HTTP; anyone who can read the network can read the key ([gate 4](gates/gate4-serving-chat.md)).
+
 ### Why the hint is not in the system prompt (KV cache)
 
 The built-in engine reuses the longest common prefix of the previous prompt ([LAYERS.md §5.1 O1](LAYERS.md), [gates/o1-prefix.md](gates/o1-prefix.md)). Two obvious places for a language hint break that:
@@ -90,6 +106,18 @@ llm-os는 OS 수준에서 대화를 제공한다. `/`의 HTML 페이지와 머�
 - **대화 언어**는 언어를 정해 주는 가장 최근 사용자 메시지의 언어다. 서버가 클라이언트가 보낸 메시지로 계산하므로 서버 상태 없이 대화마다 정해지고, 모든 클라이언트에서 같다. 결과는 `x-llmos-lang` 응답 헤더로 돌려주고, 페이지는 이 헤더를 보고 라벨을 바꾼다.
 - **UI 문자열 표**(`en`, `ko`)는 `LlmOs.Lang.strings/0`이다. 라우터가 컴파일할 때 페이지에 넣는다(`app/priv/index.html`의 `__LLMOS_STRINGS__`). 언어를 늘리려면 같은 키를 가진 맵 하나를 더하면 된다(키가 맞는지 테스트가 확인한다).
 - **답 언어 힌트.** 대화 언어가 처음 나타난(영어가 아니면) 또는 바뀐 사용자 턴에만 `(Reply in Korean.)`를 덧붙인다. 도구를 제시하는 요청은 대신 system 메시지로 넣는다(기본 시스템 프롬프트 + `Reply in Korean.`, 게이트웨이 모드는 `Reply in Korean.`만). 사용자 턴의 힌트가 Qwen2.5-0.5B와 3B의 도구 호출을 막았다([gates/m4-tool-change.md](gates/m4-tool-change.md#언어-힌트가-도구-호출을-막았다)). 자기 `system` 메시지를 보내는 요청은 건드리지 않는다. 모델의 행동은 그 클라이언트가 정한 것이다. API 오류 메시지는 영어로 둔다. 대화가 아니라 API 계약의 일부다.
+
+## 기계에 API 키가 있을 때
+
+API 키가 있는 기계(`llmos.api_key` 또는 `/data/llmos/api_key`)는 키가 없는 네트워크 요청에 401로 답한다. 그러면 페이지는 메시지 칸 자리에 키 입력 칸을 보여 준다([위의 화면](#when-the-machine-has-an-api-key)). 키가 없는 기계에서는 이 칸이 나오지 않고 예전과 똑같이 바로 채팅한다.
+
+- **묻는 때.** 401을 받을 때마다 묻는다. 페이지를 열 때, 메시지를 보낼 때(쓴 글은 입력칸에 돌려준다), 상태를 확인하다가 기계의 키가 바뀐 것을 알았을 때다. 옛 키는 바로 버린다.
+- **언어.** 키를 넣기 전에는 말을 할 수 없으므로, 첫 답이 오기 전까지 안내를 문자열 표의 모든 언어로 보여 준다.
+- **저장 위치.** `sessionStorage`다. 이 탭에만 있고 탭을 닫으면 없어지며, 기계가 받아 준 키만 저장한다. `localStorage`에 남기지 않는 이유는 셋이다. 기계 주소는 DHCP라서 나중에 다른 기계의 것이 될 수 있고, 그러면 저장된 키가 그 기계로 간다. 함께 쓰는 컴퓨터에 키가 남는다. 부팅할 때 키를 새로 만드는 기계라면 저장해 둔 키는 쓸모가 없다. 대신 새 탭에서는 다시 입력해야 한다.
+- **키 지우기.** 머리줄의 단추가 키를 지운다. 키가 있을 때만 보인다.
+- **보내는 곳.** `Authorization` 헤더뿐이다. 입력 칸에 `name`이 없어서 어떤 폼도 키를 URL에 넣지 못하고, 페이지는 로그를 남기지 않는다.
+
+앱 페이지(`/apps/<id>/`)는 여기에 들지 않는다. 브라우저로 직접 열면 헤더를 보낼 수 없으므로 키가 있는 기계에서는 지금처럼 401이다. 연결은 암호화하지 않은 HTTP라서 네트워크를 엿볼 수 있는 사람은 키도 볼 수 있다([게이트 4](gates/gate4-serving-chat.md)).
 
 ### 힌트를 시스템 프롬프트에 넣지 않는 이유 (KV 캐시)
 
