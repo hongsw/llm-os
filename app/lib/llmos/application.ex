@@ -28,6 +28,9 @@ defmodule LlmOs.Application do
     # they cover the model load.
     memlog = if LlmOs.MemLog.enabled?(), do: [LlmOs.MemLog], else: []
 
+    # llmos.pressure=off: no memory pressure Manager (docs/memory-pressure.ko.md).
+    pressure = if LlmOs.Pressure.config().enabled, do: [LlmOs.Pressure.Manager], else: []
+
     # Apps that run on top of llm-os (docs/apps/README.md), started last so
     # that the API they use is already listening.
     apps? = LlmOs.Apps.any?()
@@ -36,6 +39,7 @@ defmodule LlmOs.Application do
     children =
       [LlmOs.Store, LlmOs.Control, LlmOs.Task] ++
         memlog ++
+        pressure ++
         engine ++
         [
           {Bandit,

@@ -301,12 +301,19 @@ defmodule LlmOs.Router do
       req = LlmOs.Control.fill(req)
       conn = put_resp_header(conn, "x-llmos-lang", lang)
       task = task_id(req)
+      # llmos-pressure: the turn kind is read before `llmos` is taken off.
+      conn = put_private(conn, :llmos_turn_kind, turn_kind(req))
 
       case if(task, do: LlmOs.Task.begin_chat(task), else: :ok) do
         :ok ->
-          req = req |> restrict_tools(task) |> Map.delete("llmos")
-          conn = put_private(conn, :llmos_task, task)
-          if gateway?(), do: LlmOs.Gateway.chat(conn, req), else: builtin_chat(conn, req)
+          if not gateway?() and LlmOs.Pressure.refuse_new_sessions?() and
+               LlmOs.Pressure.new_session?(req) do
+            memory_pressure(conn)
+          else
+            req = req |> restrict_tools(task) |> Map.delete("llmos")
+            conn = put_private(conn, :llmos_task, task)
+            if gateway?(), do: LlmOs.Gateway.chat(conn, req), else: builtin_chat(conn, req)
+          end
 
         {:error, 404, msg} ->
           error(conn, 404, msg, "not_found")
@@ -328,6 +335,31 @@ defmodule LlmOs.Router do
 
   match _ do
     error(conn, 404, "no such route", "not_found")
+  end
+
+  # At `critical` a chat request that would start a new conversation is
+  # refused (docs/memory-pressure.ko.md 9절): 503, `memory_pressure`, and a
+  # Retry-After. Conversations already going on are served.
+  defp memory_pressure(conn) do
+    conn
+    |> put_resp_header("retry-after", "30")
+    |> put_resp_header("x-llmos-pressure", "critical")
+    |> error(
+      503,
+      "memory is low (pressure level critical): no new conversation until it recovers; conversations already going on are served",
+      "memory_pressure"
+    )
+  end
+
+  defp turn_kind(req) do
+    pending =
+      try do
+        LlmOs.Control.status()["pending_approvals"] || 0
+      catch
+        :exit, _ -> 0
+      end
+
+    LlmOs.Pressure.turn_kind(req, pending)
   end
 
   defp task_id(%{"llmos" => %{"task_id" => id}}) when is_binary(id), do: id
@@ -403,6 +435,20 @@ defmodule LlmOs.Router do
          {:ok, prompt} <- LlmOs.ChatTemplate.render(req["messages"], mode_tools(mode)),
          {:ok, opts} <- gen_opts(req) do
       st = LlmOs.Engine.status()
+
+      # llmos-pressure: what the Engine needs at the safe point of this turn.
+      # A chat turn's id is its completion id, so a chat page can find the
+      # kv_compressed entry of the answer it shows.
+      id =
+        if mode == :plain,
+          do: "chatcmpl-" <> Base.encode16(:crypto.strong_rand_bytes(8), case: :lower),
+          else: LlmOs.Pressure.turn_id()
+
+      kind = conn.private[:llmos_turn_kind] || LlmOs.Pressure.turn_kind(req)
+      kind = if mode == :plain, do: kind, else: if(kind == "chat", do: "tool", else: kind)
+
+      opts =
+        Map.put(opts, :turn, %{id: id, kind: kind, messages: req["messages"], tools: mode_tools(mode)})
 
       case {st.status, mode} do
         {"ready", :plain} -> chat(conn, req, prompt, opts, model_id(st))
@@ -899,7 +945,10 @@ defmodule LlmOs.Router do
   defp chat(conn, req, prompt, opts, model) do
     case LlmOs.Engine.generate(prompt, opts) do
       {:ok, ref, queue} ->
-        id = "chatcmpl-" <> Base.encode16(:crypto.strong_rand_bytes(8), case: :lower)
+        id =
+          get_in(opts, [:turn, :id]) ||
+            "chatcmpl-" <> Base.encode16(:crypto.strong_rand_bytes(8), case: :lower)
+
         created = System.os_time(:second)
         base = %{id: id, created: created, model: model}
         conn = queue_headers(conn, queue)
