@@ -95,7 +95,7 @@ LLMOS api_key      made at boot  kept=memory  (shown on the screen only)
 
 > 데이터 디스크가 없어 이 키는 전원을 끄면 바뀝니다. 바뀌지 않게 하려면 데이터 디스크를 붙이거나, USB를 만들 때 `API_KEY=`를 주세요.
 
-텍스트 콘솔의 글꼴에는 한글이 없으므로 화면에는 영어로 나온다. Flutter 화면은 한국어도 된다.
+텍스트 콘솔의 글꼴에는 한글이 없으므로 화면에는 영어로 나온다. Flutter 화면은 고른 언어로 나온다. 언어를 아직 고르지 않은 부팅에서는 한국어와 영어를 함께 보여 주고, Enter 뒤에 [언어 화면](language.ko.md)이 나온다.
 
 ### Flutter 화면
 

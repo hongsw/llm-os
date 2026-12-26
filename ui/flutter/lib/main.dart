@@ -20,15 +20,17 @@ const _accent = Color(0xFF4FC3F7);
 const _user = Color(0xFF1F3A4D);
 const _err = Color(0xFFFF8A80);
 
-// Same keys as LlmOs.Lang.strings/0 where they overlap; the language follows
-// the conversation (x-llmos-lang), see docs/UX.md.
+// Same keys as LlmOs.Lang.strings/0 where they overlap; the language starts
+// as chosen (docs/language.ko.md) and follows the conversation
+// (x-llmos-lang), see docs/UX.md.
 const _strings = {
   'en': {
     'title': 'llm-os',
     'choose': 'Who should answer?',
     'builtin': 'Model on this machine',
     'gateway': 'External API (gateway)',
-    'hint_home': '↑ ↓ to choose, Enter to start · T time zone',
+    'hint_home': '↑ ↓ to choose, Enter to start · T time zone · L 언어/Language',
+    'lang_failed': 'Language not saved: %s',
     'tz_title': 'Where are you?',
     'tz_sub': 'Type a country or a city (Seoul, Germany, New York) or an offset (+9)',
     'tz_hint': 'Type to search · ↑ ↓ choose · Enter set · Esc skip (UTC) · Shift+Space 한/A',
@@ -66,7 +68,8 @@ const _strings = {
     'choose': '누가 답할까요?',
     'builtin': '이 기계의 모델',
     'gateway': '외부 API (게이트웨이)',
-    'hint_home': '↑ ↓ 로 고르고 Enter 로 시작 · T 시간대',
+    'hint_home': '↑ ↓ 로 고르고 Enter 로 시작 · T 시간대 · L 언어/Language',
+    'lang_failed': '언어를 저장하지 못했습니다: %s',
     'tz_title': '어디에 계세요?',
     'tz_sub': '나라나 도시(서울, 독일, 뉴욕) 또는 오프셋(+9)을 입력하세요',
     'tz_hint': '입력해서 찾기 · ↑ ↓ 고르기 · Enter 정하기 · Esc 건너뛰기(UTC) · Shift+Space 한/A',
@@ -101,6 +104,9 @@ const _strings = {
   },
 };
 
+// Each in its own words: whoever is asked may read only one of them.
+const _languages = [('ko', '한국어'), ('en', 'English')];
+
 void main() {
   const target = String.fromEnvironment('LLMOS_API', defaultValue: 'unix:/tmp/llmos.sock');
   runApp(LlmOsApp(api: Api(target)));
@@ -125,6 +131,14 @@ class _LlmOsAppState extends State<LlmOsApp> {
   static const _keys = BasicMessageChannel<String>('llmos/key', StringCodec());
 
   String lang = 'en';
+  // The language screen (docs/language.ko.md 2절): before anything else but
+  // the API key when none is chosen yet, or L on the home screen. Until the
+  // machine has said whether to ask, there is no first screen to type at.
+  String? chosen;
+  bool langKnown = false;
+  bool langAsk = false;
+  int langChoice = 0;
+  String? langNote;
   Status status = Status.offline('starting');
   bool home = true;
   // The time zone screen (docs/timezone.ko.md 2절): after the backend is
@@ -171,10 +185,33 @@ class _LlmOsAppState extends State<LlmOsApp> {
     });
     _refresh();
     _loadZones();
+    _loadLanguage();
     poll = Timer.periodic(const Duration(seconds: 2), (_) => _refresh());
   }
 
+  Future<void> _loadLanguage() async {
+    final r = await widget.api.language();
+    if (r == null || !mounted || langKnown) return;
+    final (asks, l) = r;
+    setState(() {
+      langKnown = true;
+      if (_strings.containsKey(l)) {
+        _useLanguage(l!);
+      } else {
+        langAsk = asks;
+      }
+    });
+  }
+
+  // Korean: what is typed next, a place or a message, is most likely Hangul.
+  void _useLanguage(String l) {
+    lang = chosen = l;
+    ime.commit();
+    hangul = l == 'ko';
+  }
+
   Future<void> _refresh() async {
+    if (!langKnown) _loadLanguage();
     final s = await widget.api.status();
     final a = s.state == 'offline' ? apps : await widget.api.apps();
     if (!mounted) return;
@@ -217,7 +254,39 @@ class _LlmOsAppState extends State<LlmOsApp> {
     final kind = m.substring(0, 2), v = m.substring(2);
     if (kind == 'a:') return _onKeyCard(v);
     if (keyCard != null || keyRenew) return setState(() => _keyCardKey(kind, v));
+    if (!langKnown) return;
+    if (langAsk) return setState(() => _langKey(kind, v));
     setState(() => picking ? _tzKey(kind, v) : (home ? _homeKey(kind, v) : _chatKey(kind, v)));
+  }
+
+  // --------------------------------------------------------------- language
+
+  void _langKey(String kind, String v) {
+    if (kind == 'c:') {
+      final i = int.tryParse(v);
+      if (i != null && i >= 1 && i <= _languages.length) _setLanguage(_languages[i - 1].$1);
+      return;
+    }
+    switch (v) {
+      case 'Down' || 'Tab':
+        langChoice = (langChoice + 1) % _languages.length;
+      case 'Up':
+        langChoice = (langChoice + _languages.length - 1) % _languages.length;
+      case 'Enter':
+        _setLanguage(_languages[langChoice].$1);
+      case 'Escape':
+        if (chosen != null) langAsk = false;
+    }
+  }
+
+  void _setLanguage(String l) {
+    _useLanguage(l);
+    langAsk = false;
+    langNote = null;
+    widget.api.setLanguage(l).then((err) {
+      print('language $l${err == null ? '' : ' ($err)'}');
+      if (err != null && mounted) setState(() => langNote = t('lang_failed').replaceFirst('%s', err));
+    });
   }
 
   // ---------------------------------------------------------------- API key
@@ -268,6 +337,9 @@ class _LlmOsAppState extends State<LlmOsApp> {
       if (v == 'Enter') choice < 2 ? _start() : _openApp(screenApps[choice - 2]);
     } else if ((v == 't' || v == 'T') && zones.isNotEmpty) {
       _openPicker();
+    } else if (v == 'l' || v == 'L') {
+      langAsk = true;
+      langChoice = _languages.indexWhere((l) => l.$1 == (chosen ?? lang));
     } else {
       final i = int.tryParse(v);
       if (i != null && i >= 1 && i <= n) {
@@ -473,7 +545,7 @@ class _LlmOsAppState extends State<LlmOsApp> {
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
               _bar(),
-              Expanded(child: keyCard != null || keyRenew ? _key() : picking ? _picker() : (home ? _home() : _chat())),
+              Expanded(child: keyCard != null || keyRenew ? _key() : !langKnown ? const SizedBox() : langAsk ? _language() : picking ? _picker() : (home ? _home() : _chat())),
               _footer(),
             ],
           ),
@@ -524,7 +596,7 @@ class _LlmOsAppState extends State<LlmOsApp> {
   Widget _footer() => Container(
         color: _panel,
         padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 6),
-        child: Text(keyRenew ? t('key_new_hint') : keyCard != null ? t('key_hint') : picking ? t('tz_hint') : (home ? t('hint_home') : t('hint_chat')),
+        child: Text(keyRenew ? t('key_new_hint') : keyCard != null ? _both('key_hint') : !langKnown ? '' : langAsk ? '↑ ↓ · 1 2 · Enter' : picking ? t('tz_hint') : (home ? t('hint_home') : t('hint_chat')),
             style: const TextStyle(color: _dim, fontSize: 13)),
       );
 
@@ -564,10 +636,6 @@ class _LlmOsAppState extends State<LlmOsApp> {
         width: 560,
         child: Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.stretch, children: [
           Text(t('choose'), style: const TextStyle(fontSize: 26, fontWeight: FontWeight.w700)),
-          const SizedBox(height: 4),
-          // The other language's line, until the conversation picks one.
-          Text(lang == 'ko' ? 'Who should answer?' : '누가 답할까요?',
-              style: const TextStyle(color: _dim, fontSize: 14)),
           const SizedBox(height: 24),
           option(0, t('builtin'), sub('builtin')),
           option(1, t('gateway'), sub('gateway')),
@@ -579,28 +647,59 @@ class _LlmOsAppState extends State<LlmOsApp> {
           ],
           if (home && note != null && choice >= 2)
             Text(note!, style: const TextStyle(color: _err, fontSize: 13)),
+          if (langNote != null) Text(langNote!, style: const TextStyle(color: _err, fontSize: 13)),
         ]),
       ),
     );
   }
 
+  Widget _language() => Center(
+        child: SizedBox(
+          width: 480,
+          child: Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+            for (final (i, (_, name)) in _languages.indexed)
+              Container(
+                margin: const EdgeInsets.symmetric(vertical: 10),
+                padding: const EdgeInsets.symmetric(horizontal: 28, vertical: 26),
+                decoration: BoxDecoration(
+                  color: langChoice == i ? _user : _panel,
+                  border: Border.all(color: langChoice == i ? _accent : const Color(0xFF243040), width: 2),
+                  borderRadius: BorderRadius.circular(8),
+                ),
+                child: Row(children: [
+                  Text('${i + 1}',
+                      style: TextStyle(
+                          color: langChoice == i ? _accent : _dim, fontWeight: FontWeight.w700, fontSize: 24)),
+                  const SizedBox(width: 28),
+                  Text(name, style: const TextStyle(fontSize: 40, fontWeight: FontWeight.w700)),
+                ]),
+              ),
+          ]),
+        ),
+      );
+
+  // The page with the key comes before the language is chosen: both then.
+  String _both(String k, [String sep = '  ·  ']) =>
+      chosen == null ? '${_strings['ko']![k]}$sep${_strings['en']![k]}' : t(k);
+
   Widget _key() {
     final key = keyCard?.key;
-    Widget text(String s) => Padding(
-          padding: const EdgeInsets.only(bottom: 14),
-          child: Text(s, style: const TextStyle(fontSize: 16)),
+    final two = chosen == null;
+    Widget text(String k) => Padding(
+          padding: EdgeInsets.only(bottom: two ? 10 : 14),
+          child: Text(_both(k, '\n'), style: TextStyle(fontSize: two ? 14 : 16)),
         );
     return Center(
       child: SizedBox(
         width: 640,
         child: Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.stretch, children: [
-          Text(t(keyRenew ? 'key_new_title' : key == null ? 'key_none_title' : 'key_title'),
-              style: const TextStyle(fontSize: 26, fontWeight: FontWeight.w700)),
+          Text(_both(keyRenew ? 'key_new_title' : key == null ? 'key_none_title' : 'key_title', '\n'),
+              style: TextStyle(fontSize: two ? 22 : 26, fontWeight: FontWeight.w700)),
           const SizedBox(height: 16),
           if (keyRenew)
-            text(t('key_new'))
+            text('key_new')
           else if (key == null)
-            text(t('key_none'))
+            text('key_none')
           else ...[
             Container(
               padding: const EdgeInsets.symmetric(vertical: 18),
@@ -613,14 +712,14 @@ class _LlmOsAppState extends State<LlmOsApp> {
               ),
               child: Text(key, style: const TextStyle(fontSize: 34, fontWeight: FontWeight.w700, letterSpacing: 2)),
             ),
-            text(t('key_open')),
+            text('key_open'),
             for (final a in addresses)
               Padding(
                 padding: const EdgeInsets.only(bottom: 14),
                 child: Text(a, style: const TextStyle(fontSize: 20, color: _accent)),
               ),
-            text(t(keyCard!.onDisk ? 'key_disk' : 'key_memory')),
-            Text(t('key_again'), style: const TextStyle(color: _dim, fontSize: 14)),
+            text(keyCard!.onDisk ? 'key_disk' : 'key_memory'),
+            Text(_both('key_again', '\n'), style: const TextStyle(color: _dim, fontSize: 14)),
           ],
         ]),
       ),

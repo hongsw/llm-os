@@ -23,7 +23,8 @@ Scenarios (default: all, WORKERS at a time):
   headless     no framebuffer: the key goes nowhere, not to the serial port
   given        an image with API_KEY=: that key, nothing shown
   open         an image as mkusb.sh makes it today: no key asked for
-  flutter      the Flutter screen shows it (compare flutter-*.png by eye with
+  flutter      the Flutter screen shows it, in both languages, before it asks for
+               one (compare flutter-*.png by eye with
                flutter.key, which is read from the data disk)
   flutter-norandom   the Flutter screen says why there is none
 
@@ -324,13 +325,17 @@ def disk_key(p):
     return debugfs(p, "cat /llmos/api_key").strip()
 
 
+ASKED = r"1, 2 \+ Enter"  # the language, the first question after the key's page
 NEXT = r"Where are you\?|Type 1 or 2"
 
 
 def to_chat(vm):
-    """Enter on the key's page, then the time zone, to the chat."""
+    """Enter on the key's page, then English and the time zone, to the chat."""
     at = vm.mark()
     vm.type("\n")
+    vm.wait(ASKED, start=at)
+    at = vm.mark()
+    vm.type("2\n")
     vm.wait(NEXT, start=at)
     at = vm.mark()
     vm.type("\n")
@@ -385,11 +390,11 @@ def s_disk(port):
         first = vm.key_shown("1-key")
         check("stays the same after a restart" in vm.screen(), "says that it is kept")
         vm.shut_until(first)
-        # The console asks for a backend first here: the API, never answered.
+        # The console asks for a backend too here: the API, never answered.
         at = vm.mark()
         vm.type("\n")
-        vm.wait(NEXT, start=at)
-        for line, then in [("1", r"API base URL"), ("http://10.0.2.2:9/v1", r"API key \("), ("", r"Type y"),
+        vm.wait(ASKED, start=at)
+        for line, then in [("2", r"Type 1 or 2"), ("1", r"API base URL"), ("http://10.0.2.2:9/v1", r"API key \("), ("", r"Type y"),
                            ("y", r"Model name"), ("m", r"Where are you"), ("", r"/key new[^\n]*\n\n> ")]:
             at = vm.mark()
             vm.serial(line + "\n")
@@ -500,7 +505,7 @@ def s_headless(port):
     vm = Vm("headless", 1, MADE["auto-data"], port, d := disk("headless"), vga="none")
     try:
         vm.wait(r"LLMOS api_key +made at boot  kept=disk[^\n]*\n?[^\n]*NO SCREEN")
-        vm.wait(r"Type 1 or 2")
+        vm.wait(ASKED)
         time.sleep(1 * SLOW)
         key = disk_key(d)
         check(re.fullmatch(KEY, key), "a key on the disk")
@@ -514,7 +519,7 @@ def s_headless(port):
 def s_given(port):
     vm = Vm("given", 1, MADE["given"], port)
     try:
-        vm.wait(NEXT)
+        vm.wait(ASKED)
         vm.shut_until(GIVEN)
         check("LLMOS api_key" not in vm.text(), "nothing about a key")
         check("API KEY OF" not in vm.screen("1-first-screen"), "nothing shown")
@@ -526,7 +531,7 @@ def s_given(port):
 def s_open(port):
     vm = Vm("open", 1, MADE["open"], port)
     try:
-        vm.wait(NEXT)
+        vm.wait(ASKED)
         check(vm.get("/v1/llmos/tools")[0] == 200, "open, as today")
         check("LLMOS api_key" not in vm.text(), "nothing about a key")
     finally:
@@ -545,7 +550,9 @@ def s_flutter(port):
         vm.shut_until(first)
         vm.type("\n")
         time.sleep(1 * SLOW)
-        vm.shot("2-after-enter")
+        vm.shot("2-after-enter")  # the language
+        vm.type("2")
+        time.sleep(1 * SLOW)
         vm.type("1")  # the built-in engine, then the time zone (Esc: UTC), then the chat
         time.sleep(3 * SLOW)
         vm.cmd("sendkey esc")

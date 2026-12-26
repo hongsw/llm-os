@@ -7,7 +7,7 @@
 llm-os is the chat at the OS level. The HTML page at `/` is one client, the text console on the machine's own screen is another ([console.md](console.md)), voice comes later, and any OpenAI-compatible client talks to the same `/v1/chat/completions`. So the language of the conversation is decided by the machine, from **what the person says**:
 
 - not from the browser locale (a voice client has none; a borrowed laptop has the wrong one),
-- not from a language menu (the person should not have to configure a computer to be understood).
+- not from a menu (the person should not have to configure a computer to be understood). The machine's own screen does ask for Korean or English once, on the first boot, because its first screens come before anybody has said anything. That choice is where the screens start, not the language of a conversation ([language.ko.md](language.ko.md)).
 
 Concretely:
 
@@ -16,7 +16,7 @@ Concretely:
 3. **Per conversation, and it can change.** If the person switches to English, the conversation follows. A message that says nothing about language ("ok", "👋", "42") keeps the current one. "New chat" starts a conversation whose language is decided anew by its first message; the labels stay as they are until then.
 4. **English by default**, and English labels for any language that has no table yet. The reply follows the detected language even then.
 
-The console follows the same rules: it greets with `hi.`, and its prompts switch to Korean when the person writes Korean (`LlmOs.Console`, same `en`/`ko` keys).
+The machine's own screens, the console and the Flutter screen, start in the chosen language and then follow the same rules: they switch when the person writes the other one (`LlmOs.Console`, same `en`/`ko` keys). The switch is not saved; the next boot starts in the chosen language again. A conversation that has shown no language yet has the chosen one in `x-llmos-lang`, or `en`.
 
 ## How it works
 
@@ -87,7 +87,7 @@ Not checked: whether the 0.5B model would answer in Korean without the hint (it 
 llm-os는 OS 수준에서 대화를 제공한다. `/`의 HTML 페이지와 머신 화면의 텍스트 콘솔([console.md](console.md))이 각각 클라이언트 하나이고, 음성은 나중에 붙으며, OpenAI 호환 클라이언트도 모두 같은 `/v1/chat/completions`로 말한다. 그래서 대화 언어는 머신이 **사람이 하는 말**로 정한다.
 
 - 브라우저 로캘로 정하지 않는다(음성 클라이언트에는 로캘이 없고, 빌린 노트북은 로캘이 틀린다).
-- 언어 메뉴로 정하지 않는다(알아듣게 하려고 컴퓨터를 설정하게 해서는 안 된다).
+- 메뉴로 정하지 않는다(알아듣게 하려고 컴퓨터를 설정하게 해서는 안 된다). 다만 머신 자신의 화면은 첫 부팅에 한국어와 영어 중 하나를 한 번 묻는다. 아무도 말하기 전에 첫 화면이 나오기 때문이다. 이것은 화면이 시작하는 언어일 뿐 대화의 언어가 아니다([language.ko.md](language.ko.md)).
 
 구체적으로:
 
@@ -96,7 +96,7 @@ llm-os는 OS 수준에서 대화를 제공한다. `/`의 HTML 페이지와 머�
 3. **대화마다 정하고, 바뀔 수 있다.** 영어로 바꿔 말하면 대화도 따라간다. 언어를 말해 주지 않는 메시지("ok", "👋", "42")는 지금 언어를 유지한다. "새 대화"는 첫 메시지로 언어를 다시 정한다. 그때까지 라벨은 그대로 둔다.
 4. **기본은 영어.** 표가 아직 없는 언어는 라벨이 영어다. 답은 그래도 감지한 언어를 따른다.
 
-콘솔도 같은 규칙을 따른다. `hi.`로 인사하고, 사람이 한국어로 쓰면 안내 문구도 한국어로 바뀐다(`LlmOs.Console`, 같은 `en`/`ko` 키).
+머신 자신의 화면(콘솔과 Flutter)은 고른 언어로 시작하고, 그 뒤에는 같은 규칙을 따라 사람이 다른 언어로 쓰면 바뀐다(`LlmOs.Console`, 같은 `en`/`ko` 키). 바뀐 언어는 저장하지 않으므로 다음 부팅은 다시 고른 언어로 시작한다. 아직 언어가 드러나지 않은 대화의 `x-llmos-lang`은 고른 언어이고, 고르지 않았으면 `en`이다.
 
 ## 동작 방식
 

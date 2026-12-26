@@ -14,30 +14,33 @@ Windows / VirtualBox 7.2 small-model validation: see [docs/virtualbox.md](docs/v
 
 ## 첫 화면
 
-언어를 고르는 메뉴는 없다. 화면은 영어로 시작하고, 사람이 쓰는 말(영어 또는 한국어)을 따라 바뀐다.
+첫 부팅에 한국어와 영어 중 하나를 고른다. 데이터 디스크가 있으면 저장하고, 없으면 부팅마다 묻는다. 첫 화면에서 L을 누르면 다시 고른다. 채팅에서 쓰는 말이 바뀌면 화면도 따라 바뀐다.
 
 <p align="center"><a href="docs/images/first-1-boot-logo.png"><img src="docs/images/first-1-boot-logo.png" width="100%" alt="부팅 화면: 글자로 그린 llm-os 로고, 'boot straight into an LLM' 문구, 버전 v0.4.0-dev, init 로그 네 줄"></a><br>
 <sub><b>1. 부팅.</b> 로고와 기계가 시작하는 것들이 나온다.</sub></p>
 
-<p align="center"><a href="docs/images/first-2-screen-en.png"><img src="docs/images/first-2-screen-en.png" width="100%" alt="영어 첫 화면: 'Who should answer?' 아래에 한국어로 '누가 답할까요?', 선택지는 Model on this machine과 External API (gateway)"></a><br>
-<sub><b>2. 첫 화면, 영어.</b> 부팅하면 늘 여기서 시작한다. 이 기계의 모델과 외부 API 중 누가 답할지 고른다.</sub></p>
+<p align="center"><a href="docs/images/first-2-language.png"><img src="docs/images/first-2-language.png" width="100%" alt="언어 화면: 큰 글씨의 선택지 둘, 1 한국어와 2 English"></a><br>
+<sub><b>2. 언어.</b> 첫 부팅에 한 번 묻는다. 화살표와 Enter, 또는 1과 2로 고른다.</sub></p>
 
-<p align="center"><a href="docs/images/first-2-screen-ko.png"><img src="docs/images/first-2-screen-ko.png" width="100%" alt="한국어 첫 화면: '누가 답할까요?' 아래에 영어로 'Who should answer?', 선택지는 이 기계의 모델과 외부 API (게이트웨이)"></a><br>
-<sub><b>2. 첫 화면, 한국어.</b> 한국어로 말을 건 뒤의 같은 화면이다.</sub></p>
+<p align="center"><a href="docs/images/first-3-screen-en.png"><img src="docs/images/first-3-screen-en.png" width="100%" alt="영어 첫 화면: 'Who should answer?', 선택지는 Model on this machine과 External API (gateway)"></a><br>
+<sub><b>3. 첫 화면, 영어.</b> 다음 부팅부터는 여기서 시작한다. 이 기계의 모델과 외부 API 중 누가 답할지 고른다.</sub></p>
 
-<p align="center"><a href="docs/images/first-3-time-zone-en.png"><img src="docs/images/first-3-time-zone-en.png" width="100%" alt="영어 시간대 화면: 'Where are you?', 검색 칸, UTC 오프셋과 현지 시각이 붙은 지역 목록"></a><br>
-<sub><b>3. 시간대, 영어.</b> 첫 부팅에 한 번 묻는다. 목록에서 고르거나 나라, 도시, 오프셋을 입력한다.</sub></p>
+<p align="center"><a href="docs/images/first-3-screen-ko.png"><img src="docs/images/first-3-screen-ko.png" width="100%" alt="한국어 첫 화면: '누가 답할까요?', 선택지는 이 기계의 모델과 외부 API (게이트웨이)"></a><br>
+<sub><b>3. 첫 화면, 한국어.</b> 한국어를 골랐을 때의 같은 화면이다.</sub></p>
 
-<p align="center"><a href="docs/images/first-3-time-zone-ko.png"><img src="docs/images/first-3-time-zone-ko.png" width="100%" alt="한국어 시간대 화면: '어디에 계세요?', 검색 칸에 서울을 입력해 Asia/Seoul, UTC+09:00 하나가 나온 모습"></a><br>
-<sub><b>3. 시간대, 한국어.</b> 서울을 입력하면 바로 찾는다. 첫 화면에서 T를 누르면 다시 고를 수 있다.</sub></p>
+<p align="center"><a href="docs/images/first-4-time-zone-en.png"><img src="docs/images/first-4-time-zone-en.png" width="100%" alt="영어 시간대 화면: 'Where are you?', 검색 칸, UTC 오프셋과 현지 시각이 붙은 지역 목록"></a><br>
+<sub><b>4. 시간대, 영어.</b> 첫 부팅에 한 번 묻는다. 목록에서 고르거나 나라, 도시, 오프셋을 입력한다.</sub></p>
 
-<p align="center"><a href="docs/images/first-4-chat-en.png"><img src="docs/images/first-4-chat-en.png" width="100%" alt="영어 채팅: 'What is the capital of France?'라는 질문과 모델의 답, 위쪽 줄에 현지 시각과 Asia/Seoul"></a><br>
-<sub><b>4. 대화, 영어.</b> 영어로 물으면 답과 화면 글자가 영어로 나온다.</sub></p>
+<p align="center"><a href="docs/images/first-4-time-zone-ko.png"><img src="docs/images/first-4-time-zone-ko.png" width="100%" alt="한국어 시간대 화면: '어디에 계세요?', 검색 칸에 서울을 입력해 Asia/Seoul, UTC+09:00 하나가 나온 모습"></a><br>
+<sub><b>4. 시간대, 한국어.</b> 서울을 입력하면 바로 찾는다. 첫 화면에서 T를 누르면 다시 고를 수 있다.</sub></p>
 
-<p align="center"><a href="docs/images/first-4-chat-ko.png"><img src="docs/images/first-4-chat-ko.png" width="100%" alt="한국어 채팅: '안녕하세요'라는 말과 모델의 한국어 답, 화면 글자도 한국어"></a><br>
-<sub><b>4. 대화, 한국어.</b> 한국어로 쓰면(Shift+Space로 한/영 전환) 답과 화면 글자가 한국어로 바뀐다.</sub></p>
+<p align="center"><a href="docs/images/first-5-chat-en.png"><img src="docs/images/first-5-chat-en.png" width="100%" alt="영어 채팅: 'What is the capital of France?'라는 질문과 모델의 답, 위쪽 줄에 현지 시각과 Asia/Seoul"></a><br>
+<sub><b>5. 대화, 영어.</b> 영어로 물으면 답과 화면 글자가 영어로 나온다.</sub></p>
 
-<sub>main `f620204`를 QEMU에서 부팅해 찍은 화면, 2026-12-26, 내장 Qwen2.5-0.5B. 800x600 화면을 두 배로 키웠고 그 밖에는 고치지 않았다. 네트워크 카드 없이 부팅했다. 다시 찍기: [`scripts/readme-screens.py`](scripts/readme-screens.py).</sub>
+<p align="center"><a href="docs/images/first-5-chat-ko.png"><img src="docs/images/first-5-chat-ko.png" width="100%" alt="한국어 채팅: '안녕하세요'라는 말과 모델의 한국어 답, 화면 글자도 한국어"></a><br>
+<sub><b>5. 대화, 한국어.</b> 한국어를 고르면 한글 입력이 처음부터 켜져 있다. Shift+Space로 한/영을 바꾼다.</sub></p>
+
+<sub>언어 화면을 넣은 main을 QEMU에서 부팅해 찍은 화면, 2026-12-26, 내장 Qwen2.5-0.5B. 800x600 화면을 두 배로 키웠고 그 밖에는 고치지 않았다. 네트워크 카드 없이 부팅했다. 다시 찍기: [`scripts/readme-screens.py`](scripts/readme-screens.py).</sub>
 
 ## Microkit AtomVM 프로세스 복구 실증
 

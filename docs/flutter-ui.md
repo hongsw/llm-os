@@ -92,7 +92,7 @@ Flutter 화면은 **다른 모든 클라이언트와 같은 HTTP API의 클라�
 | 상태(누가 답하나, 모델 준비 여부) | `GET /v1/llmos/status` → `engine.status`(`loading`/`ready`/`error`), `engine.model.name`, `engine.model.engine`(`gateway`면 외부 API), `engine.model.upstream` | 기존 |
 | 대화 | `POST /v1/chat/completions` `{"messages": [...], "stream": true}` → SSE `data: {choices[0].delta.content}` … `data: [DONE]`, 응답 헤더 `x-llmos-lang` | 기존 |
 | 중지 | 연결을 닫는다. 서버가 생성을 멈춘다(`LlmOs.Engine.cancel`) | 기존 |
-| 백엔드 선택 읽기 | `GET /v1/llmos/setup` → `{"needed", "configured_by": "cmdline"\|"saved"\|null, "current": {"backend","upstream","model","lang","tz"}, "has_api_key", "models": [...], "timezones": [...]}`. API 키는 돌려주지 않는다. 시간대(`tz`, `timezones`)는 [timezone](timezone.ko.md) | 이 PR. item 602 워커와 맞춘 모양 |
+| 백엔드 선택 읽기 | `GET /v1/llmos/setup` → `{"needed", "configured_by": "cmdline"\|"saved"\|null, "current": {"backend","upstream","model","lang","tz"}, "has_api_key", "models": [...], "timezones": [...], "lang"}`. API 키는 돌려주지 않는다. 시간대(`tz`, `timezones`)는 [timezone](timezone.ko.md), 첫 화면의 언어(`lang`)는 [language](language.ko.md) | 이 PR. item 602 워커와 맞춘 모양 |
 | 백엔드 선택 저장·전환 | `POST /v1/llmos/setup` `{"backend": "builtin", "model"?}` 또는 `{"backend": "gateway", "upstream", "model"?, "api_key"?, "lang"?}` → 200 `{"saved", "applies": "now", "current"}`. 400 잘못된 값(또는 데이터 볼륨 없이 `api_key`), 403 네트워크에서, 또는 로컬이라도 새 주소나 키를 admin token 없이, 503 감사 줄을 못 씀, 409 커널 명령줄이 정함 | 이 PR. `LlmOs.Setup.change/3`과 `LlmOs.Application.apply_backend/0`을 그대로 쓴다. 콘솔 첫 화면과 같은 `setup.json`이라 한쪽에서 고른 것이 다른 쪽과 다음 부팅에 그대로 보인다 |
 
 연결 방법은 **Unix 소켓 `/tmp/llmos.sock`**이다. `127.0.0.1:8080`이 아닌 이유:

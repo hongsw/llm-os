@@ -10,11 +10,11 @@ framebuffer) and drives the text console through both of its inputs:
 
 and takes QEMU monitor screendumps of the 800x600 framebuffer on the way.
 
-Boot 1 (fresh copy of the data disk): first screen -> "2" on the keyboard
-(local model) -> time zone -> a question typed on the keyboard -> "안녕하세요" on the serial
+Boot 1 (fresh copy of the data disk): language -> "2" on the keyboard (English)
+-> "2" (local model) -> time zone -> a question typed on the keyboard -> "안녕하세요" on the serial
 console (language follows) -> /setup -> "1" (external API) with URL, API key
-and model -> a question to the API. Boot 2 (same disk): straight to the chat
-with the saved API, a question on the keyboard.
+and model -> a question to the API. Boot 2 (same disk): straight to the chat,
+in English again (what was typed is no choice), with the saved API, a question on the keyboard.
 
 The external API is a second llm-os (built-in 0.5B) booted with an API key,
 so the key path is checked end to end; UPSTREAM=stub uses
@@ -221,10 +221,14 @@ def main():
         vm.wait(r"\[init\] init ", 90)
         time.sleep(1.5)
         m.shot("1-boot-screen")
-        vm.wait(r"Type 1 or 2", 180)
+        vm.wait(r"1, 2 \+ Enter", 180)
         results["first_screen_s"] = round(time.time() - t0, 1)
         kb = re.search(r"LLMOS keyboard\s+(.*)", vm.text())
         results["keyboard"] = kb.group(1).strip() if kb else "?"
+        m.shot("2-language")
+        at = vm.mark()
+        m.type("2\n")
+        vm.wait(r"Type 1 or 2", 30, at)
         m.shot("2-first-screen")
 
         # Keyboard: 2 = local model.
@@ -281,7 +285,7 @@ def main():
                 os.path.join(OUT, "boot2.log"))
         m = Monitor(mon)
         vm.wait(r"Answering with|대답하는 쪽", 180)
-        results["second_boot_first_screen"] = "Type 1 or 2" in vm.text()
+        results["second_boot_first_screen"] = bool(re.search(r"Type 1 or 2|1, 2 \+ Enter|대답하는 쪽", vm.text()))
         vm.wait(r"\n> ", 30)
         m.shot("7-second-boot")
         at = vm.mark()

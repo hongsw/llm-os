@@ -5,13 +5,14 @@ The first-boot time zone (docs/timezone.ko.md) in a real guest, across a
 reboot. Makes a fresh data volume (scripts/mkconfig-volume.sh), starts a
 small OpenAI-compatible upstream on the host that records what it is sent,
 and boots the image twice with scripts/run.sh in gateway mode
-(llmos.upstream=, so the first screen asks only for the time zone):
+(llmos.upstream=, so the first screens ask only for language and time zone):
 
-  boot 1  waits for the time zone question on the serial console, types
+  boot 1  chooses the language of <place> on the serial console, waits for the
+          time zone question in it, types
           <place> (default 서울) and Enter, reads GET /v1/llmos/setup, sends
           one chat request through the guest and keeps the system message the
           upstream received.
-  boot 2  same volume: the question must not come back, the chat intro shows
+  boot 2  same volume: neither question comes back, the chat intro shows
           the local time, GET still has the zone, and the upstream again gets
           the current-time line.
 
@@ -29,6 +30,8 @@ PORT = os.environ.get("HTTP_PORT", "18080")
 UP_PORT = int(os.environ.get("UPSTREAM_PORT", "18384"))
 HOLD = float(os.environ.get("HOLD", "0"))  # seconds to keep each guest up before switching it off
 PLACE = sys.argv[1] if len(sys.argv) > 1 else "서울"
+LANG = "ko" if re.search("[가-힣]", PLACE) else "en"
+LANG_ASKED = r"1, 2 \+ Enter"
 SEEN = []
 
 
@@ -97,7 +100,12 @@ def boot(volume, n):
     row = {"boot": n}
     try:
         row["listening"] = wait(r"LLMOS listening", 120)
-        # The chat prompt or the time zone question, whichever comes.
+        # The chat prompt or a question, whichever comes.
+        wait(LANG_ASKED + r"|Where are you\?|어디에 계세요\?|Local time:|현지 시각:", 30)
+        row["asked_language"] = any(re.search(LANG_ASKED, l) for l in log)
+        if row["asked_language"]:
+            vm.stdin.write(b"1\r" if LANG == "ko" else b"2\r")
+            vm.stdin.flush()
         wait(r"Where are you\?|어디에 계세요\?|Local time:|현지 시각:", 30)
         time.sleep(1)
         row["asked"] = any(re.search(r"Where are you\?|어디에 계세요\?", l) for l in log)
@@ -110,6 +118,7 @@ def boot(volume, n):
         row["local_line"] = next((l.strip() for l in log if re.search(r"Local time: |현지 시각: ", l)), None)
         setup = get("/v1/llmos/setup")
         row["setup_current"] = setup.get("current")
+        row["setup_lang"] = setup.get("lang")
         row["setup_configured_by"] = setup.get("configured_by")
         row["timezones"] = len(setup.get("timezones") or [])
         row["model_system"] = chat()
@@ -142,7 +151,9 @@ def main():
         print(json.dumps(r, ensure_ascii=False), flush=True)
     first, second = rows
     tz = (first.get("setup_current") or {}).get("tz")
-    ok = (first.get("asked") and tz and not second.get("asked")
+    ok = (first.get("asked_language") and not second.get("asked_language")
+          and first.get("setup_lang") == second.get("setup_lang") == LANG
+          and first.get("asked") and tz and not second.get("asked")
           and (second.get("setup_current") or {}).get("tz") == tz
           and second.get("local_line") and tz in (second.get("model_system") or ""))
     print("kernel=%s place=%s tz=%s %s" % (os.environ.get("KERNEL", "asterinas"), PLACE, tz, "ok" if ok else "FAILED"))

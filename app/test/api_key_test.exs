@@ -309,7 +309,7 @@ defmodule LlmOs.ApiKeyTest do
     boot()
     key = ApiKey.reveal()
     setup = Path.join(c.data, "llmos/setup.json")
-    assert LlmOs.Setup.put_tz("Asia/Seoul") == :ok
+    assert LlmOs.Setup.put(%{"tz" => "Asia/Seoul"}) == :ok
     assert File.read!(c.kept) == key <> "\n"
 
     saved = File.read!(setup)

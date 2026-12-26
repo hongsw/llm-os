@@ -332,7 +332,7 @@ defmodule LlmOs.SetupApprovalTest do
       @tag torn: {file, now, left}
       test "in the middle of writing #{file} (#{left}): the choice #{now}", %{torn: {file, now, left}} do
         at_a()
-        :ok = Setup.put_tz("Asia/Seoul")
+        :ok = Setup.put(%{"tz" => "Asia/Seoul"})
         before = File.read!(Setup.path())
         {:ok, plan} = Setup.plan(gateway(@b), @key2)
         steps = Setup.steps(plan, {"admin", %{"method" => "secret"}})
