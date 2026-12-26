@@ -106,10 +106,13 @@ GRUB 메뉴(기본 5초 뒤 0번):
 ```sh
 scripts/build.sh all                      # 또는 initramfs만 + 릴리스 커널
 scripts/fetch-model.sh 0.5b
-scripts/mkusb.sh                          # build/usb/llmos-usb.iso
+API_KEY=usb-test scripts/mkusb.sh         # build/usb/llmos-usb.iso, 시험용 키
+export API_KEY=usb-test                   # 아래 시험이 같은 키로 요청한다
 FIRMWARE=uefi scripts/usb-boot-test.py build/usb/llmos-usb.iso 3
 FIRMWARE=bios scripts/usb-boot-test.py build/usb/llmos-usb.iso 1
 ```
+
+키를 주지 않고 만들면 기계가 부팅 때 키를 만들어 화면에만 보여 준다. 화면이 없는 기계는 `API_KEY=`를 꼭 준다. 고르는 법은 [first-boot-key](first-boot-key.ko.md) 13절, 실물에서 볼 순서는 [first-boot-key-pc-check](first-boot-key-pc-check.ko.md)에 있다.
 
 ### QEMU 확인 결과 (2026-12-18, **확인**)
 

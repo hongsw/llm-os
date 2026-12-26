@@ -72,7 +72,7 @@ Answers stream as they are generated, followed by `(N tokens, X tok/s)` (built-i
 
 ## The machine's API key
 
-Only with `llmos.api_key_auto=1` ([first-boot-key](first-boot-key.ko.md)): a machine that was given no key for its network API makes one, and the boot that made it starts with a page that shows the key and the address to open, until Enter.
+Only with `llmos.api_key_auto=1`, which `mkusb.sh` images have unless made with `API_KEY=` or `NO_KEY=1` ([first-boot-key](first-boot-key.ko.md)): a machine that was given no key for its network API makes one, and the boot that made it starts with a page that shows the key and the address to open, until Enter.
 
 - `/key` shows it again. `/key new` asks, then makes another; the old one is refused at once.
 - The key is drawn on the machine's own screen (`/dev/tty1`, `LlmOs.KeyScreen`) and never written to stdout, so it is not on the serial line or in its log. `/key` typed on the serial line also shows it on the screen only. Without a framebuffer it is shown nowhere.
