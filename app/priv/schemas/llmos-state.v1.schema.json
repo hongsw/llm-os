@@ -2,7 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://github.com/hongsw/llm-os/app/priv/schemas/llmos-state.v1.schema.json",
   "title": "llm-os state on the data disk (llmos-state), v1",
-  "description": "One line of the files where llm-os keeps its audit log and its tasks across reboots: `<data>/llmos/state/audit.jsonl` (and the previous segment `audit.1.jsonl`) and `<data>/llmos/state/tasks.jsonl`. Each file is JSON Lines: one object per line, UTF-8, ending in a newline, appended and synced (fsync) before what it records is acknowledged. HASH CHAIN: `prev` is the SHA-256 (lower-case hex) of the previous line's bytes exactly as stored, without its newline. The first line of `tasks.jsonl` and the first line ever of the audit log have 64 zeros; the first line of a new audit segment has the hash of the last line of the segment before, so the chain runs across rotation. A line that does not match is reported (`integrity`), not repaired. Rules for writing, restoring, rotating and failures: docs/persistence.ko.md. Read by LlmOs.Store at boot.",
+  "description": "One line of the files where llm-os keeps its audit log and its tasks across reboots: `<data>/llmos/state/audit.jsonl` (and the previous segment `audit.1.jsonl`) and `<data>/llmos/state/tasks.jsonl`. Each file is JSON Lines: one object per line, UTF-8, ending in a newline, appended and synced (fsync) before what it records is acknowledged. HASH CHAIN: `prev` is the SHA-256 (lower-case hex) of the previous line's bytes exactly as stored, without its newline. The first line of `tasks.jsonl` and the first line ever of the audit log have 64 zeros; the first line of a new audit segment has the hash of the last line of the segment before, so the chain runs across rotation. A line that does not match is reported (`integrity`), not repaired. Rules for writing, restoring, rotating and failures: docs/persistence.ko.md. Read by LlmOs.Store at boot, and again if it crashes and restarts. ACROSS LINES (not checkable by this schema): `entry.seq` of each audit line is higher than that of the line before, and there is one `boot` entry for each boot, none for a part that restarted while the machine stayed up (docs/persistence.ko.md section 14, specs/tla/Approval.tla NumbersNeverRepeat and OneBootEntryPerBoot).",
   "type": "object",
   "required": ["llmos_state", "kind", "prev"],
   "properties": {
@@ -191,7 +191,7 @@
         "approvals": { "type": "array", "items": { "type": "string" } },
         "tokens": { "type": "integer", "minimum": 0 },
         "last_change_seq": {
-          "description": "Seq of the last audit entry (set or revert) this task counted as a change step; 0 before any. At boot a set or revert entry of this task with a higher seq is counted then (`change_reconciled`).",
+          "description": "Seq of the last audit entry (set or revert) this task counted as a change step; 0 before any. When the record is read back (at boot, or when LlmOs.Task restarts) a set or revert entry of this task with a higher seq is counted then (`change_reconciled`).",
           "type": "integer",
           "minimum": 0
         },

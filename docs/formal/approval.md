@@ -211,3 +211,12 @@ CI에서 돌지 않는 것과 그 이유:
 - 모델이 다루지 않는 것: 시계(만료 판단이 맞는 시각을 쓴다는 것은 가정. 시계가 2026-01-01 전이면 코드가 서명 토큰을 모두 거절한다), 토큰 재사용(승인은 원래 한 번만, `OneApprovalOneRun`).
 - 속성 테스트(`approval_property_test`)에 같은 토큰 종류를 넣었다(구현 PR). `Present` 행동은 진짜로 서명한 `expired`·`other_scope`·`other_target`·`forged` 토큰을 `LlmOs.AdminToken.check/4`에 넣어 거절과 승인 대기 유지를 확인하고, `Approve`는 그 승인에 묶인 `valid` 토큰이 통과한 뒤에만 `take/1`을 부른다. 만료 검사를 지우면 이 시험이 실패한다.
 
+## 11. 부품 하나만 다시 시작 (계약 초안, 2026-12-26)
+
+9절의 `Reboot`은 기계 전체가 꺼졌다 켜지는 것만 다룬다. `LlmOs.Control`만 죽고 감독자가 다시 시작하는 경우를 `Restart`로 더했다. 약속과 고른 방법은 [persistence.ko.md](../persistence.ko.md) 14절에 있다.
+
+- 새 변수 `lines`(번호가 붙은 감사 줄, `boot` 포함), `next`(`Control`이 마지막으로 준 번호), `loaded`(부팅 때 읽은 마지막 번호).
+- `Restart(d)`: 대기 중이거나 승인만 받은 요청은 끊긴다(`cut`). 설정과 스택은 이번 부팅의 감사 항목에서 되살린다. 번호는 로그의 마지막 줄에서 잇고 줄은 쓰지 않는다. `d`는 적용 도중 함께 죽은 요청이다.
+- 새 불변식 `NumbersNeverRepeat`(각 줄의 번호가 앞 줄보다 크다), `OneBootEntryPerBoot`(부팅마다 `boot` 줄 하나). `LogMatchesState`가 말없이 돌아간 설정을 잡는다.
+- `ApprovalRestart.cfg`(대화 2, 주입 1종, 재부팅 1, 재시작 2): 142,080 상태, 위반 없음. `Approval.cfg`와 `Approval3.cfg`는 재시작 0으로 두었고 상태 수가 전과 같다(9,732,096, 13,335,552).
+- 지금 코드에 해당하는 반례: `OldRestartNumbers`(1, 1), `OldRestartBoot`(부팅 한 번에 `boot` 둘), `OldRestartSetting`(변경 하나를 적용하고 다시 시작하면 설정이 로그와 다르다).

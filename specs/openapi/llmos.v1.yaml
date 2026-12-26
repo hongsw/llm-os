@@ -288,7 +288,8 @@ paths:
           description: |
             Unknown, already decided or expired. A reboot drops every
             waiting change (the parked answer is not on disk), so an id from
-            before the reboot is unknown (docs/persistence.ko.md).
+            before the reboot is unknown (docs/persistence.ko.md). So does
+            a restart of `LlmOs.Control` alone (section 14 there).
           content:
             application/json:
               schema:
@@ -307,7 +308,10 @@ paths:
         On the data disk (`<data>/llmos/state/audit.jsonl`, the format in
         `app/priv/schemas/llmos-state.v1.schema.json`): each entry is on
         disk (fsync) before the change it records takes effect, and a
-        reboot keeps it. Every boot writes a `boot` entry. Without a data
+        reboot keeps it. Every boot writes one `boot` entry; a part of the
+        machine that crashes and starts again while the machine stays up
+        writes none, and the log and its numbers go on (section 14 of
+        docs/persistence.ko.md). Without a data
         disk the log is in memory and a reboot starts empty, as before
         (`persistence.mode` says which). docs/persistence.ko.md.
 
@@ -1285,7 +1289,7 @@ components:
         A change of the machine (`set`, `revert`), the verdict of an
         external judge on a task (`external_verdict`, which changes no
         setting: it decides a task, with the admin token), or a boot
-        (`boot`: the setting went back to the defaults, `before` is what it
+        (`boot`, exactly one for each boot of the machine: the setting went back to the defaults, `before` is what it
         was in the last entry before, `after` the defaults; `restored` says
         what was read back from the disk), or a KV compression
         (`kv_compressed`, draft with `llmos-pressure` v1,
@@ -1331,8 +1335,10 @@ components:
           type: integer
           minimum: 1
           description: |
-            From 1, never reused, across reboots while the log is on the
-            data disk (from 1 after every boot without one).
+            From 1, each higher than the one before and never reused:
+            across reboots while the log is on the data disk (from 1 after
+            every boot without one), and within a boot, with or without a
+            disk, also when a part of the machine crashes and starts again.
         at:
           type: integer
           description: Unix time, seconds (the machine's clock).
@@ -1637,12 +1643,14 @@ components:
         restore:
           type: array
           description: |
-            What a reboot changed in this task, oldest first
-            (docs/persistence.ko.md): `approval_lost` (it was waiting for an
+            What a reboot, or a restart of `LlmOs.Control` or `LlmOs.Task`
+            alone, changed in this task, oldest first
+            (docs/persistence.ko.md, section 14 for the restarts):
+            `approval_lost` (it was waiting for an
             approval, or held one not used yet; the parked answer is gone
             and the task is back in `run`), `change_reconciled` (the audit
             log has a change of this task its record did not have yet; it
-            is counted as the change step), `rechecked` (the reboot came
+            is counted as the change step), `rechecked` (it came
             while the judge was evaluating; it evaluated again),
             `corrupt_record` (its record on disk failed the check; the task
             is `failed` and its verdict, if any, is not trusted).
