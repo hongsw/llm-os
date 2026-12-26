@@ -2,11 +2,7 @@
 
 [English](README.md) | 한국어
 
-> 이 문서는 2026-12-18까지의 한국어 README를 보존한 것이다. 최신 내용은 [영어 README](README.md)를 본다.
-
-<p align="center"><a href="docs/images/virtualbox-v020-window-ko.png"><img src="docs/images/virtualbox-v020-window-ko.png" width="100%" alt="GMKtec NucBox G3에서 llm-os v0.2.0을 한 번 부팅하고 호스트 화면을 캡처한 것. 왼쪽은 Oracle VirtualBox 7.2의 VM 창으로 게스트 시리얼 콘솔이 model_ready까지 나온다. 가운데는 게스트가 서빙하는 채팅 페이지로 Qwen2.5-0.5B가 한국어 질문 하나와 영어 질문 하나에 답한다. 오른쪽은 호스트의 PowerShell 창으로 이번 실행에서 읽은 하드웨어, 부팅 ISO 크기, 부팅 시간이 나온다."></a></p>
-
-<p align="center"><sub>GMKtec NucBox G3(Intel N100 4코어, 15.7 GiB)의 VirtualBox에서 실제로 한 번 부팅한 화면, 2026-12-18 호스트 화면 캡처. 게스트 vCPU 3개, RAM 3072 MB, GPU 패스스루 없음(CPU 2스레드로 추론). 부팅 ISO는 릴리스 파일 그대로 26,996,736바이트. 전원 투입부터 HTTP 응답 33.3초, 모델 준비 48.2초, 첫 답 토큰 50.3초(GRUB 메뉴 대기 5초 포함). 로그와 방법: <a href="docs/virtualbox.md#window-captures-2026-12-18">docs/virtualbox.md</a>.</sub></p>
+> 이 문서는 2026-12-18까지의 한국어 README를 보존한 것이다(아래 "첫 화면"만 2026-12-26에 새로 찍었다). 최신 내용은 [영어 README](README.md)를 본다.
 
 **최신 버전: [v0.2.0](https://github.com/hongsw/llm-os/releases/tag/v0.2.0)** — 부팅 ISO·커널·initramfs를 릴리즈에서 받을 수 있다(모델 파일은 별도). VirtualBox의 2스레드 멈춤을 고쳐 **2스레드가 기본값**이고, 모델 로드가 66.1초에서 11.1초로 줄었다.
 
@@ -15,6 +11,33 @@ Windows / VirtualBox 7.2 small-model validation: see [docs/virtualbox.md](docs/v
 전원을 넣으면 곧바로 LLM을 서빙하는 머신 이미지. [elixir_unikernel](https://github.com/bmalum/elixir_unikernel) 기반: Asterinas 커널(Rust) + 정적 링크된 `beam.smp` 하나. 셸도 패키지 관리자도 없고, 추론 엔진(llama.cpp, candle)은 Rust NIF로 `beam.smp` 안에 들어 있다.
 
 현재 상태(2026-12-13): 1단계 타당성 게이트 4개 통과. Qwen2.5-7B-Instruct(Q4_K_M)를 KVM 게스트에서 CPU로 서빙한다. 생성 7~9 tok/s, 부팅 후 68초에 준비, 게스트 메모리 9 GB 이상.
+
+## 첫 화면
+
+언어를 고르는 메뉴는 없다. 화면은 영어로 시작하고, 사람이 쓰는 말(영어 또는 한국어)을 따라 바뀐다.
+
+<p align="center"><a href="docs/images/first-1-boot-logo.png"><img src="docs/images/first-1-boot-logo.png" width="100%" alt="부팅 화면: 글자로 그린 llm-os 로고, 'boot straight into an LLM' 문구, 버전 v0.4.0-dev, init 로그 네 줄"></a><br>
+<sub><b>1. 부팅.</b> 로고와 기계가 시작하는 것들이 나온다.</sub></p>
+
+<p align="center"><a href="docs/images/first-2-screen-en.png"><img src="docs/images/first-2-screen-en.png" width="100%" alt="영어 첫 화면: 'Who should answer?' 아래에 한국어로 '누가 답할까요?', 선택지는 Model on this machine과 External API (gateway)"></a><br>
+<sub><b>2. 첫 화면, 영어.</b> 부팅하면 늘 여기서 시작한다. 이 기계의 모델과 외부 API 중 누가 답할지 고른다.</sub></p>
+
+<p align="center"><a href="docs/images/first-2-screen-ko.png"><img src="docs/images/first-2-screen-ko.png" width="100%" alt="한국어 첫 화면: '누가 답할까요?' 아래에 영어로 'Who should answer?', 선택지는 이 기계의 모델과 외부 API (게이트웨이)"></a><br>
+<sub><b>2. 첫 화면, 한국어.</b> 한국어로 말을 건 뒤의 같은 화면이다.</sub></p>
+
+<p align="center"><a href="docs/images/first-3-time-zone-en.png"><img src="docs/images/first-3-time-zone-en.png" width="100%" alt="영어 시간대 화면: 'Where are you?', 검색 칸, UTC 오프셋과 현지 시각이 붙은 지역 목록"></a><br>
+<sub><b>3. 시간대, 영어.</b> 첫 부팅에 한 번 묻는다. 목록에서 고르거나 나라, 도시, 오프셋을 입력한다.</sub></p>
+
+<p align="center"><a href="docs/images/first-3-time-zone-ko.png"><img src="docs/images/first-3-time-zone-ko.png" width="100%" alt="한국어 시간대 화면: '어디에 계세요?', 검색 칸에 서울을 입력해 Asia/Seoul, UTC+09:00 하나가 나온 모습"></a><br>
+<sub><b>3. 시간대, 한국어.</b> 서울을 입력하면 바로 찾는다. 첫 화면에서 T를 누르면 다시 고를 수 있다.</sub></p>
+
+<p align="center"><a href="docs/images/first-4-chat-en.png"><img src="docs/images/first-4-chat-en.png" width="100%" alt="영어 채팅: 'What is the capital of France?'라는 질문과 모델의 답, 위쪽 줄에 현지 시각과 Asia/Seoul"></a><br>
+<sub><b>4. 대화, 영어.</b> 영어로 물으면 답과 화면 글자가 영어로 나온다.</sub></p>
+
+<p align="center"><a href="docs/images/first-4-chat-ko.png"><img src="docs/images/first-4-chat-ko.png" width="100%" alt="한국어 채팅: '안녕하세요'라는 말과 모델의 한국어 답, 화면 글자도 한국어"></a><br>
+<sub><b>4. 대화, 한국어.</b> 한국어로 쓰면(Shift+Space로 한/영 전환) 답과 화면 글자가 한국어로 바뀐다.</sub></p>
+
+<sub>main `f620204`를 QEMU에서 부팅해 찍은 화면, 2026-12-26, 내장 Qwen2.5-0.5B. 800x600 화면을 두 배로 키웠고 그 밖에는 고치지 않았다. 네트워크 카드 없이 부팅했다. 다시 찍기: [`scripts/readme-screens.py`](scripts/readme-screens.py).</sub>
 
 ## Microkit AtomVM 프로세스 복구 실증
 

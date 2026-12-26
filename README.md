@@ -9,11 +9,7 @@
 [![Platform: x86-64 guest](https://img.shields.io/badge/platform-x86--64%20guest-lightgrey.svg)](docs/hardware.md)
 [![Latest release](https://img.shields.io/github/v/release/hongsw/llm-os)](https://github.com/hongsw/llm-os/releases/latest)
 
-[What it is](#what-it-is) · [Status](#status) · [Quick start](#quick-start) · [Architecture](#architecture) · [Results](#latest-results) · [How we work](#how-changes-are-made-contracts-first) · [Docs](#documentation) · [한국어](README.ko.md)
-
-<p><a href="docs/images/virtualbox-v020-window-en.png"><img src="docs/images/virtualbox-v020-window-en.png" width="100%" alt="One boot of llm-os v0.2.0 on a GMKtec NucBox G3 (Intel N100), captured from the host's screen: the VirtualBox window with the guest console ending in model_ready, the chat page served by the guest answering with Qwen2.5-0.5B, and a PowerShell window with the boot times."></a></p>
-
-<sub>A real boot of v0.2.0 in VirtualBox on an Intel N100, 2026-12-18 (3 vCPUs, 3072 MB, CPU inference). From power-on: model ready at 49.2 s, first answer token at 51.3 s, including GRUB's 5 s menu. <a href="docs/virtualbox.md#window-captures-2026-12-18">Log and method</a>.</sub>
+[What it is](#what-it-is) · [First screens](#first-screens) · [Status](#status) · [Quick start](#quick-start) · [Architecture](#architecture) · [Results](#latest-results) · [How we work](#how-changes-are-made-contracts-first) · [Docs](#documentation) · [한국어](README.ko.md)
 
 </div>
 
@@ -37,6 +33,34 @@ and — behind an approval step the model cannot skip — how you change it.
 
 This is a research project. For the fastest local inference on a computer that
 already has an OS, use llama.cpp or Ollama — [our own measurements](docs/perf-nucboxg3.md) say so.
+
+## First screens
+
+There is no language menu. The screen starts in English and follows the language
+you write in: English or Korean.
+
+<p align="center"><a href="docs/images/first-1-boot-logo.png"><img src="docs/images/first-1-boot-logo.png" width="100%" alt="Boot screen: the llm-os logo in text, the line 'boot straight into an LLM', version v0.4.0-dev, and four init lines"></a><br>
+<sub><b>1. Boot.</b> The logo and what the machine is starting.</sub></p>
+
+<p align="center"><a href="docs/images/first-2-screen-en.png"><img src="docs/images/first-2-screen-en.png" width="100%" alt="First screen in English: 'Who should answer?', with the same question in Korean below it, and two choices: Model on this machine, External API (gateway)"></a><br>
+<sub><b>2. First screen, English.</b> Every boot starts here. You choose who answers: the model on this machine or an external API.</sub></p>
+
+<p align="center"><a href="docs/images/first-2-screen-ko.png"><img src="docs/images/first-2-screen-ko.png" width="100%" alt="The same first screen in Korean: '누가 답할까요?', with the question in English below it, and the choices 이 기계의 모델 and 외부 API (게이트웨이)"></a><br>
+<sub><b>2. First screen, Korean.</b> The same screen after a message in Korean.</sub></p>
+
+<p align="center"><a href="docs/images/first-3-time-zone-en.png"><img src="docs/images/first-3-time-zone-en.png" width="100%" alt="Time zone screen in English: 'Where are you?', a search box and a list of places with their UTC offset and local time"></a><br>
+<sub><b>3. Time zone, English.</b> Asked once, on the first boot. Pick from the list or type a country, a city or an offset.</sub></p>
+
+<p align="center"><a href="docs/images/first-3-time-zone-ko.png"><img src="docs/images/first-3-time-zone-ko.png" width="100%" alt="Time zone screen in Korean: '어디에 계세요?', 서울 typed in the search box, and one match, Asia/Seoul, UTC+09:00"></a><br>
+<sub><b>3. Time zone, Korean.</b> Typing 서울 (Seoul) finds it. T on the first screen opens this again.</sub></p>
+
+<p align="center"><a href="docs/images/first-4-chat-en.png"><img src="docs/images/first-4-chat-en.png" width="100%" alt="Chat in English: the question 'What is the capital of France?' and the model's answer, with the local time and Asia/Seoul in the top bar"></a><br>
+<sub><b>4. Chat, English.</b> Ask in English and the answer and the labels are in English.</sub></p>
+
+<p align="center"><a href="docs/images/first-4-chat-ko.png"><img src="docs/images/first-4-chat-ko.png" width="100%" alt="Chat in Korean: the message 안녕하세요 and the model's answer in Korean, with Korean labels"></a><br>
+<sub><b>4. Chat, Korean.</b> Write in Korean (Shift+Space switches the keyboard) and both turn Korean.</sub></p>
+
+<sub>Screens of main at `f620204` in QEMU, 2026-12-26, with the built-in Qwen2.5-0.5B: 800x600, shown at twice the size and otherwise unedited. The machine had no network card. To take them again: [`scripts/readme-screens.py`](scripts/readme-screens.py).</sub>
 
 ## Status
 
