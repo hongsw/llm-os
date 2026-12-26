@@ -72,7 +72,24 @@
 - 느린 부팅에서 끝까지 기다리면 7토큰에 17초(0.36~0.4 tok/s)였다. 그 부팅이 끝날 때까지 낫지 않았다.
 - **원인: 추론 스레드 2개가 같은 vCPU에 놓인다.** 멈춘 동안 3초를 재니 vCPU 하나만 2.8~3.0초를 쓰고 나머지는 0.1초 이하였다. ggml은 서로를 기다리며 도는데 Asterinas는 이미 놓인 스레드를 다른 CPU로 옮기지 못한다([architecture-m2](../architecture-m2.md)). 화면이 켜져 있으면 스레드가 놓이는 차례가 달라져 겹치기 쉽다고 본다(이 부분은 추정).
 - 같은 시각에 돌린 화면 없는 VM은 빨랐고 호스트 CPU도 남아 있었다. 호스트가 바빠서 생긴 일이 아니다.
-- **VirtualBox 기본 구성은 해당하지 않는다.** `run-virtualbox.ps1`은 스레드 1개와 `spare_cpu=last`를 쓴다. `scripts/mkusb.sh`로 만든 USB 이미지는 기본값이 `THREADS=2`라 해당한다(실물 기계에서는 재지 않았다). 고치기 전까지는 `THREADS=1`로 만들면 피할 수 있다.
+- **USB 이미지는 2026-12-26부터 기본값이 1스레드다**([USB 이미지 기본값 바꾸기](#usb-이미지-기본값-바꾸기-1스레드)).
+- **VirtualBox: 기준 VM은 해당하지 않지만 스크립트 기본값은 해당할 수 있다.** 기준 VM(`-Threads 1`, 2 vCPU)은 1스레드다. 처음 이 문서는 `run-virtualbox.ps1`의 기본값도 1스레드라고 적었는데 틀렸다. 기본값은 `-Threads 2`(3 vCPU, `spare_cpu=last`)다. KVM에서 같은 배치로 재니 4/10이 느렸다(아래 표). VirtualBox에서는 재지 않았고, 스크립트 기본값은 이번에 바꾸지 않았다.
+
+### USB 이미지 기본값 바꾸기: 1스레드
+
+`scripts/mkusb.sh`의 기본값을 `THREADS=2`에서 `1`로 바꿨다. `THREADS=2`로 직접 정하는 길은 그대로다. 원인 수정은 따로 한다.
+
+환경: linux-builder KVM, main `be3e9da`의 initramfs(`a33db6b8…`), Asterinas `63e6ec40…`, UEFI(OVMF), xHCI의 USB 저장장치, 3072 MB, Flutter 화면. `mkusb.sh`에 아무 환경 변수도 주지 않고 만든 이미지의 기본 GRUB 항목을 썼다. VM을 2~3대씩 함께 돌렸고 호스트 load는 8~21이었다. 판정 기준은 위 표와 같다.
+
+| `mkusb.sh`에 준 값 | 명령줄의 `spare_cpu` | vCPU | 느린 부팅 | 정상 부팅의 생성 속도(최소 / 중앙 / 최대) |
+|---|---|---|---|---|
+| 없음(기본값, 1스레드) | 없음 | 2 | **0/12** | 20.3 / 26.0 / 37.8 tok/s |
+| 없음(기본값, 1스레드) | 없음 | 4 | **0/10** | 15.5 / 26.4 / 34.9 tok/s |
+| `THREADS=2` | 없음 | 2 | **4/12** | 33.3 / 48.3 / 57.2 tok/s |
+| `THREADS=2 EXTRA=spare_cpu=last`(`run-virtualbox.ps1` 기본값과 같은 배치) | `last` | 3 | **4/10** | 33.4 / 42.4 / 54.9 tok/s |
+
+- **USB 기본 설정에는 `spare_cpu=last`가 들어가지 않고, 넣을 필요도 없다.** 없이 22번 부팅해 멎은 적이 없다. 이 옵션은 VirtualBox의 타이머 문제 때문에 있는 것이고([virtualbox.md](../virtualbox.md#threads-and-vcpus)) 넣으면 CPU 하나를 놀린다.
+- 대가는 속도다. 정상 부팅끼리 비교하면 생성 속도가 절반쯤이다(중앙값 26.0 대 48.3 tok/s).
 
 ## 확인하지 못한 것
 
