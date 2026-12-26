@@ -597,7 +597,11 @@ defmodule LlmOs.Router do
         tokens: LlmOs.ToolLoop.usage(parked)["total_tokens"] || 0
       })
 
-    if task, do: LlmOs.Task.parked(task, id)
+    if task do
+      LlmOs.Task.parked(task, id)
+      # Control restarted in between: nobody can answer this one any more.
+      if LlmOs.Control.peek(id) == :error, do: LlmOs.Task.approval_gone(task)
+    end
     executed = LlmOs.ToolLoop.executed(parked)
 
     # After an approved change in the same request, "nothing has changed
@@ -807,6 +811,7 @@ defmodule LlmOs.Router do
               |> put_in([:loop, :ctx, :approval], id)
               |> put_in([:loop, :ctx, :task_id], task)
               |> put_in([:loop, :ctx, :admin], admin)
+              |> put_in([:loop, :ctx, :control], entry[:control])
 
             outcome =
               LlmOs.ToolLoop.resume(parked, :approve, LlmOs.Lang.strings(lang)["approval_applied_error"])

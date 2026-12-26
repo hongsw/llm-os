@@ -26,8 +26,15 @@ defmodule LlmOs.Control do
   (docs/persistence.ko.md); a change whose entry cannot be written is not
   made. Without one it is in memory only. The newest #{1000} entries are
   kept here; `dropped` counts the rest, and sequence numbers never repeat.
+
+  When this server crashes and is started again while the machine stays up
+  it is not a boot (docs/persistence.ko.md 14절): the setting, the undo stack
+  and the numbers go on from the log (`LlmOs.Store.take_loaded/1`) and no
+  entry is written. Parked loops are gone, and a change approved through the
+  server that crashed is refused (`:approval_lost`).
   """
   use GenServer
+  require Logger
 
   @keys ["temperature", "max_tokens"]
   @ttl_ms 300_000
@@ -38,6 +45,10 @@ defmodule LlmOs.Control do
 
   def keys, do: @keys
   def ttl_ms, do: @ttl_ms
+  @doc false
+  def max_audit, do: @max_audit
+  @doc false
+  def defaults, do: Map.new(@keys, &{&1, nil})
 
   @doc "Current overrides: `%{\"temperature\" => nil | number, \"max_tokens\" => nil | integer}`."
   def overrides, do: GenServer.call(__MODULE__, :overrides)
@@ -96,7 +107,9 @@ defmodule LlmOs.Control do
   Applies new overrides (merged into the current ones) and writes the audit
   entry. `{:ok, before, after, audit_seq}`, or `{:error,
   :persistence_degraded}` (the entry could not be written, nothing
-  changed). `meta` goes into the entry (tool, approval id).
+  changed). `meta` goes into the entry (tool, approval id), except
+  `"control"`: the server the approval was taken from (`take/1`). If that is
+  not this one any more, `{:error, :approval_lost}` and nothing changed.
   """
   def set(changes, meta \\ %{}) when is_map(changes),
     do: GenServer.call(__MODULE__, {:set, changes, meta})
@@ -162,7 +175,10 @@ defmodule LlmOs.Control do
   @doc "Looks at a parked loop without taking it."
   def peek(id), do: GenServer.call(__MODULE__, {:peek, id})
 
-  @doc "Takes a parked loop out, once. `{:ok, entry}` or `:error` (unknown or expired)."
+  @doc """
+  Takes a parked loop out, once. `{:ok, entry}` or `:error` (unknown or
+  expired). `entry.control` names this server for `set/2` and `revert/2`.
+  """
   def take(id), do: GenServer.call(__MODULE__, {:take, id})
 
   @doc false
@@ -172,7 +188,17 @@ defmodule LlmOs.Control do
 
   @impl true
   def init(_) do
-    l = LlmOs.Store.take_loaded(:audit)
+    case LlmOs.Store.take_loaded(:audit) do
+      %{boot: true} = l -> boot(l)
+
+      l ->
+        Logger.warning("control restarted: the setting goes on from audit entry #{l.seq}; waiting approvals are gone")
+        log = %{audit: Enum.reverse(l.audit), seq: l.seq, dropped: l.dropped}
+        {:ok, fresh() |> Map.merge(l.setting) |> Map.merge(log)}
+    end
+  end
+
+  defp boot(l) do
     kept = Enum.take(l.audit, -@max_audit)
     s = %{fresh() | audit: Enum.reverse(kept), seq: l.seq, dropped: max(length(l.audit) - length(kept), 0)}
 
@@ -224,7 +250,8 @@ defmodule LlmOs.Control do
       pending: %{},
       audit: [],
       seq: 0,
-      dropped: 0
+      dropped: 0,
+      id: make_ref()
     }
 
   @impl true
@@ -241,6 +268,12 @@ defmodule LlmOs.Control do
        pending: map_size(s.pending)
      }, s}
   end
+
+  # Approved through a server that crashed since (FenceApprovals in
+  # specs/tla/Task.tla): the task has dropped that approval.
+  def handle_call({op, _, %{"control" => id}}, _from, %{id: me} = s)
+      when op in [:set, :revert] and not is_nil(id) and id != me,
+      do: {:reply, {:error, :approval_lost}, s}
 
   def handle_call({:set, changes, meta}, _from, s) do
     new = Map.merge(s.overrides, Map.take(changes, @keys))
@@ -323,18 +356,21 @@ defmodule LlmOs.Control do
 
     case Map.pop(s.pending, id) do
       {nil, _} -> {:reply, :error, s}
-      {entry, rest} -> {:reply, {:ok, entry}, %{s | pending: rest}}
+      {entry, rest} -> {:reply, {:ok, Map.put(entry, :control, s.id)}, %{s | pending: rest}}
     end
   end
 
-  def handle_call(:reset, _from, _s), do: {:reply, :ok, fresh()}
+  def handle_call(:reset, _from, _s) do
+    LlmOs.Store.forget()
+    {:reply, :ok, fresh()}
+  end
 
   # The audit entry of a change, written in the same call as the change.
   defp record(s, change, new, meta) do
     seq = s.seq + 1
 
     entry =
-      Map.merge(Map.new(meta, fn {k, v} -> {to_string(k), v} end), %{
+      Map.merge(Map.new(Map.delete(meta, "control"), fn {k, v} -> {to_string(k), v} end), %{
         "seq" => seq,
         "at" => System.os_time(:second),
         "change" => change,

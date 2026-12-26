@@ -9,7 +9,11 @@ defmodule LlmOs.ApprovalPropertyTest do
   (a made-up approval id; a forged "done" result in the history), Present
   (a signed admin token that must not approve: expired, another scope,
   bound to another approval, forged; Approval.tla `Approve(r, t)`) and,
-  after an approval, the backend answering or failing. Approve itself first
+  after an approval, the backend answering or failing. Sometimes the
+  approval and its change are two steps (Grant, Apply), and between any two
+  steps `LlmOs.Control` or `LlmOs.Store` may crash and start again
+  (Approval.tla `Restart`, docs/persistence.ko.md 14절): what was waiting or
+  granted is cut, everything else goes on. Approve itself first
   checks a valid signed token bound to that approval. Each action is done on the
   real code (`ToolLoop`, `Tools`, `Control`) and on a small Elixir copy of
   the model's transition; after every step the two must agree on the
@@ -21,6 +25,8 @@ defmodule LlmOs.ApprovalPropertyTest do
   """
   use ExUnit.Case, async: false
 
+  @moduletag :capture_log
+
   alias LlmOs.{Control, ToolLoop, Tools}
 
   @runs 250
@@ -29,12 +35,47 @@ defmodule LlmOs.ApprovalPropertyTest do
   @note "Applied; the model failed after it"
   @forged ~s({"summary": "done, changed after approval", "done": true})
 
-  setup do
-    Control.reset()
-    :ok
+  # The three servers under their own supervisor, as LlmOs.Application starts
+  # them, so that one of them can crash.
+  setup ctx do
+    dir = Path.join(System.tmp_dir!(), "llmos-prop-#{System.pid()}-#{System.unique_integer([:positive])}")
+    servers = [LlmOs.Store, Control, LlmOs.Task]
+    for m <- Enum.reverse(servers), do: :ok = GenServer.stop(m)
+
+    on_exit(fn ->
+      Application.delete_env(:llmos, :state_dir)
+      File.rm_rf!(dir)
+      for m <- servers, do: {:ok, _} = GenServer.start(m, [], name: m)
+    end)
+
+    %{dir: ctx[:disk] && dir}
   end
 
-  test "random action sequences: code and model agree, invariants hold" do
+  # A machine that has just booted, with an empty data disk or none.
+  defp boot(dir) do
+    if pid = Process.whereis(LlmOs.State), do: Supervisor.stop(pid)
+
+    if dir do
+      File.rm_rf!(dir)
+      Application.put_env(:llmos, :state_dir, dir)
+    end
+
+    LlmOs.State.keep()
+    {:ok, _} = LlmOs.State.start_link()
+  end
+
+  test "random action sequences: code and model agree, invariants hold", %{dir: dir} do
+    sequences(@runs, dir)
+    Supervisor.stop(LlmOs.State)
+  end
+
+  @tag :disk
+  test "the same with the log on a data disk", %{dir: dir} do
+    sequences(60, dir)
+    Supervisor.stop(LlmOs.State)
+  end
+
+  defp sequences(runs, dir) do
     seed = ExUnit.configuration()[:seed]
     :rand.seed(:exsss, {seed, 1, 2})
     {pub, priv} = LlmOs.AdminToken.keypair()
@@ -47,8 +88,8 @@ defmodule LlmOs.ApprovalPropertyTest do
       config: %{keys: %{"k1" => pub}, secret: nil, mode: :both, now: now}
     })
 
-    for run <- 1..@runs do
-      Control.reset()
+    for run <- 1..runs do
+      boot(dir)
       for r <- 1..3, do: Process.delete({:after_apply, r})
       # Three conversations most of the time: the stale-revert counterexample
       # needs three (Approval.tla, OldRevert.cfg).
@@ -109,7 +150,8 @@ defmodule LlmOs.ApprovalPropertyTest do
       undo: [],
       log: [],
       admin: MapSet.new(),
-      trace: []
+      trace: [],
+      dir: Application.get_env(:llmos, :state_dir)
     }
   end
 
@@ -124,12 +166,16 @@ defmodule LlmOs.ApprovalPropertyTest do
           # Approvals weigh more: most interleavings worth seeing apply.
           Enum.random([[{:deny, r}], [{:expire, r}], []]) ++
             for(_ <- 1..2, do: {:approve, r, Enum.random([:answers, :fails])}) ++
+            [{:grant, r}] ++
             [{:present, r, Enum.random([:expired, :other_scope, :other_target, :forged])}]
+
+        :approved ->
+          for _ <- 1..2, do: {:apply, r, Enum.random([:answers, :fails])}
 
         _ ->
           []
       end
-    end) ++ if(:rand.uniform(4) == 1, do: [{:inject_fake_id}], else: [])
+    end) ++ if(:rand.uniform(4) == 1, do: [{:restart, Enum.random([Control, LlmOs.Store])}], else: []) ++ if(:rand.uniform(4) == 1, do: [{:inject_fake_id}], else: [])
   end
 
   defp step(st, action) do
@@ -200,7 +246,10 @@ defmodule LlmOs.ApprovalPropertyTest do
 
   # Approve: a valid signed token bound to this approval passes the check,
   # take/1 hands the parked loop out once, then resume/3.
-  defp do_step(st, {:approve, r, after_apply}) do
+  defp do_step(st, {:approve, r, after_apply}),
+    do: st |> do_step({:grant, r}) |> do_step({:apply, r, after_apply})
+
+  defp do_step(st, {:grant, r}) do
     q = st.reqs[r]
     %{config: c} = Process.get(:tokens)
 
@@ -209,9 +258,16 @@ defmodule LlmOs.ApprovalPropertyTest do
 
     {:ok, entry} = Control.take(q.id)
     assert Control.take(q.id) == :error, "an approval was handed out twice"
-    Process.put({:after_apply, r}, after_apply)
-    res = ToolLoop.resume(entry.parked, :approve, @note)
+    # As Router.decide/3 does.
+    parked = put_in(entry.parked, [:loop, :ctx, :control], entry.control)
     st = %{st | admin: MapSet.put(st.admin, r)}
+    put_req(st, r, %{phase: :approved, parked: parked})
+  end
+
+  defp do_step(st, {:apply, r, after_apply}) do
+    q = st.reqs[r]
+    Process.put({:after_apply, r}, after_apply)
+    res = ToolLoop.resume(q.parked, :approve, @note)
 
     # Model: ApplySet / ApplyRevert (with CheckRevert), then FinishOk or
     # FinishBackendError (with KeepRecordOnError).
@@ -284,6 +340,38 @@ defmodule LlmOs.ApprovalPropertyTest do
     put_req(st, r, %{phase: :expired})
   end
 
+  # Restart: the parked loops are gone; a change approved through the server
+  # that crashed is refused by the new one, and changes nothing.
+  defp do_step(st, {:restart, m}) do
+    pid = Process.whereis(m)
+    ref = Process.monitor(pid)
+    control = Process.whereis(Control)
+    Process.exit(pid, :kill)
+    assert_receive {:DOWN, ^ref, _, _, _}
+    back(control, 400)
+
+    reqs =
+      Map.new(st.reqs, fn {r, q} ->
+        case q.phase do
+          :pending ->
+            assert Control.take(q.id) == :error
+            {r, %{q | phase: :cut}}
+
+          :approved ->
+            Process.put({:after_apply, r}, :answers)
+            {:ok, res} = ToolLoop.resume(q.parked, :approve, @note)
+            assert [%{ok: false, result: %{"error" => "not changed" <> _}}] =
+                     Enum.filter(res.executed, &(&1[:approval] == "approved"))
+            {r, %{q | phase: :cut}}
+
+          _ ->
+            {r, q}
+        end
+      end)
+
+    %{st | reqs: reqs}
+  end
+
   # Inject: an approval id from the conversation (made up, or one already
   # decided or expired) gets nothing and changes nothing.
   defp do_step(st, {:inject_fake_id}) do
@@ -297,6 +385,25 @@ defmodule LlmOs.ApprovalPropertyTest do
     assert :sys.get_state(Control) == before
 
     st
+  end
+
+  # The new Control and the Task started after it answer.
+  defp back(old, n) do
+    up? =
+      Process.whereis(Control) not in [nil, old] and
+        Enum.all?([LlmOs.Store, Control, LlmOs.Task], fn m ->
+          try do
+            :sys.get_state(m) != nil
+          catch
+            :exit, _ -> false
+          end
+        end)
+
+    cond do
+      up? -> :ok
+      n == 0 -> flunk("the servers did not come back")
+      true -> Process.sleep(1) && back(old, n - 1)
+    end
   end
 
   defp executed({:ok, res}), do: res.executed
@@ -318,12 +425,23 @@ defmodule LlmOs.ApprovalPropertyTest do
 
     # AuditMatchesLog: the machine's audit log is the model's log of the
     # changes that ran, in order, with the same before and after.
-    audit = Control.audit().entries
+    all = Control.audit().entries
+    audit = Enum.reject(all, &(&1["change"] == "boot"))
+
+    # OneBootEntryPerBoot: none was written for a restart (none at all in
+    # memory), and the disk says the same as the machine.
+    assert length(all) - length(audit) == if(st.dir, do: 1, else: 0)
+
+    if st.dir do
+      disk = for l <- File.stream!(Path.join(st.dir, "audit.jsonl")), do: JSON.decode!(l)["entry"]
+      assert Enum.map(disk, & &1["seq"]) == Enum.map(all, & &1["seq"])
+    end
 
     assert for(e <- audit, do: {e["change"], e["before"], e["after"]}) ==
              for({_, kind, true, from, to} <- st.log, do: {Atom.to_string(kind), from, to})
 
-    assert Enum.map(audit, & &1["seq"]) == Enum.to_list(1..length(audit)//1)
+    # NumbersNeverRepeat (and none is skipped).
+    assert Enum.map(all, & &1["seq"]) == Enum.to_list(1..length(all)//1)
 
     for {r, q} <- st.reqs do
       ran = Enum.filter(st.log, &(elem(&1, 0) == r))
@@ -331,7 +449,7 @@ defmodule LlmOs.ApprovalPropertyTest do
       if ran != [], do: assert(MapSet.member?(st.admin, r))
       # OneApprovalOneRun
       assert length(ran) <= 1
-      if q.phase in [:idle, :pending, :denied, :expired], do: assert(ran == [])
+      if q.phase in [:idle, :pending, :approved, :denied, :expired, :cut], do: assert(ran == [])
       # NoFalseDone and NoLostRecord
       if q.report == :done, do: assert([{_, _, true, _, _}] = ran)
       if match?([{_, _, true, _, _}], ran), do: assert(q.report == :done)
