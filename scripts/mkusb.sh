@@ -19,7 +19,9 @@
 #   INITRAMFS=$BUILD/initramfs.cpio.gz
 #   MODEL=$BUILD/models/qwen2.5-0.5b-instruct-q4_k_m.gguf   ("" = no model;
 #                                                 only the gateway entry works)
-#   THREADS=2                                     llmos.threads for built-in
+#   THREADS=1                                     llmos.threads for built-in. With 2 and the Flutter
+#                                                 screen, a third to a half of boots stall
+#                                                 (docs/gates/release-0.4-image.md)
 #   UPSTREAM=http://192.168.0.10:8282/v1          gateway entry's llmos.upstream
 #   UPSTREAM_MODEL=decision                       gateway entry's llmos.upstream_model
 #   API_KEY=                                      llmos.api_key (empty: none)
@@ -39,7 +41,7 @@ BUILD=${BUILD:-$ROOT/build}
 KERNEL=${KERNEL:-$BUILD/asterinas/aster-nix-osdk-bin}
 INITRAMFS=${INITRAMFS:-$BUILD/initramfs.cpio.gz}
 MODEL=${MODEL-$BUILD/models/qwen2.5-0.5b-instruct-q4_k_m.gguf}
-THREADS=${THREADS:-2}
+THREADS=${THREADS:-1}
 UPSTREAM=${UPSTREAM:-http://192.168.0.10:8282/v1}
 UPSTREAM_MODEL=${UPSTREAM_MODEL:-decision}
 API_KEY=${API_KEY:-}
