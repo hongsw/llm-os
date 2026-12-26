@@ -497,4 +497,37 @@ defmodule LlmOs.PressureTest do
     line = %{"llmos_state" => 1, "kind" => "audit", "prev" => String.duplicate("0", 64), "entry" => entry}
     assert LlmOs.Schema.validate(state, line) == :ok
   end
+
+  describe "Control is not there when a chat turn is to be compressed" do
+    # The call runs inside the Engine, so an exit would end the Engine and
+    # with it the loaded model and every waiting request.
+    @kv %{"policy" => "sliding_window", "tokens_dropped" => 10}
+
+    setup do
+      pid = Process.whereis(LlmOs.Control)
+      Process.unregister(LlmOs.Control)
+
+      on_exit(fn ->
+        if Process.whereis(LlmOs.Control) == nil, do: Process.register(pid, LlmOs.Control)
+      end)
+    end
+
+    test "between a crash and the restart: no entry, an error, no exit" do
+      assert LlmOs.Control.note_kv_compressed(@kv) == {:error, :persistence_degraded}
+    end
+
+    test "it crashes during the call" do
+      Process.register(spawn(fn -> receive(do: (_ -> exit(:shutdown))) end), LlmOs.Control)
+      assert LlmOs.Control.note_kv_compressed(@kv) == {:error, :persistence_degraded}
+    end
+
+    test "the turn goes on uncompressed and the Manager is told audit_unavailable" do
+      {g, []} = Gate.arrive(Gate.new(), directive(5, "elevated"), true, 3100)
+
+      {_g, :as_is, out} =
+        Gate.safe_point(g, @chat, drop_plan(), &LlmOs.Control.note_kv_compressed/1, 3100)
+
+      assert %{"result" => "refused", "reason" => "audit_unavailable"} = response(out)
+    end
+  end
 end
