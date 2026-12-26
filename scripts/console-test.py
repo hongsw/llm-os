@@ -203,6 +203,8 @@ def main():
         if f.endswith((".png", ".ppm", ".log", ".sock")):
             os.remove(os.path.join(OUT, f))
     env = dict(os.environ, MODEL="", DATA="auto", TIMEOUT="1", THREADS="2", BUILD=BUILD,
+               # Without a key the machine makes one, and its page comes before the first screen.
+               API_KEY="console-test",
                # With the Flutter screen in the image the keyboard would be its, not the console's.
                EXTRA=(os.environ.get("EXTRA", "") + " llmos.ui=console").strip())
     subprocess.run([os.path.join(ROOT, "scripts/mkusb.sh"), ISO], env=env, check=True, stdout=subprocess.DEVNULL)

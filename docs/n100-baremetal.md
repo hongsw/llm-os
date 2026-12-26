@@ -101,12 +101,13 @@ GRUB 메뉴(기본 5초 뒤 0번):
 | 3 | gateway, selftest on screen | 위 + `llmos.selftest=1` |
 | 4 | Firmware setup | UEFI 설정 화면으로(UEFI에서만) |
 
-`MODEL=`(빈 값)으로 만들면 모델 없이 게이트웨이 항목만 있는 33.8 MB 이미지가 된다. `DEFAULT=`, `TIMEOUT=`, `THREADS=`, `UPSTREAM=`, `UPSTREAM_MODEL=`, `API_KEY=`는 스크립트 머리말 참고.
+`MODEL=`(빈 값)으로 만들면 모델 없이 게이트웨이 항목만 있는 33.8 MB 이미지가 된다. `DEFAULT=`, `TIMEOUT=`, `THREADS=`, `UPSTREAM=`, `UPSTREAM_MODEL=`, `API_KEY=`, `NO_KEY=`는 스크립트 머리말 참고. 키를 주지 않으면 기계가 부팅 때 키를 만들어 화면에만 보여 준다([first-boot-key](first-boot-key.ko.md)).
 
 ```sh
 scripts/build.sh all                      # 또는 initramfs만 + 릴리스 커널
 scripts/fetch-model.sh 0.5b
-scripts/mkusb.sh                          # build/usb/llmos-usb.iso
+API_KEY=usb-test scripts/mkusb.sh         # build/usb/llmos-usb.iso, 시험용 키
+export API_KEY=usb-test                   # 아래 시험이 같은 키로 요청한다
 FIRMWARE=uefi scripts/usb-boot-test.py build/usb/llmos-usb.iso 3
 FIRMWARE=bios scripts/usb-boot-test.py build/usb/llmos-usb.iso 1
 ```

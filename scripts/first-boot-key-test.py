@@ -2,7 +2,7 @@
 """first-boot-key-test.py [out-dir] [scenario ...]
 
 The checks of docs/first-boot-key.ko.md 8절 on the real image: a machine that
-makes its own API key (llmos.api_key_auto=1) shows it on its screen and
+makes its own API key (what mkusb.sh sets up when it is given none) shows it on its screen and
 nowhere else. Boots scripts/mkusb.sh images in QEMU the way a PC boots a
 USB stick, types on the PS/2 keyboard and the serial console, reads the
 text console off screendumps of the framebuffer (the kernel's 8x8 font), and
@@ -22,10 +22,13 @@ Scenarios (default: all, WORKERS at a time):
   norandom     neither: no key, 401 api_key_unavailable, and the screen says why
   headless     no framebuffer: the key goes nowhere, not to the serial port
   given        an image with API_KEY=: that key, nothing shown
-  open         an image as mkusb.sh makes it today: no key asked for
+  open         an image with NO_KEY=1: no key asked for
   flutter      the Flutter screen shows it (compare flutter-*.png by eye with
                flutter.key, which is read from the data disk)
   flutter-norandom   the Flutter screen says why there is none
+
+The images themselves: mkusb.sh warns for NO_KEY=1 only, and makes none when
+it is given API_KEY= as well.
 
 The keys belong to machines that are gone when the test ends.
 
@@ -49,7 +52,6 @@ KEY = r"[a-km-np-z2-9]{4}(?:-[a-km-np-z2-9]{4}){3}"
 KVM = os.access("/dev/kvm", os.R_OK | os.W_OK)
 CPU = "host,+x2apic" if KVM else "Haswell-v4,+x2apic,+rdrand"
 SLOW = 1 if KVM else 4
-AUTO = "llmos.api_key_auto=1"
 TEXT = "llmos.ui=console"
 
 # '!'..'~' of font8x8's BASIC_LEGACY (public domain), eight rows a letter,
@@ -283,24 +285,35 @@ class Vm:
 
 def iso(name, **env):
     d = os.path.join(OUT, "iso-" + name)
-    e = dict(os.environ, BUILD=BUILD, MODEL="", TIMEOUT="0", UPSTREAM="http://10.0.2.2:9/v1", **env)
+    e = {k: v for k, v in os.environ.items() if k not in ("API_KEY", "NO_KEY", "EXTRA")}
+    e.update(BUILD=BUILD, MODEL="", TIMEOUT="0", UPSTREAM="http://10.0.2.2:9/v1", **env)
     r = subprocess.run([os.path.join(ROOT, "scripts/mkusb.sh"), os.path.join(d, "usb.iso")], env=e,
                        stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
     if r.returncode:
         raise SystemExit(f"mkusb.sh {name}: {r.stdout.decode()}")
+    if (b"WARNING: NO_KEY=1" in r.stdout) != ("NO_KEY" in env):
+        raise SystemExit(f"mkusb.sh {name}: a warning for NO_KEY=1, and only then: {r.stdout.decode()}")
     return os.path.join(d, "usb.iso")
 
 
 ISOS = {
-    "auto": dict(EXTRA=f"{AUTO} {TEXT}"),
-    "auto-busy": dict(EXTRA=f"{AUTO} {TEXT} llmos.memlog=500"),
-    "auto-data": dict(EXTRA=f"{AUTO} {TEXT}", DATA="auto"),
-    "auto-flutter": dict(EXTRA=AUTO),
-    "auto-flutter-data": dict(EXTRA=AUTO, DATA="auto"),
+    "auto": dict(EXTRA=TEXT),
+    "auto-busy": dict(EXTRA=f"{TEXT} llmos.memlog=500"),
+    "auto-data": dict(EXTRA=TEXT, DATA="auto"),
+    "auto-flutter": dict(),
+    "auto-flutter-data": dict(DATA="auto"),
     "given": dict(EXTRA=TEXT, API_KEY=GIVEN),
-    "open": dict(EXTRA=TEXT),
+    "open": dict(EXTRA=TEXT, NO_KEY="1"),
 }
 MADE = {}
+
+
+def refuses_both():
+    both = os.path.join(OUT, "both.iso")
+    r = subprocess.run([os.path.join(ROOT, "scripts/mkusb.sh"), both], capture_output=True,
+                       env=dict(os.environ, BUILD=BUILD, MODEL="", API_KEY=GIVEN, NO_KEY="1"))
+    if r.returncode == 0 or os.path.exists(both) or b"both set" not in r.stderr:
+        raise SystemExit("mkusb.sh made an image with API_KEY= and NO_KEY=1")
 
 
 def disk(name, mb=32):
@@ -527,7 +540,7 @@ def s_open(port):
     vm = Vm("open", 1, MADE["open"], port)
     try:
         vm.wait(NEXT)
-        check(vm.get("/v1/llmos/tools")[0] == 200, "open, as today")
+        check(vm.get("/v1/llmos/tools")[0] == 200, "open")
         check("LLMOS api_key" not in vm.text(), "nothing about a key")
     finally:
         vm.stop()
@@ -608,6 +621,7 @@ def run(name):
 def main():
     names = sys.argv[2:] or list(SCENARIOS)
     os.makedirs(OUT, exist_ok=True)
+    refuses_both()
     workers = int(os.environ.get("WORKERS", "3"))
     with concurrent.futures.ThreadPoolExecutor(workers) as ex:
         need = sorted({NEEDS[n] for n in names})

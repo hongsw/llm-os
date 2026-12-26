@@ -22,7 +22,12 @@
 #   THREADS=2                                     llmos.threads for built-in
 #   UPSTREAM=http://192.168.0.10:8282/v1          gateway entry's llmos.upstream
 #   UPSTREAM_MODEL=decision                       gateway entry's llmos.upstream_model
-#   API_KEY=                                      llmos.api_key (empty: none)
+#   API_KEY=                                      llmos.api_key. Empty: llmos.api_key_auto=1, the
+#                                                 machine makes a key and shows it on its own
+#                                                 screen only (docs/first-boot-key.ko.md); one
+#                                                 without a screen needs API_KEY=
+#   NO_KEY=                                       1: no key at all, the network API is open to
+#                                                 everybody on the network
 #   DATA=off                                      uniapp.data=; with DATA=auto and no MODEL
 #                                                 the first entry runs whatever the attached
 #                                                 data disk (NVMe/virtio, /data/models) holds,
@@ -43,7 +48,14 @@ THREADS=${THREADS:-2}
 UPSTREAM=${UPSTREAM:-http://192.168.0.10:8282/v1}
 UPSTREAM_MODEL=${UPSTREAM_MODEL:-decision}
 API_KEY=${API_KEY:-}
+NO_KEY=${NO_KEY:-}
 EXTRA=${EXTRA:-}
+case "${API_KEY:+key}:$NO_KEY" in
+  key:1) echo "API_KEY= and NO_KEY=1 are both set: give one of them" >&2; exit 1 ;;
+  key:*) ;;
+  :1) echo "WARNING: NO_KEY=1: anybody on the machine's network can use its API without a key" >&2 ;;
+  *) EXTRA="llmos.api_key_auto=1 $EXTRA" ;;
+esac
 DATA=${DATA:-off}
 TIMEOUT=${TIMEOUT:-5}
 DEFAULT=${DEFAULT:-0}
