@@ -23,8 +23,10 @@ You power on the machine and you are in a chat with a language model. There is
 no shell, no login and no package manager. Talking is how you use the machine,
 and — behind an approval step the model cannot skip — how you change it.
 
-- **An image, not an app.** A Rust kernel ([Asterinas](https://github.com/asterinas/asterinas)),
-  a small `/init`, and one statically linked Erlang VM. It serves an
+- **An image, not an app.** A kernel, a small `/init`, and one statically linked
+  Erlang VM. The kernel is a minimal Linux LTS build (`linux-min`, the default since
+  2026-12-19, [why](docs/no-asterinas.md)) or the Rust kernel
+  [Asterinas](https://github.com/asterinas/asterinas) (`make kernel-asterinas`), with the same image. It serves an
   OpenAI-compatible API, a chat page, and a chat screen on the console.
 - **The model runs inside.** llama.cpp is linked into the Erlang VM: no Python,
   no separate model server, CPU only.
@@ -74,9 +76,10 @@ AVX2, FMA, F16C and BMI2:
 ```sh
 git clone --recurse-submodules https://github.com/hongsw/llm-os.git
 cd llm-os
-make all                  # image and kernels, about 20 minutes the first time
+make all                  # image and default kernel (linux-min), about 20 minutes the first time
 make model model-volume   # Qwen2.5-0.5B (398 MB) packed into a volume
-make run                  # boot; Ctrl-a x quits
+make run                  # boot linux-min; Ctrl-a x quits
+make kernel-asterinas     # optional: the Asterinas kernel; boot it with make run-asterinas
 ```
 
 Wait for `LLMOS model_ready`, then open <http://127.0.0.1:18080> or:
@@ -111,10 +114,10 @@ The full API is in [specs/openapi/llmos.v1.yaml](specs/openapi/llmos.v1.yaml).
  │                approval · audit log · task judge             │
  │  engine: llama.cpp (Rust NIF)      or   gateway → upstream   │
  └───────────────────────────────────────────────────────────────┘
- machine kernel: Asterinas (Rust)  ·  x86-64 · virtio · NVMe
+ machine kernel: linux-min (or Asterinas)  ·  x86-64 · virtio · NVMe
 ```
 
-Two kernels: the **machine kernel** (Asterinas) manages CPU, memory, disk and
+Two kernels: the **machine kernel** (linux-min by default, Asterinas optional) manages CPU, memory, disk and
 network and knows nothing about tokens; the **agent kernel** inside the Erlang VM
 decides who generates next, what stays in context, and which tools the model may
 call. Diagrams: [docs/architecture.md](docs/architecture.md). Why tool calls are

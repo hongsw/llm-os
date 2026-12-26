@@ -76,9 +76,10 @@ x86-64 리눅스 호스트, Docker(buildx), `/dev/kvm` 쓰기 권한이 필요�
 
 ```sh
 git clone --recurse-submodules <이 저장소> && cd llm-os
-make all                        # 이미지 + 커널 2종. 처음 약 20분
+make all                        # 이미지 + 기본 커널(linux-min). 처음 약 20분
+make kernel-asterinas           # (선택) Asterinas 커널. make run-asterinas로 부팅
 make model model-volume         # Qwen2.5-0.5B (398 MB) -> build/model.raw
-make run                        # Asterinas로 부팅, http://127.0.0.1:18080 (Ctrl-a x 로 종료)
+make run                        # linux-min으로 부팅, http://127.0.0.1:18080 (Ctrl-a x 로 종료)
 
 make model-7b model-volume-7b   # Qwen2.5-7B (4.7 GB) -> build/model-7b.raw
 make run-7b                     # 게스트 10 GB, 6 vCPU

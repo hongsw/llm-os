@@ -1,6 +1,8 @@
 # Asterinas 없이 llm-os를 만든다면: 후보 비교와 권장안
 
-작성 2026-12-19. **기본 커널은 바꾸지 않았다.** 기본 커널은 지금도 Asterinas이고, 바꿀지는 주인이 정한다. 이 문서는 판단 재료다.
+작성 2026-12-19. 이 문서는 판단 재료다.
+
+**2026-12-19 갱신: 기본 빌드를 linux-min으로 바꾸는 변경이 들어왔다.** 주인 결정은 "VirtualBox·N100 확인 후 기본 커널을 Asterinas에서 linux-min으로 전환"이다. VirtualBox는 확인했고(아래 [VirtualBox 기준 구성](#virtualbox-기준-구성-2026-12-19)), **N100 실물은 아직 확인하지 않았다**(주인이 이번에는 실물 부팅을 하지 않기로 함). 그래서 전환 PR은 N100 확인을 머지 전 조건으로 남긴다. Asterinas는 선택 경로로 그대로 빌드된다(`scripts/build.sh kernel-asterinas`, `KERNEL=asterinas`, `run-virtualbox.ps1 -Kernel asterinas`, `mkusb.sh`에 `KERNEL=` 지정).
 
 표시 규칙: **실측**은 이번에 돌려서 본 값, **추정**은 문서·소스만 보고 판단한 값, **미확인**은 확인할 방법이 없었던 것이다.
 
@@ -48,7 +50,7 @@ seL4/Microkit은 [M2 환경 기록](gates/m2-microkit-environment.md)에서 보�
 | 정상 속도 최저 게스트 메모리, 0.5B | 768 MB(640에서 SIGSEGV) | 768 MB(그 아래는 느려지며 버팀) | 미측정 | 미측정 |
 | 커널 이미지 | 6.08 MB | **3.15 MB**(bzImage) | 미확인 | 미확인 |
 | QEMU/KVM(virtio) | 됨 | 됨 | 됨(KVM만 지원) | 됨 |
-| VirtualBox | 됨(패치 9개) | virtio-net·NVMe·e1000 드라이버 포함, QEMU 대용으로 확인. **VirtualBox 자체는 미확인** | 안 됨(KVM 전용, 문서) | 미확인 |
+| VirtualBox | 됨(패치 9개) | **됨**(NucBox G3, 기준 구성, 3회 부팅·채팅, 실측). 커널 인자 `clocksource=acpi_pm` 하나 필요 | 안 됨(KVM 전용, 문서) | 미확인 |
 | N100 실물 랜(I226-V) | 없음, 2~3주 추정 | 메인라인 `igc`를 넣었다(빌드 확인, 실물 미확인) | 없음(추정) | 없음(추정) |
 | N100 USB 키보드·터치·저장장치 | 없음, 3~6주 추정 | 메인라인 xHCI·HID·`usb-storage`. QEMU `qemu-xhci`+`usb-storage`로 디스크 인식 확인 | 없음(추정) | 없음(추정) |
 | Flutter 임베더(fbdev·DRM/KMS, evdev) | fbdev로 됨, 커널 패치 2개 필요(PR #33) | **fbdev로 됨, 패치 0**(실측, 채팅 두 턴). DRM/KMS·GPU 드라이버도 메인라인에 있다 | 별도 프로세스·glibc 로더 필요 → 맞지 않음(추정) | 단일 프로세스라 별도 프로세스인 지금 구조가 안 됨(Nanos README) |
@@ -130,6 +132,23 @@ PR #33 브랜치로 만든 Flutter initramfs(46,310,065 B)를 **그대로** linu
 ![linux-min에서 Flutter 첫 화면](images/linux-min-flutter-1-home.png)
 ![linux-min에서 Flutter 채팅 두 턴](images/linux-min-flutter-2-chat.png)
 
+### VirtualBox 기준 구성 (2026-12-19)
+
+NucBox G3(Intel N100)의 VirtualBox 7.2.22, 기준 구성(3072 MB, 2 vCPU, ICH9, BIOS, 광 디스크 부팅, NVMe 데이터 디스크)에서 linux-min + Flutter(release AOT) 이미지를 이 브랜치의 `scripts/run-virtualbox.ps1`로 VM부터 새로 만들어 부팅했다. 자세한 방법과 표는 [virtualbox.md](virtualbox.md#linux-min-the-default-kernel-2026-12-19). 모두 실측이다.
+
+| 항목 | 값 |
+|---|---|
+| 헤드리스 첫 부팅(스크립트가 VM 생성 직후), `startvm` → `/healthz` 200 | 25.7 s(1회) |
+| GUI 3회, `startvm` → Flutter 첫 프레임 | 34.19 / 36.09 / 33.18 s(게스트 uptime 5.41 / 5.40 / 4.63) |
+| GUI 3회, `startvm` → 모델 준비 | 40.33 / 42.27 / 39.83 s(로드 6.1~7.5 s) |
+| Flutter 채팅 질문 → 답 완료 | 영어 2.45~2.92 s, 한국어 1.90~2.10 s, 6번 모두 맞는 답 |
+| 질문 → 첫 토큰(엔진 시작부터 `prompt_ms`) | 0.16~2.17 s, 부팅마다 크게 다름(원인 미확인) |
+| 메모리(두 질문 뒤) | `beam.smp` RSS 685 MB, 회수 불가 344~351 MB, Flutter 28 MB |
+
+- 같은 호스트에서 주인의 VM(`…-v020`)이 계속 돌고 있었다. 시간은 GRUB 대기 5초를 포함하고, `startvm --type gui`가 돌아오는 데만 16~20초 걸렸다.
+- **새로 드러난 것: Hyper-V 위 VirtualBox에서 TSC 보정 실패.** 커널이 TSC를 25~37 MHz로 잘못 잡아(실제 806.4 MHz) 게스트 시간이 약 30배 빨리 갔다(4회 중 3회). 커널 인자 `clocksource=acpi_pm`으로 고쳤고 `run-virtualbox.ps1`이 넣는다. `tsc=unstable`(HPET), VM의 `--paravirt-provider kvm`(kvm-clock, TSC 806.4 MHz)도 각 1회 확인했다. TSC 주파수 자체는 여전히 틀려 커널의 짧은 지연(`udelay`)이 짧아지는데, 이 때문에 문제가 생긴 것은 보지 못했다(영향은 추정).
+- Asterinas에서 화면에 보이던 로고·`[init]` 줄은 linux-min에서는 시리얼로만 간다(마지막 `console=`가 ttyS0). Flutter 첫 프레임 전까지 화면은 검다.
+
 ### 장치 대용 확인 (QEMU)
 
 VirtualBox·N100의 장치를 QEMU에 있는 것으로 대신 붙여 linux-min 하나로 부팅했다: NIC `e1000`, 모델 볼륨 NVMe, `qemu-xhci` + `usb-kbd` + `usb-tablet` + `usb-storage`.
@@ -158,8 +177,8 @@ VirtualBox·N100의 장치를 QEMU에 있는 것으로 대신 붙여 linux-min �
 
 새로 생기는 일(추정):
 
-1. **VirtualBox 확인**. NucBox G3의 VirtualBox에서 `run-virtualbox.ps1`의 GRUB 메뉴를 `multiboot2` 대신 `linux`/`initrd`로 바꿔 부팅해 봐야 한다. Hyper-V(NEM) 위 VirtualBox에서 Asterinas가 겪은 타이머 정지(`9009`)가 리눅스에서도 생기는지는 미확인이다. 앱의 `spare_cpu=last`는 커널과 무관하게 쓸 수 있다.
-2. **N100 실물**. `igc`, xHCI, HID, `usb-storage`가 메인라인에 있으므로 [n100-baremetal.md](n100-baremetal.md)의 드라이버 작성 추정(랜 2~3주, xHCI+HID 3~6주)이 설정 확인 수준으로 줄어든다(추정). USB 저장장치가 되므로 모델을 initramfs 대신 USB 파티션에 둘 수 있다. Intel 그래픽(`i915`)과 HDA 오디오는 이번 설정에 넣지 않았다(펌웨어 파일, 크기 문제). GOP 프레임버퍼(`simpledrm`)로 Flutter는 그릴 수 있다(QEMU에서 확인한 경로와 같음, 실물 미확인).
+1. ~~**VirtualBox 확인**~~ → 2026-12-19 확인(위). `run-virtualbox.ps1`이 `linux`/`initrd`로 부팅하고 `clocksource=acpi_pm`을 넣는다. Asterinas가 겪은 타이머 정지(`9009`)가 리눅스에서도 생기는지는 `spare_cpu=last`를 빼고 시험하지 않아 여전히 미확인이다.
+2. **N100 실물**(미확인, 전환 PR의 머지 전 조건). `scripts/mkusb.sh`가 linux-min으로 USB 이미지를 만들고(0.5B 포함 523 MB), QEMU UEFI USB 부팅에서 `/healthz` 9초·API 채팅까지 확인했다. 실물에서는 아직 부팅하지 않았다. `igc`, xHCI, HID, `usb-storage`가 메인라인에 있으므로 [n100-baremetal.md](n100-baremetal.md)의 드라이버 작성 추정(랜 2~3주, xHCI+HID 3~6주)이 설정 확인 수준으로 줄어든다(추정). USB 저장장치가 되므로 모델을 initramfs 대신 USB 파티션에 둘 수 있다. Intel 그래픽(`i915`)과 HDA 오디오는 이번 설정에 넣지 않았다(펌웨어 파일, 크기 문제). GOP 프레임버퍼(`simpledrm`)로 Flutter는 그릴 수 있다(QEMU에서 확인한 경로와 같음, 실물 미확인).
 3. **Flutter의 다음 단계**. PR #33이 "남은 일"로 둔 DRM dumb buffer 전환은 리눅스 DRM에서 바로 된다. GPU 가속(flutter-pi 같은 GBM/EGL 임베더)은 Mesa 사용자 공간이 필요하다(동적 링크, 크기 수십 MB, 추정).
 4. **유지보수**. 설정 조각 하나와 LTS 버전 하나를 관리한다. 6.18은 2026-12 기준 longterm이다(kernel.org `releases.json`).
 5. **부팅 다듬기**. `/init`까지 0.3초 차이를 줄이려면 대상별 설정(QEMU용·실물용) 분리, 압축 방식 변경을 시험한다.
@@ -171,7 +190,7 @@ VirtualBox·N100의 장치를 QEMU에 있는 것으로 대신 붙여 linux-min �
 
 ## 권장안
 
-1. **기본은 그대로 두고, `linux-min`을 두 번째 커널로 정식 지원한다.** `KERNEL=linux-min`(이 PR)으로 같은 initramfs를 돌릴 수 있게 해 두었다. 비용은 설정 파일 하나와 빌드 스크립트 하나다.
+1. ~~기본은 그대로 두고, `linux-min`을 두 번째 커널로 정식 지원한다.~~ → 주인 결정(2026-12-19)으로 기본을 linux-min으로 바꾸는 중이다. VirtualBox 확인 끝, N100 실물 확인이 남았다.
 2. **실물·VirtualBox·Flutter 목표에는 `linux-min`을 먼저 쓴다.** N100 키오스크와 Flutter 화면은 Asterinas에서 드라이버·커널 패치를 새로 써야 하지만 linux-min에서는 이미 있는 것을 켜는 일이다. 다음 확인 순서를 제안한다: ① NucBox G3 VirtualBox(3072 MB, 2 vCPU)에서 linux-min + Flutter 부팅 ② N100 실물 USB 부팅(랜·USB 키보드) ③ 7B 메모리(호스트에 7 GB 이상 여유가 있을 때).
 3. **기본 커널을 바꿀지는 ①②의 결과를 보고 주인이 정한다.** 판단 기준은 "커널도 Rust"라는 차별점을 실물 드라이버 수개월치와 바꿀 가치가 있는가이다. Asterinas는 클라우드 VM(virtio·ENA) 경로와 업스트림 기여 용도로 남길 수 있다.
 4. Unikraft·Nanos는 지금 목표(실물, Flutter 별도 프로세스)에 맞지 않아 더 보지 않는다.
