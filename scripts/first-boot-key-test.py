@@ -23,8 +23,7 @@ Scenarios (default: all, WORKERS at a time):
   headless     no framebuffer: the key goes nowhere, not to the serial port
   given        an image with API_KEY=: that key, nothing shown
   open         an image as mkusb.sh makes it today: no key asked for
-  flutter      the Flutter screen shows it, in both languages, before it asks for
-               one (compare flutter-*.png by eye with
+  flutter      the Flutter screen shows it (compare flutter-*.png by eye with
                flutter.key, which is read from the data disk)
   flutter-norandom   the Flutter screen says why there is none
 
@@ -546,7 +545,7 @@ def s_flutter(port):
         vm.wait(r"\] first frame ")
         time.sleep(4 * SLOW)
         first = disk_key(d)
-        vm.shot("1-key")
+        vm.shot("1-key")  # in both languages: none is chosen yet
         vm.shut_until(first)
         vm.type("\n")
         time.sleep(1 * SLOW)
