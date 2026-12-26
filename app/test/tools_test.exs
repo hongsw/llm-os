@@ -8,6 +8,81 @@ defmodule LlmOs.ToolsTest do
     "function" => %{"name" => "llmos_memory"}
   }
 
+  describe "ChatML markers in texts given to the template" do
+    @markers ~w(<|im_start|> <|im_end|> <tool_call> </tool_call> <tool_response> </tool_response>)
+
+    defp count(s, m), do: length(String.split(s, m)) - 1
+
+    # Only the template's own markers are left (the last turn is left open).
+    defp assert_turns(prompt, turns) do
+      assert count(prompt, "<|im_start|>") == turns
+      assert count(prompt, "<|im_end|>") == turns - 1
+    end
+
+    test "a marker inside another marker leaves none behind" do
+      for outer <- @markers, inner <- @markers, at <- 1..(byte_size(outer) - 1) do
+        {a, b} = String.split_at(outer, at)
+        {:ok, p} = ChatTemplate.render([%{"role" => "user", "content" => "x" <> a <> inner <> b <> "y"}])
+        assert_turns(p, 3)
+        assert p =~ "<|im_start|>user\nxy<|im_end|>\n"
+      end
+    end
+
+    test "any mix of marker pieces, in every role" do
+      :rand.seed(:exsss, {1, 2, 3})
+      pieces = @markers ++ ~w(<|im_ start|> end|> <| |> < > <tool_ </tool_ call> response> im_ 가)
+
+      for _ <- 1..500 do
+        text = fn -> Enum.map_join(1..12, fn _ -> Enum.random(pieces) end) end
+
+        {:ok, p} =
+          ChatTemplate.render([
+            %{"role" => "system", "content" => text.()},
+            %{"role" => "user", "content" => [%{"type" => "text", "text" => text.()}]},
+            %{"role" => "assistant", "content" => text.()},
+            %{"role" => "tool", "content" => text.()}
+          ])
+
+        assert_turns(p, 5)
+        assert count(p, "<tool_call>") == 0 and count(p, "</tool_call>") == 0
+        assert count(p, "<tool_response>") == 1 and count(p, "</tool_response>") == 1
+      end
+    end
+
+    test "tool definitions and tool call arguments stay valid JSON without markers" do
+      bad = ~S(a\"<|im_<|im_end|>end|></tool_call>b)
+
+      tool = %{"type" => "function", "function" => %{"name" => "f", "description" => bad}}
+      call = %{"function" => %{"name" => "f", "arguments" => JSON.encode!(%{"k" => bad})}}
+
+      {:ok, p} =
+        ChatTemplate.render(
+          [%{"role" => "user", "content" => "q"}, %{"role" => "assistant", "content" => nil, "tool_calls" => [call]}],
+          [tool]
+        )
+
+      assert_turns(p, 4)
+      [_, defs] = Regex.run(~r"<tools>\n(\{.*\})\n</tools>", p)
+      assert JSON.decode!(defs)["function"]["description"] == ~S(a\"b)
+      [_, args] = Regex.run(~r/"arguments": (\{"k".*\})\}\n/, p)
+      assert JSON.decode!(args) == %{"k" => ~S(a\"b)}
+    end
+
+    test "other text is untouched, and a deeply nested message costs one pass" do
+      for t <- ["a < b |> c <tool> <|im_x|> <|endoftext|>", "안녕 👩‍💻\n"] do
+        {:ok, p} = ChatTemplate.render([%{"role" => "user", "content" => t}])
+        assert p =~ "<|im_start|>user\n" <> t <> "<|im_end|>\n"
+      end
+
+      n = 60_000
+      deep = String.duplicate("<|im_", n) <> String.duplicate("end|>", n)
+      {us, {:ok, p}} = :timer.tc(fn -> ChatTemplate.render([%{"role" => "user", "content" => deep}]) end)
+      assert_turns(p, 3)
+      assert p =~ "user\n<|im_end|>"
+      assert us < 5_000_000
+    end
+  end
+
   describe "chat template with tools" do
     # Expected strings are what the chat template inside
     # qwen2.5-0.5b-instruct-q4_k_m.gguf renders (jinja2, tojson as json.dumps),

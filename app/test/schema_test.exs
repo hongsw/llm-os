@@ -239,8 +239,8 @@ end
 
 defmodule LlmOs.PressureSchemaTest do
   # The memory pressure draft (llmos-pressure v1, docs/memory-pressure.ko.md)
-  # and the kv_compressed audit entry it adds to llmos-state v1. Contract
-  # only: nothing in lib/ reads these yet, so the machine's own checker is
+  # and the kv_compressed audit entry it adds to llmos-state v1. LlmOs.Pressure
+  # checks every message with this schema, so the machine's own checker is
   # held to the same examples as CI's check-jsonschema.
   use ExUnit.Case, async: true
   alias LlmOs.Schema
@@ -286,5 +286,42 @@ defmodule LlmOs.PressureSchemaTest do
 
     for f <- files("specs/state/invalid/kv-*.json"),
         do: assert({:error, _} = Schema.validate(s, read(f)), f)
+  end
+end
+
+defmodule LlmOs.SetupSchemaTest do
+  # The `setup` audit entry (llmos-state v1, docs/setup-approval.ko.md).
+  # The machine's own checker is held to the same examples as CI's
+  # check-jsonschema; what it writes is checked in setup_approval_test.exs.
+  use ExUnit.Case, async: true
+  alias LlmOs.Schema
+
+  @state Path.expand("../priv/schemas/llmos-state.v1.schema.json", __DIR__)
+  @dir Path.expand("../../specs/state", __DIR__)
+
+  test "setup examples pass and the invalid ones are refused" do
+    s = Schema.load!(@state)
+    assert [_ | _] = ok = Path.wildcard(Path.join(@dir, "examples/audit-setup-*.json"))
+    assert [_ | _] = bad = Path.wildcard(Path.join(@dir, "invalid/setup-*.json"))
+    for f <- ok, do: assert(Schema.validate(s, JSON.decode!(File.read!(f))) == :ok, f)
+    for f <- bad, do: assert({:error, _} = Schema.validate(s, JSON.decode!(File.read!(f))), f)
+  end
+end
+
+defmodule LlmOs.ApiKeySchemaTest do
+  # The `api_key` audit entry (llmos-state v1, docs/first-boot-key.ko.md).
+  # Written by LlmOs.ApiKey (api_key_test covers the writing).
+  use ExUnit.Case, async: true
+  alias LlmOs.Schema
+
+  @state Path.expand("../priv/schemas/llmos-state.v1.schema.json", __DIR__)
+  @dir Path.expand("../../specs/state", __DIR__)
+
+  test "api_key examples pass and the invalid ones are refused" do
+    s = Schema.load!(@state)
+    assert [_ | _] = ok = Path.wildcard(Path.join(@dir, "examples/audit-api-key-*.json"))
+    assert [_ | _] = bad = Path.wildcard(Path.join(@dir, "invalid/api-key-*.json"))
+    for f <- ok, do: assert(Schema.validate(s, JSON.decode!(File.read!(f))) == :ok, f)
+    for f <- bad, do: assert({:error, _} = Schema.validate(s, JSON.decode!(File.read!(f))), f)
   end
 end

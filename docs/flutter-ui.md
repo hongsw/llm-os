@@ -92,17 +92,19 @@ Flutter 화면은 **다른 모든 클라이언트와 같은 HTTP API의 클라�
 | 상태(누가 답하나, 모델 준비 여부) | `GET /v1/llmos/status` → `engine.status`(`loading`/`ready`/`error`), `engine.model.name`, `engine.model.engine`(`gateway`면 외부 API), `engine.model.upstream` | 기존 |
 | 대화 | `POST /v1/chat/completions` `{"messages": [...], "stream": true}` → SSE `data: {choices[0].delta.content}` … `data: [DONE]`, 응답 헤더 `x-llmos-lang` | 기존 |
 | 중지 | 연결을 닫는다. 서버가 생성을 멈춘다(`LlmOs.Engine.cancel`) | 기존 |
-| 백엔드 선택 읽기 | `GET /v1/llmos/setup` → `{"needed", "configured_by": "cmdline"\|"saved"\|null, "current": {"backend","upstream","model","lang"}, "has_api_key", "models": [...]}`. API 키는 돌려주지 않는다 | 이 PR. item 602 워커와 맞춘 모양 |
-| 백엔드 선택 저장·전환 | `POST /v1/llmos/setup` `{"backend": "builtin", "model"?}` 또는 `{"backend": "gateway", "upstream", "model"?, "api_key"?, "lang"?}` → 200 `{"saved", "applies": "now", "current"}`. 400 잘못된 값(또는 데이터 볼륨 없이 `api_key`), 403 네트워크에서 admin token 없이, 409 커널 명령줄이 정함 | 이 PR. `LlmOs.Setup.save/2`와 `LlmOs.Application.apply_backend/0`을 그대로 쓴다. 콘솔 첫 화면과 같은 `setup.json`이라 한쪽에서 고른 것이 다른 쪽과 다음 부팅에 그대로 보인다 |
+| 백엔드 선택 읽기 | `GET /v1/llmos/setup` → `{"needed", "configured_by": "cmdline"\|"saved"\|null, "current": {"backend","upstream","model","lang","tz"}, "has_api_key", "models": [...], "timezones": [...]}`. API 키는 돌려주지 않는다. 시간대(`tz`, `timezones`)는 [timezone](timezone.ko.md) | 이 PR. item 602 워커와 맞춘 모양 |
+| 백엔드 선택 저장·전환 | `POST /v1/llmos/setup` `{"backend": "builtin", "model"?}` 또는 `{"backend": "gateway", "upstream", "model"?, "api_key"?, "lang"?}` → 200 `{"saved", "applies": "now", "current"}`. 400 잘못된 값(또는 데이터 볼륨 없이 `api_key`), 403 네트워크에서, 또는 로컬이라도 새 주소나 키를 admin token 없이, 503 감사 줄을 못 씀, 409 커널 명령줄이 정함 | 이 PR. `LlmOs.Setup.change/3`과 `LlmOs.Application.apply_backend/0`을 그대로 쓴다. 콘솔 첫 화면과 같은 `setup.json`이라 한쪽에서 고른 것이 다른 쪽과 다음 부팅에 그대로 보인다 |
 
 연결 방법은 **Unix 소켓 `/tmp/llmos.sock`**이다. `127.0.0.1:8080`이 아닌 이유:
 
 - Asterinas는 `0.0.0.0` 바인드를 인터페이스 하나(마지막에 등록된 것, NIC가 있으면 NIC)에만 붙인다(업스트림 패치 `0001`과 `kernel/core/src/net/socket/ip/common.rs`의 FIXME). 그래서 같은 기계 안에서 `127.0.0.1:8080`으로 연결하면 **거부(ECONNREFUSED)**되고, NIC 주소(`10.0.2.15:8080`)로는 된다. 게스트 안에서 정적 C 프로그램으로 확인했다.
 - NIC가 없는 실기(N100 베어메탈 등)에서도 Unix 소켓은 같다.
-- 이 소켓은 이미지 안의 프로세스만 닿으므로 네트워크 포트용 `llmos.api_key`를 적용하지 않는다(`LlmOs.Display.Local`). 같은 이유로 소켓에서 온 `POST /v1/llmos/setup`은 토큰 없이 허가한다. 네트워크에서 온 것은 admin token(`x-llmos-admin-token`, 도구 변경 승인과 같은 것)이 있어야 한다. item 602 워커와는 처음에 "`llmos.api_key`가 있으면 허가"로 정했는데, API 키는 채팅 클라이언트와 공유되므로 rebase 뒤 main에 들어온 admin token으로 바꿨다. 테스트: `app/test/display_test.exs`, `app/test/setup_api_test.exs`.
+- 이 소켓은 이미지 안의 프로세스만 닿으므로 네트워크 포트용 `llmos.api_key`를 적용하지 않는다(`LlmOs.Display.Local`). 같은 이유로 소켓에서 온 `POST /v1/llmos/setup`은 내장 엔진으로 돌아가기, 저장된 주소 그대로, 모델·언어·시간대만 바꾸기를 토큰 없이 허가한다. 새 게이트웨이 주소나 키는 로컬에서도 토큰이 있어야 한다([setup-approval](setup-approval.ko.md)). 네트워크에서 온 것은 admin token(`x-llmos-admin-token`, 도구 변경 승인과 같은 것)이 있어야 한다. item 602 워커와는 처음에 "`llmos.api_key`가 있으면 허가"로 정했는데, API 키는 채팅 클라이언트와 공유되므로 rebase 뒤 main에 들어온 admin token으로 바꿨다. 테스트: `app/test/display_test.exs`, `app/test/setup_api_test.exs`.
 - 첫 화면에서 고르는 것은 내장 모델과 게이트웨이 둘이다. 게이트웨이 주소와 키는 아직 Flutter 화면에서 입력하지 않는다. 저장된 주소가 없으면 화면이 "콘솔의 `/setup`에서 한 번 입력하라"고 알리고 지금 백엔드로 대화를 시작한다.
 
 키 메시지(`llmos/key` 채널, UTF-8 문자열): `c:<문자>`(시프트 반영된 글자), `k:<이름>`(`Enter`, `Backspace`, `Delete`, 방향키, `Home`, `End`, `PageUp`, `PageDown`, `Escape`, `Tab`, `HanEng`, `Ctrl+<글자>`). 임베더의 표준 입력으로 같은 형식의 줄을 넣어도 된다(`LlmOs.Display.key/1`).
+
+기계가 스스로 만든 API 키(`llmos.api_key_auto=1`, [first-boot-key](first-boot-key.ko.md) 4절)만은 HTTP가 아니라 표준입출력으로 오간다. 소켓은 앱도 읽을 수 있기 때문이다. BEAM이 홈 화면에 `a:<키> disk|memory`(만들 수 없었으면 `a:`)를 보내고, 채팅에 `/key`나 `/key new`를 치면 화면이 `llmos-req:key`, `llmos-req:key new`를 출력한다. BEAM이 6초 안에 답하지 않으면 화면은 보여 줄 키가 없거나 바뀌지 않았다고 알린다. `a:` 줄은 출력하지 않는다. 출력하면 직렬 로그에 남는다.
 
 ### 측정
 
@@ -171,7 +173,7 @@ QEMU 창(또는 모니터의 `screendump`, `sendkey`)에서 화면을 보고 입
 ## 남은 일
 
 1. **release 엔진 배포.** 지금은 `scripts/build-flutter-engine.sh`로 각자 빌드한다. 한 번 빌드한 `libflutter_engine.so`와 `gen_snapshot`을 릴리스 자산으로 올리고 Dockerfile에서 체크섬으로 받으면 빌드 호스트마다 30 GB·15분이 필요 없다. 엔진 `strip` 뒤 17.6 MB 중 쓰지 않는 부분(Impeller, Vulkan 경로)을 GN 인자로 더 뺄 수 있는지도 볼 일이다.
-2. **게이트웨이 설정을 Flutter 화면에서.** 지금 Flutter 첫 화면은 내장/게이트웨이 선택만 하고, 게이트웨이 주소·키·모델 입력은 콘솔의 `/setup`에 맡긴다. `POST /v1/llmos/setup`은 이미 그 필드를 받으므로 화면에 입력란만 더하면 된다.
+2. **게이트웨이 설정을 Flutter 화면에서.** 지금 Flutter 첫 화면은 내장/게이트웨이 선택만 하고, 게이트웨이 주소·키·모델 입력은 콘솔의 `/setup`에 맡긴다. `POST /v1/llmos/setup`은 이미 그 필드를 받지만 admin token이 있어야 하므로([setup-approval](setup-approval.ko.md)) 화면에 토큰 입력도 필요하다.
 3. **콘솔과 화면의 첫 화면 동기화.** 저장 안 된 첫 부팅에서는 시리얼의 콘솔 첫 화면과 Flutter 첫 화면이 둘 다 뜬다. Flutter에서 고르면 저장은 되지만 시리얼의 콘솔은 자기 질문을 계속 기다린다.
 4. **DRM으로 옮기기(A').** 커널이 부트 프레임버퍼를 DRM으로 넘기면 fb0이 사라질 수 있다. present 콜백을 dumb buffer + `DIRTYFB`로 바꾸면 된다.
 5. **입력.** 마우스(i8042 mouse가 evdev로 보임), 키 반복 속도, US 외 배열. 지금은 키보드 전용 UI다. N100 실물은 USB 입력 드라이버가 없어 아직 쓸 수 없다([n100-baremetal.md](n100-baremetal.md)).

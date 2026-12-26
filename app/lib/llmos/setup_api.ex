@@ -6,27 +6,34 @@ defmodule LlmOs.SetupApi do
 
       GET  /v1/llmos/setup
         200 {"needed": bool, "configured_by": "cmdline" | "saved" | null,
-             "current": {"backend", "upstream", "model", "lang"} | null,
-             "has_api_key": bool, "models": ["/data/models/x.gguf", ...]}
+             "current": {"backend", "upstream", "model", "lang", "tz"} | null,
+             "has_api_key": bool, "models": ["/data/models/x.gguf", ...],
+             "timezones": [{"id", "offset_minutes", "dst", "names"}, ...]}
 
       POST /v1/llmos/setup
         {"backend": "gateway", "upstream": "https://host/v1", "model": "name",
          "api_key": "..." (optional; "" deletes it, absent keeps it), "lang": "ko"}
         {"backend": "builtin", "model": "/data/models/x.gguf"}
+        {"tz": "Asia/Seoul"}  (time zone only; the backend choice stays)
+        Every form takes an optional "tz" (one of `timezones[].id`).
         200 {"saved": bool, "applies": "now", "current": {...}}
         400 bad field, or an api_key with no data volume to keep it in
-        403 asked over the network without the admin token
-        409 the kernel command line chooses the backend
+        403 no admin token where one is needed (below)
+        409 the kernel command line chooses the backend (not for the tz-only form)
+        503 the change could not be written to the audit log; nothing changed
 
   The API key never comes back. A change applies at once
   (`LlmOs.Application.apply_backend/0`); `saved` is false when there is no
   data volume and the choice lasts for this boot only.
 
-  Changing the upstream URL and key is allowed from the screen's Unix socket
-  (`LlmOs.Display.Local`), or over the network with the admin token in
-  `x-llmos-admin-token` (a signed token with scope `setup`, or the shared
-  secret during the transition: docs/admin-token.ko.md; none set means
-  network requests get 403), so an open port cannot redirect the machine.
+  Who may (docs/setup-approval.ko.md): over the network everything needs the
+  admin token in `x-llmos-admin-token` (a signed token with scope `setup`, or
+  the shared secret during the transition: docs/admin-token.ko.md). The
+  local listeners (`LlmOs.Display.Local`) need it for a new gateway address
+  or key; going back to the built-in engine, and changes of only the model,
+  the language or the time zone, need none there. Every change of the
+  destination is a `setup` audit entry, written before the change. A key
+  stays only with the address it was entered for.
   """
   import Plug.Conn
 
@@ -43,29 +50,66 @@ defmodule LlmOs.SetupApi do
     json(conn, 200, %{
       needed: Setup.needed?(),
       configured_by: configured_by,
-      current: public(Setup.current()),
+      current: current_for_get(),
       has_api_key: has_api_key?(Setup.key_path()),
-      models: models()
+      models: models(),
+      timezones: LlmOs.TimeZone.all()
     })
+  end
+
+  # Time zone only (docs/timezone.ko.md 4절): no backend, so the command line
+  # choosing the backend does not matter.
+  def post(conn, %{"tz" => _} = body, remote_ok) when not is_map_key(body, "backend") do
+    with :ok <- allowed(conn, remote_ok),
+         :ok <- only_tz(body),
+         {:ok, tz} <- tz(body["tz"]) do
+      saved = Setup.put_tz(tz) == :ok
+      json(conn, 200, %{saved: saved, applies: "now", current: in_effect(tz)})
+    else
+      {code, msg, type} -> error(conn, code, msg, type)
+      {status, msg, type, code} -> json(conn, status, %{error: %{message: msg, type: type, code: code}})
+    end
   end
 
   def post(conn, body, remote_ok) do
     with :ok <- allowed(conn, remote_ok),
          :ok <- not_cmdline(),
          {:ok, choice, api_key} <- validate(body),
-         :ok <- key_storable(api_key) do
-      saved =
-        case Setup.save(choice, api_key) do
-          :ok -> true
-          {:error, _} -> false
-        end
-
+         :ok <- key_storable(api_key),
+         {:ok, result} <- Setup.change(choice, api_key, &authorize(conn, remote_ok, &1)) do
       apply_backend()
-      json(conn, 200, %{saved: saved, applies: "now", current: public(Setup.current())})
+
+      json(conn, 200, %{
+        saved: result == :ok,
+        applies: "now",
+        current: public(Setup.current(), Setup.tz())
+      })
     else
+      {:error, reason} -> refused(conn, reason)
       {code, msg, type} -> error(conn, code, msg, type)
       {status, msg, type, code} -> json(conn, status, %{error: %{message: msg, type: type, code: code}})
     end
+  end
+
+  # A change of the destination: the token, or, on this machine only, the way
+  # back to the built-in engine.
+  defp authorize(_conn, {:ok, info}, _change), do: {:ok, "admin", info}
+
+  defp authorize(%{private: %{llmos_local: true}}, _, %{"after" => %{"backend" => "builtin"}}),
+    do: {:ok, "local", nil}
+
+  defp authorize(_conn, {:error, status, msg, type, code}, _change),
+    do: {:error, {status, msg, type, code}}
+
+  defp refused(conn, {status, msg, type, code}),
+    do: json(conn, status, %{error: %{message: msg, type: type, code: code}})
+
+  defp refused(conn, :persistence_degraded),
+    do: error(conn, 503, LlmOs.Task.persistence_msg(), "persistence_degraded")
+
+  defp refused(conn, :configured_by_cmdline) do
+    {code, msg, type} = by_cmdline()
+    error(conn, code, msg, type)
   end
 
   @doc false
@@ -73,23 +117,29 @@ defmodule LlmOs.SetupApi do
     with {:ok, upstream} <- url(b["upstream"]),
          {:ok, model} <- opt_string(b, "model"),
          {:ok, lang} <- lang(b["lang"]),
-         {:ok, key} <- opt_string(b, "api_key") do
+         {:ok, tz} <- tz(b["tz"]),
+         {:ok, key} <- key(b) do
       {:ok,
        compact(%{
          "backend" => "gateway",
          "upstream" => upstream,
          "model" => model,
-         "lang" => lang
+         "lang" => lang,
+         "tz" => tz
        }), key}
     end
   end
 
   def validate(%{"backend" => "builtin"} = b) do
     with {:ok, model} <- builtin_model(b["model"]),
-         {:ok, lang} <- lang(b["lang"]) do
+         {:ok, lang} <- lang(b["lang"]),
+         {:ok, tz} <- tz(b["tz"]) do
       if Map.has_key?(b, "api_key"),
         do: bad("api_key only applies to the gateway backend"),
-        else: {:ok, compact(%{"backend" => "builtin", "model" => model, "lang" => lang}), nil}
+        else:
+          {:ok,
+           compact(%{"backend" => "builtin", "model" => model, "lang" => lang, "tz" => tz}),
+           nil}
     end
   end
 
@@ -103,10 +153,11 @@ defmodule LlmOs.SetupApi do
   defp allowed(_conn, {:error, status, msg, type, code}), do: {status, msg, type, code}
 
   defp not_cmdline do
-    if Setup.cmdline_configured?(),
-      do: {409, "the kernel command line chooses the backend", "configured_by_cmdline"},
-      else: :ok
+    if Setup.cmdline_configured?(), do: by_cmdline(), else: :ok
   end
+
+  defp by_cmdline,
+    do: {409, "the kernel command line chooses the backend", "configured_by_cmdline"}
 
   # Without a data volume the key could not be read back (LlmOs.Upstream reads
   # it from the file), so refuse rather than drop it silently.
@@ -123,17 +174,32 @@ defmodule LlmOs.SetupApi do
     :ok
   end
 
+  # The address is shown in the audit log, so it may carry no secret.
   defp url(u) when is_binary(u) do
-    case URI.parse(u) do
-      %URI{scheme: s, host: h} when s in ["http", "https"] and is_binary(h) and h != "" ->
-        {:ok, u}
-
-      _ ->
-        bad("upstream must be an http:// or https:// URL")
+    case LlmOs.Upstream.parse_url(u) do
+      {:ok, _} -> {:ok, u}
+      {:error, _} -> bad_url()
     end
   end
 
-  defp url(_), do: bad("upstream must be an http:// or https:// URL")
+  defp url(_), do: bad_url()
+
+  defp bad_url,
+    do:
+      bad(
+        "upstream must be an http:// or https:// URL without user name, password, query or fragment"
+      )
+
+  # Never quoted in an error.
+  defp key(b) do
+    with {:ok, k} when is_binary(k) <- opt_string(b, "api_key") do
+      trimmed = String.trim(k)
+
+      if LlmOs.Upstream.valid_key?(trimmed) and (trimmed != "" or k == ""),
+        do: {:ok, trimmed},
+        else: bad("api_key must be printable ASCII")
+    end
+  end
 
   defp builtin_model(nil), do: {:ok, nil}
 
@@ -147,6 +213,20 @@ defmodule LlmOs.SetupApi do
   defp lang(l) when l in ["ko", "en"], do: {:ok, l}
   defp lang(_), do: bad(~s(lang must be "ko" or "en"))
 
+  defp tz(nil), do: {:ok, nil}
+
+  defp tz(t) when is_binary(t) do
+    if LlmOs.TimeZone.valid?(t), do: {:ok, t}, else: bad("tz must be one of the ids in timezones")
+  end
+
+  defp tz(_), do: bad("tz must be a string")
+
+  defp only_tz(b) do
+    if Map.has_key?(b, "api_key"),
+      do: bad("api_key only applies to the gateway backend"),
+      else: :ok
+  end
+
   defp opt_string(b, k) do
     case b[k] do
       nil -> {:ok, nil}
@@ -159,8 +239,30 @@ defmodule LlmOs.SetupApi do
 
   defp compact(m), do: for({k, v} <- m, v != nil, into: %{}, do: {k, v})
 
-  defp public(nil), do: nil
-  defp public(%{} = c), do: Map.take(c, ["backend", "upstream", "model", "lang"])
+  defp public(nil, _tz), do: nil
+
+  defp public(%{} = c, tz) do
+    c |> Map.take(["backend", "upstream", "model", "lang"]) |> then(&if(tz, do: Map.put(&1, "tz", tz), else: &1))
+  end
+
+  # When the command line chose the backend and only a time zone is saved,
+  # `current` is the backend running now with that zone, so a screen sees the
+  # zone after a reboot; otherwise the saved choice (null when none).
+  defp current_for_get do
+    case {Setup.current(), Setup.tz()} do
+      {nil, tz} when is_binary(tz) -> if Setup.cmdline_configured?(), do: in_effect(tz)
+      {c, tz} -> public(c, tz)
+    end
+  end
+
+  # The answer to the tz-only form: the saved choice, or, when the command
+  # line chose the backend and nothing is saved, the backend running now
+  # (`SetupCurrent` needs one; a bad llmos.backend= counts as gateway, as in
+  # the router).
+  defp in_effect(tz) do
+    public(Setup.current(), tz) ||
+      %{"backend" => if(LlmOs.Upstream.backend() == :builtin, do: "builtin", else: "gateway"), "tz" => tz}
+  end
 
   defp has_api_key?(p) when is_binary(p) do
     case File.stat(p) do

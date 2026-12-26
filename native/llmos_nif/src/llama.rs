@@ -3,7 +3,7 @@
 //! the ggml archives; nothing here is found at build time of this crate).
 //!
 //! Same contract as the candle backend in `llm.rs`: `llama_load/4` runs on a
-//! dirty I/O scheduler, `llama_generate/10` returns at once and the model's
+//! dirty I/O scheduler, `llama_generate/11` returns at once and the model's
 //! native thread sends `{:llmos_token, job, text}` and a final
 //! `{:llmos_done, job, reason, stats}` or `{:llmos_error, job, message}`.
 
@@ -22,6 +22,7 @@ struct GenParams {
     top_k: i32,
     seed: u32,
     repeat_penalty: f32,
+    reuse_gap: i32,
 }
 
 #[repr(C)]
@@ -33,6 +34,7 @@ struct GenStats {
     prompt_ms: f64,
     gen_ms: f64,
     finish: i32,
+    shifted_tokens: i32,
 }
 
 type PieceCb = extern "C" fn(user: *mut c_void, piece: *const c_char, len: c_int) -> c_int;
@@ -41,6 +43,7 @@ extern "C" {
     fn llmos_llama_load(path: *const c_char, n_ctx: i32, n_threads: i32, load_mode: i32, err: *mut c_char, err_len: i32) -> *mut c_void;
     fn llmos_llama_free(m: *mut c_void);
     fn llmos_llama_meta(m: *const c_void, key: *const c_char, buf: *mut c_char, buf_len: i32) -> i32;
+    fn llmos_llama_thread_cpus(h: *const c_void, buf: *mut c_char, buf_len: i32) -> i32;
     fn llmos_llama_n_ctx(m: *const c_void) -> i32;
     fn llmos_llama_count_tokens(m: *const c_void, text: *const c_char, len: i32) -> i32;
     #[allow(clippy::too_many_arguments)]
@@ -66,9 +69,10 @@ extern "C" {
 /// them have arrived, so two of them sharing a CPU cost a scheduler time
 /// slice per node (seconds per token). Linux migrates such threads apart;
 /// Asterinas picks a thread's CPU once, when it is spawned (least loaded,
-/// round robin on ties), and never moves it. Spawning this thread and then
-/// the pool workers back to back at load time spreads them over the CPUs; a
-/// thread spawned per request would land on a sleeping worker's CPU.
+/// round robin on ties), and never moves it. So the threads must be apart from
+/// the start and stay the same: this thread creates the pool workers once and
+/// checks where they landed (llama_shim/thread_placement.h); a thread spawned
+/// per request would land on a sleeping worker's CPU.
 enum Job {
     Generate { pid: LocalPid, job: u64, prompt: String, params: GenParams },
 }
@@ -141,17 +145,28 @@ fn llama_load(
 
     let h = loaded_rx.recv().map_err(|_| "model thread died while loading".to_string())?? as *const c_void;
     let arch = meta(h, "general.architecture");
-    let info = vec![
+    let mut cpus = [0u8; 512];
+    let pool_tries = unsafe { llmos_llama_thread_cpus(h, cpus.as_mut_ptr() as *mut c_char, cpus.len() as i32) };
+    let mut info = vec![
         ("engine".to_string(), "llama.cpp".to_string()),
         ("name".to_string(), meta(h, "general.name")),
         ("architecture".to_string(), arch.clone()),
         ("file_type".to_string(), meta(h, "general.file_type")),
         ("trained_context_length".to_string(), meta(h, &format!("{arch}.context_length"))),
         ("context_length".to_string(), unsafe { llmos_llama_n_ctx(h) }.to_string()),
+        // For the KV size in llmos-pressure heartbeats (LlmOs.Engine.kv_bytes_per_token/1).
+        ("block_count".to_string(), meta(h, &format!("{arch}.block_count"))),
+        ("embedding_length".to_string(), meta(h, &format!("{arch}.embedding_length"))),
+        ("head_count".to_string(), meta(h, &format!("{arch}.attention.head_count"))),
+        ("head_count_kv".to_string(), meta(h, &format!("{arch}.attention.head_count_kv"))),
         ("threads".to_string(), threads.to_string()),
         ("load_mode".to_string(), load_mode.to_string()),
         ("load_total_ms".to_string(), t0.elapsed().as_millis().to_string()),
     ];
+    if pool_tries > 0 {
+        info.push(("thread_cpus".to_string(), err_string(&cpus)));
+        info.push(("thread_pool_tries".to_string(), pool_tries.to_string()));
+    }
     let model = LlamaModel { tx: Mutex::new(tx), handle: h as usize, busy, cancel };
     Ok((ResourceArc::new(model), info))
 }
@@ -202,6 +217,7 @@ fn run(h: *mut c_void, pid: &LocalPid, job: u64, prompt: &str, params: &GenParam
         let s: Vec<(&str, f64)> = vec![
             ("prompt_tokens", stats.prompt_tokens as f64),
             ("reused_tokens", stats.reused_tokens as f64),
+            ("shifted_tokens", stats.shifted_tokens as f64),
             ("completion_tokens", stats.completion_tokens as f64),
             ("prompt_ms", stats.prompt_ms),
             ("gen_ms", stats.gen_ms),
@@ -226,6 +242,7 @@ fn llama_generate(
     top_k: usize,
     seed: u64,
     repeat_penalty: f64,
+    reuse_gap: i64,
 ) -> Result<rustler::Atom, rustler::Atom> {
     if model.busy.swap(true, Ordering::SeqCst) {
         return Err(atoms::busy());
@@ -238,6 +255,7 @@ fn llama_generate(
         top_k: top_k.min(i32::MAX as usize) as i32,
         seed: seed as u32,
         repeat_penalty: repeat_penalty as f32,
+        reuse_gap: reuse_gap.clamp(0, i32::MAX as i64) as i32,
     };
     let sent = model.tx.lock().map(|tx| tx.send(Job::Generate { pid, job, prompt, params }).is_ok()).unwrap_or(false);
     if sent {

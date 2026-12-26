@@ -25,7 +25,9 @@
 #   INITRAMFS=$BUILD/initramfs.cpio.gz
 #   MODEL=$BUILD/models/qwen2.5-0.5b-instruct-q4_k_m.gguf   ("" = no model;
 #                                                 only the gateway entry works)
-#   THREADS=2                                     llmos.threads for built-in
+#   THREADS=1                                     llmos.threads for built-in. With 2 and the Flutter
+#                                                 screen, a third to a half of boots stall
+#                                                 (docs/gates/release-0.4-image.md)
 #   UPSTREAM=http://192.168.0.10:8282/v1          gateway entry's llmos.upstream
 #   UPSTREAM_MODEL=decision                       gateway entry's llmos.upstream_model
 #   API_KEY=                                      llmos.api_key (empty: none)
@@ -48,7 +50,7 @@ BUILD=${BUILD:-$ROOT/build}
 KERNEL=${KERNEL:-$BUILD/vmlinuz-min}
 INITRAMFS=${INITRAMFS:-$BUILD/initramfs.cpio.gz}
 MODEL=${MODEL-$BUILD/models/qwen2.5-0.5b-instruct-q4_k_m.gguf}
-THREADS=${THREADS:-2}
+THREADS=${THREADS:-1}
 UPSTREAM=${UPSTREAM:-http://192.168.0.10:8282/v1}
 UPSTREAM_MODEL=${UPSTREAM_MODEL:-decision}
 API_KEY=${API_KEY:-}
@@ -133,10 +135,13 @@ EOF
   # on the screen (PCI IDs, NIC link, USB devices and input devices as they
   # attach), /init's DHCP line, the selftest and LLMOS hw_* device lists
   # (llmos.hwinfo=1, LlmOs.HwInfo) that stay on the screen. For checking new hardware
-  # with a camera when there is no serial port.
+  # with a camera when there is no serial port. Without API_KEY= it gets a key
+  # nobody knows: nothing here needs the network API, so it stays shut, and no
+  # first-boot key page covers the lists.
   if [ $KIND = linux ] && [ -n "$MODEL" ]; then
+    SHUT=; [ -n "$API_KEY" ] || [ "${NO_KEY:-}" = 1 ] || SHUT="llmos.api_key=$(od -An -N16 -tx1 /dev/urandom | tr -d ' \n')"
     entry "llm-os diagnostics: kernel device log on screen, selftest" \
-      "$B ignore_loglevel llmos.ui=off llmos.console=off llmos.hwinfo=1 llmos.selftest=1 llmos.selftest_tokens=32"
+      "$B $SHUT ignore_loglevel llmos.ui=off llmos.console=off llmos.hwinfo=1 llmos.selftest=1 llmos.selftest_tokens=32"
   fi
   echo "menuentry 'Firmware setup (UEFI only)' { fwsetup }"
 } > "$STAGE/iso/boot/grub/grub.cfg"

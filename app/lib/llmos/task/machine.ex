@@ -98,6 +98,16 @@ defmodule LlmOs.Task.Machine do
   def change(_, _), do: {:error, :not_enabled}
 
   @doc """
+  More changes of an approved turn whose step was counted already (this
+  server restarted between two calls of the turn): no further step, only the
+  invariants. For the model the turn is one `Change`.
+  """
+  def same_turn(%__MODULE__{phase: :run, approved: false} = m, invariants_ok),
+    do: {:ok, if(invariants_ok, do: m, else: fail(m, :invariant_broken))}
+
+  def same_turn(_, _), do: {:error, :not_enabled}
+
+  @doc """
   An approved turn applied nothing (a stale revert): the approval is used
   up, nothing changed. A stutter for the model (no change, no step).
   """

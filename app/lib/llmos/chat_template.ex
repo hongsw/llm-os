@@ -58,7 +58,7 @@ defmodule LlmOs.ChatTemplate do
   defp tools_block([]), do: ""
 
   defp tools_block(tools) do
-    @tools_head <> Enum.map_join(tools, &("\n" <> pyjson(&1))) <> @tools_tail
+    @tools_head <> Enum.map_join(tools, &("\n" <> sanitize(pyjson(&1)))) <> @tools_tail
   end
 
   # Consecutive tool results share one user turn, as in Qwen's template.
@@ -130,7 +130,7 @@ defmodule LlmOs.ChatTemplate do
     Enum.reduce_while(calls, {:ok, []}, fn
       %{"function" => %{"name" => name} = f}, {:ok, acc} when is_binary(name) ->
         case arguments(f["arguments"]) do
-          {:ok, args} -> {:cont, {:ok, [{sanitize(name), args} | acc]}}
+          {:ok, args} -> {:cont, {:ok, [{sanitize(name), sanitize(args)} | acc]}}
           :error -> {:halt, {:error, "tool call arguments must be a JSON object"}}
         end
 
@@ -143,7 +143,9 @@ defmodule LlmOs.ChatTemplate do
     end
   end
 
-  # Re-encoded so that nothing but JSON reaches the prompt.
+  # Re-encoded so that nothing but JSON reaches the prompt. A marker has no
+  # quote or backslash, so it can only sit inside one JSON string, and
+  # `sanitize/1` leaves the JSON valid.
   defp arguments(nil), do: {:ok, "{}"}
   defp arguments(%{} = m), do: {:ok, pyjson(m)}
 
@@ -202,9 +204,27 @@ defmodule LlmOs.ChatTemplate do
   defp text(_), do: :error
 
   # A message must not be able to open or close a turn, or fake a tool call
-  # or result, by itself.
+  # or result, by itself. The result contains no marker at all, also when
+  # removing one brings the two halves of another together: the text is copied
+  # byte by byte, and a marker is taken off the end of the copy as soon as it
+  # is complete. One pass, so a long message costs no more than its length.
+  # The shim relies on this (native/llama_shim/prompt_tokens.h): it makes
+  # control tokens of the ChatML markers in the prompt and of nothing else.
   @markers ~w(<|im_start|> <|im_end|> <tool_call> </tool_call> <tool_response> </tool_response>)
-  defp sanitize(t), do: Enum.reduce(@markers, t, &String.replace(&2, &1, ""))
+  defp sanitize(t) do
+    if String.contains?(t, @markers),
+      do: t |> strip([]) |> Enum.reverse() |> :erlang.list_to_binary(),
+      else: t
+  end
+
+  defp strip(<<b, rest::binary>>, copied), do: strip(rest, drop_marker([b | copied]))
+  defp strip(<<>>, copied), do: copied
+
+  for m <- @markers do
+    defp drop_marker(unquote(m |> String.to_charlist() |> Enum.reverse()) ++ copied), do: copied
+  end
+
+  defp drop_marker(copied), do: copied
 
   @doc """
   Splits generated text into content and tool calls. Returns

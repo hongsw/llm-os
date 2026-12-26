@@ -1,5 +1,7 @@
 // llmos_llama: see llmos_llama.h. Written against llama.cpp e73bdeb (2026-12-12).
 #include "llmos_llama.h"
+#include "prompt_tokens.h"
+#include "thread_placement.h"
 #include "llama.h"
 #include "ggml-cpu.h"
 
@@ -10,6 +12,7 @@
 #include <mutex>
 #include <pthread.h>
 #include <string>
+#include <string_view>
 #include <vector>
 
 struct llmos_llama {
@@ -17,8 +20,11 @@ struct llmos_llama {
     llama_context *ctx = nullptr;
     const llama_vocab *vocab = nullptr;
     ggml_threadpool *threadpool = nullptr;
+    std::vector<int> cpus;           // the CPUs its threads were placed on
+    int32_t pool_tries = 0;          // pools created until they were apart
     int32_t n_batch = 512;
     std::vector<llama_token> cached; // tokens currently in the KV cache (sequence 0)
+    int32_t shift_streak = 0;        // reuse_gap turns in a row since KV was last evaluated in full
 };
 
 namespace {
@@ -56,16 +62,7 @@ double ms_since(std::chrono::steady_clock::time_point t0) {
 }
 
 bool tokenize(const llama_vocab *vocab, const char *text, int32_t len, std::vector<llama_token> &out) {
-    // ChatML markers are special tokens: parse them, add nothing ourselves.
-    out.resize((size_t)len + 16);
-    int32_t n = llama_tokenize(vocab, text, len, out.data(), (int32_t)out.size(), false, true);
-    if (n < 0) {
-        out.resize((size_t)(-n));
-        n = llama_tokenize(vocab, text, len, out.data(), (int32_t)out.size(), false, true);
-    }
-    if (n < 0) return false;
-    out.resize((size_t)n);
-    return true;
+    return llmos::prompt_tokens(vocab, std::string_view(text, (size_t)len), out);
 }
 
 // Length of the longest prefix of s that does not end inside a UTF-8 sequence.
@@ -129,8 +126,10 @@ extern "C" llmos_llama *llmos_llama_load(const char *gguf_path, int32_t n_ctx, i
         // run every generation (see llama.rs). Without it ggml creates and
         // joins n_threads - 1 threads for every llama_decode, i.e. per token.
         if (n_threads > 1) {
-            ggml_threadpool_params tp = ggml_threadpool_params_default(n_threads);
-            m->threadpool = ggml_threadpool_new(&tp);
+            llmos::placed_pool p = llmos::new_pool_apart(n_threads);
+            m->threadpool = p.pool;
+            m->cpus = p.cpus;
+            m->pool_tries = p.tries;
             if (m->threadpool) llama_attach_threadpool(m->ctx, m->threadpool, m->threadpool);
         }
         // Warm-up: one token through every layer. With mmap this is what
@@ -163,6 +162,13 @@ extern "C" int32_t llmos_llama_meta(const llmos_llama *m, const char *key, char 
 
 extern "C" int32_t llmos_llama_n_ctx(const llmos_llama *m) { return (int32_t)llama_n_ctx(m->ctx); }
 
+extern "C" int32_t llmos_llama_thread_cpus(const llmos_llama *m, char *buf, int32_t buf_len) {
+    std::string s;
+    for (int c : m->cpus) s += (s.empty() ? "" : ",") + std::to_string(c);
+    set_err(buf, buf_len, s);
+    return m->pool_tries;
+}
+
 extern "C" int32_t llmos_llama_count_tokens(const llmos_llama *m, const char *text, int32_t len) {
     std::vector<llama_token> toks;
     return tokenize(m->vocab, text, len, toks) ? (int32_t)toks.size() : -1;
@@ -192,8 +198,42 @@ extern "C" int32_t llmos_llama_generate(llmos_llama *m, const char *prompt, int3
         // prompt token must be evaluated again to get fresh logits.
         size_t keep = 0;
         while (keep < m->cached.size() && keep < tokens.size() && m->cached[keep] == tokens[keep]) keep++;
-        if (keep == tokens.size()) keep--;
         llama_memory_t mem = llama_get_memory(m->ctx);
+
+        // llmos-pressure sliding_window: the new prompt is the cached one
+        // with whole messages cut out after the protected prefix. Find where
+        // the rest of the prompt picks up again in the cache, remove the cut
+        // run from the KV cache and shift what follows back by its length
+        // (RoPE shift, as llama.cpp's own context shift does), so the kept
+        // recent turns are not evaluated again. Only asked for on a turn the
+        // Engine compressed; any other prompt keeps the plain prefix reuse.
+        //
+        // The kept KV was computed while the cut tokens were still in front
+        // of it, so it is an approximation of evaluating again, and it
+        // compounds: measured on Qwen2.5-0.5B, answers fell into a loop and
+        // lost the code words of the last turns after ~8 shifts in a row. So
+        // after p->reuse_gap shifted turns the next compressed turn is
+        // evaluated in full (from the protected prefix on), which refreshes it.
+        int32_t shifted = 0;
+        bool refresh = p->reuse_gap > 0 && m->shift_streak >= p->reuse_gap;
+        if (refresh) m->shift_streak = 0;
+        if (p->reuse_gap > 0 && !refresh && keep < m->cached.size() && keep < tokens.size() && llama_memory_can_shift(mem)) {
+            size_t best_q = 0, best_len = 0;
+            for (size_t q = keep + 1; q < m->cached.size(); q++) {
+                if (m->cached[q] != tokens[keep]) continue;
+                size_t len = 0;
+                while (q + len < m->cached.size() && keep + len < tokens.size() && m->cached[q + len] == tokens[keep + len]) len++;
+                if (len > best_len) { best_len = len; best_q = q; }
+            }
+            if (best_len >= 16 && llama_memory_seq_rm(mem, 0, (llama_pos)keep, (llama_pos)best_q)) {
+                llama_memory_seq_add(mem, 0, (llama_pos)best_q, -1, -(llama_pos)(best_q - keep));
+                m->cached.erase(m->cached.begin() + (long)keep, m->cached.begin() + (long)best_q);
+                keep += best_len;
+                shifted = (int32_t)best_len;
+                m->shift_streak++;
+            }
+        }
+        if (keep == tokens.size()) { keep--; if (shifted > 0) shifted--; }
         if (keep < m->cached.size()) {
             if (!llama_memory_seq_rm(mem, 0, (llama_pos)keep, -1)) {
                 llama_memory_clear(mem, true);
@@ -234,6 +274,7 @@ extern "C" int32_t llmos_llama_generate(llmos_llama *m, const char *prompt, int3
 
         stats->prompt_tokens = (int32_t)tokens.size();
         stats->reused_tokens = (int32_t)keep;
+        stats->shifted_tokens = shifted;
         stats->completion_tokens = 0;
         stats->finish = 1;
         stats->prompt_ms = 0;

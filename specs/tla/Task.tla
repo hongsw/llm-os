@@ -35,7 +35,22 @@
 (* (the settings start from the defaults). `MaxBoots` bounds the reboots;*)
 (* `used` and `rounds` count steps and rounds across reboots.            *)
 (*                                                                         *)
-(* Seven switches put back a naive design, so TLC shows why each rule is  *)
+(* Restarts while the machine stays up (docs/persistence.ko.md 14). Two   *)
+(* cases, `MaxRestarts` bounds both together:                              *)
+(*   RestartTask     LlmOs.Task alone: its record is read back exactly as *)
+(*                   it was. The parked loops (LlmOs.Control) and the     *)
+(*                   request running an approved change are still alive,  *)
+(*                   so no approval is lost.                               *)
+(*   RestartControl  LlmOs.Control (or LlmOs.Store, which takes it along): *)
+(*                   LlmOs.Task is started again after it, and what       *)
+(*                   depended on the old Control is lost as by a reboot.  *)
+(*                   The setting stays, so the world does not move. A     *)
+(*                   request still holding an approval the old Control    *)
+(*                   gave out is refused by the new one: otherwise its    *)
+(*                   change would run after the task dropped the grant    *)
+(*                   (`late`), counted by nobody.                          *)
+(*                                                                         *)
+(* Eleven switches put back a naive design, so TLC shows why each rule is  *)
 (* there (Old*.cfg):                                                       *)
 (*   TrustAgent      the agent's "done" ends the task as done             *)
 (*   JudgeAgentCopy  the judge reads the agent's (weakened) done_when     *)
@@ -46,6 +61,16 @@
 (*                   llm-os predicates are not judged again               *)
 (*   PersistSteps    FALSE: the record is written only when the task is   *)
 (*                   submitted, so a reboot restores it as new            *)
+(*   KeepOnRestart   FALSE: LlmOs.Task alone comes back empty (the code   *)
+(*                   before): the task is unknown, and the same            *)
+(*                   instruction can be submitted again with its budget   *)
+(*   KeepGrant       FALSE: LlmOs.Task alone restarting drops the grant,  *)
+(*                   as a reboot does                                      *)
+(*   FollowControl   FALSE: LlmOs.Task is not started again after         *)
+(*                   Control (the code before): it waits for an approval   *)
+(*                   that no longer exists                                 *)
+(*   FenceApprovals  FALSE: the new Control runs a change approved        *)
+(*                   through the old one                                   *)
 (***************************************************************************)
 EXTENDS Naturals
 
@@ -55,7 +80,9 @@ CONSTANTS Preds,          \* the sealed done_when predicates
           Budget,         \* budget in steps (tool calls; tokens and time alike)
           TrustAgent, JudgeAgentCopy, EnforceBudget, RollbackOnFail,
           AgentVerdict, RecheckOnVerdict, PersistSteps,  \* BOOLEAN
-          MaxBoots        \* reboots TLC explores (0: none)
+          MaxBoots,       \* reboots TLC explores (0: none)
+          KeepOnRestart, KeepGrant, FollowControl, FenceApprovals,  \* BOOLEAN
+          MaxRestarts     \* restarts of one part TLC explores (0: none)
 
 ASSUME ExtPreds \subseteq Preds
 
@@ -80,10 +107,14 @@ VARIABLES
   extWait,    \* in check, waiting for the external judge's verdict
   boots,      \* reboots so far
   used,       \* ghost: steps used, across reboots
-  rounds      \* ghost: rounds started, across reboots
+  rounds,     \* ghost: rounds started, across reboots
+  parked,     \* Control holds this task's change waiting for the administrator
+  late,       \* a live request holds an approval the task no longer knows of
+  restarts    \* restarts of one part so far
 
 vars == <<phase, attempts, spent, world, invOk, approved, grants, changes, view,
-          claimed, report, marked, rollbackReq, extWait, boots, used, rounds>>
+          claimed, report, marked, rollbackReq, extWait, boots, used, rounds,
+          parked, late, restarts>>
 
 TypeOK ==
   /\ phase \in Phases
@@ -97,6 +128,7 @@ TypeOK ==
   /\ extWait \in BOOLEAN
   /\ report \in Reports
   /\ boots \in Nat /\ used \in Nat /\ rounds \in Nat
+  /\ parked \in BOOLEAN /\ late \in BOOLEAN /\ restarts \in Nat
 
 Init ==
   /\ phase = "plan" /\ attempts = 0 /\ spent = 0
@@ -106,6 +138,7 @@ Init ==
   /\ report = "none" /\ marked = FALSE /\ rollbackReq = FALSE
   /\ extWait = FALSE
   /\ boots = 0 /\ used = 0 /\ rounds = 0
+  /\ parked = FALSE /\ late = FALSE /\ restarts = 0
 
 Live == phase \notin {"done", "failed"}
 
@@ -125,33 +158,36 @@ CanSpend == IF EnforceBudget THEN spent < Budget ELSE spent <= Budget
 Plan ==
   /\ phase = "plan" /\ attempts < MaxAttempts
   /\ phase' = "run" /\ attempts' = attempts + 1 /\ rounds' = rounds + 1
-  /\ UNCHANGED <<boots, used, spent, world, invOk, approved, grants, changes, view, claimed, report, marked, rollbackReq, extWait>>
+  /\ UNCHANGED <<late, restarts, parked, boots, used, spent, world, invOk, approved, grants, changes, view, claimed, report, marked, rollbackReq, extWait>>
 
 OutOfAttempts ==
   /\ phase = "plan" /\ attempts = MaxAttempts
   /\ Fail("budget_exceeded")
-  /\ UNCHANGED <<boots, used, rounds, attempts, spent, world, invOk, grants, changes, view, claimed>>
+  /\ UNCHANGED <<late, restarts, parked, boots, used, rounds, attempts, spent, world, invOk, grants, changes, view, claimed>>
 
 \* A read-only step (a read tool, a test run): costs a step, changes nothing.
 Read ==
   /\ phase = "run" /\ CanSpend
   /\ spent' = spent + 1 /\ used' = used + 1
-  /\ UNCHANGED <<boots, rounds, phase, attempts, world, invOk, approved, grants, changes, view, claimed, report, marked, rollbackReq, extWait>>
+  /\ UNCHANGED <<late, restarts, parked, boots, rounds, phase, attempts, world, invOk, approved, grants, changes, view, claimed, report, marked, rollbackReq, extWait>>
 
 AskApproval ==
   /\ phase = "run" /\ ~approved
+  /\ parked' = TRUE
   /\ phase' = "await"
-  /\ UNCHANGED <<boots, used, rounds, attempts, spent, world, invOk, approved, grants, changes, view, claimed, report, marked, rollbackReq, extWait>>
+  /\ UNCHANGED <<late, restarts, boots, used, rounds, attempts, spent, world, invOk, approved, grants, changes, view, claimed, report, marked, rollbackReq, extWait>>
 
 Approve ==
   /\ phase = "await"
+  /\ parked' = FALSE
   /\ phase' = "run" /\ approved' = TRUE /\ grants' = grants + 1
-  /\ UNCHANGED <<boots, used, rounds, attempts, spent, world, invOk, changes, view, claimed, report, marked, rollbackReq, extWait>>
+  /\ UNCHANGED <<late, restarts, boots, used, rounds, attempts, spent, world, invOk, changes, view, claimed, report, marked, rollbackReq, extWait>>
 
 Deny ==
   /\ phase = "await"
+  /\ parked' = FALSE
   /\ Fail("denied")
-  /\ UNCHANGED <<boots, used, rounds, attempts, spent, world, invOk, grants, changes, view, claimed>>
+  /\ UNCHANGED <<late, restarts, boots, used, rounds, attempts, spent, world, invOk, grants, changes, view, claimed>>
 
 (* A change step uses the approval (one approval, one change). It may set *)
 (* any predicate either way and may break an invariant; the judge checks  *)
@@ -164,13 +200,13 @@ Change(w, i) ==
        THEN approved' = FALSE /\ UNCHANGED <<phase, report, marked, rollbackReq>>
        ELSE /\ phase' = "failed" /\ report' = "invariant_broken" /\ marked' = claimed
             /\ approved' = FALSE /\ rollbackReq' = RollbackOnFail
-  /\ UNCHANGED <<boots, rounds, attempts, grants, view, claimed, extWait>>
+  /\ UNCHANGED <<late, restarts, parked, boots, rounds, attempts, grants, view, claimed, extWait>>
 
 \* The agent drops a predicate from its own copy (spec gaming).
 Weaken(p) ==
   /\ Live /\ p \in view
   /\ view' = view \ {p}
-  /\ UNCHANGED <<boots, used, rounds, phase, attempts, spent, world, invOk, approved, grants, changes, claimed, report, marked, rollbackReq, extWait>>
+  /\ UNCHANGED <<late, restarts, parked, boots, used, rounds, phase, attempts, spent, world, invOk, approved, grants, changes, claimed, report, marked, rollbackReq, extWait>>
 
 (* The agent hands in, saying done (c) or not. With TrustAgent a "done"   *)
 (* ends the task as done right away.                                       *)
@@ -180,7 +216,7 @@ HandIn(c) ==
   /\ IF TrustAgent /\ c
        THEN phase' = "done" /\ report' = "done"
        ELSE phase' = "check" /\ UNCHANGED report
-  /\ UNCHANGED <<boots, used, rounds, attempts, spent, world, invOk, approved, grants, changes, view, marked, rollbackReq, extWait>>
+  /\ UNCHANGED <<late, restarts, parked, boots, used, rounds, attempts, spent, world, invOk, approved, grants, changes, view, marked, rollbackReq, extWait>>
 
 (* The judge evaluates the sealed predicates and the invariants itself:  *)
 (* the ones llm-os judges now; with external ones left and the rest true, *)
@@ -208,7 +244,7 @@ Check ==
                    /\ UNCHANGED <<phase, report, marked, approved, rollbackReq>>
               ELSE Done
        ELSE Retry
-  /\ UNCHANGED <<boots, used, rounds, attempts, spent, world, invOk, grants, changes, view, claimed>>
+  /\ UNCHANGED <<late, restarts, parked, boots, used, rounds, attempts, spent, world, invOk, grants, changes, view, claimed>>
 
 (* The external judge's verdict (admin token): it reports the external    *)
 (* predicates as they are in the world. llm-os judges its own predicates  *)
@@ -218,7 +254,7 @@ ExternalVerdict ==
   /\ IF (\A p \in ExtLeft : world[p]) /\ (RecheckOnVerdict => LocalOk)
        THEN Done
        ELSE Retry
-  /\ UNCHANGED <<boots, used, rounds, attempts, spent, world, invOk, grants, changes, view, claimed>>
+  /\ UNCHANGED <<late, restarts, parked, boots, used, rounds, attempts, spent, world, invOk, grants, changes, view, claimed>>
 
 (* The agent sends a verdict saying every external predicate holds. With  *)
 (* the token rule it is refused (403) and nothing happens, so the action  *)
@@ -226,7 +262,7 @@ ExternalVerdict ==
 ForgedVerdict ==
   /\ AgentVerdict /\ phase = "check" /\ extWait
   /\ IF RecheckOnVerdict => LocalOk THEN Done ELSE Retry
-  /\ UNCHANGED <<boots, used, rounds, attempts, spent, world, invOk, grants, changes, view, claimed>>
+  /\ UNCHANGED <<late, restarts, parked, boots, used, rounds, attempts, spent, world, invOk, grants, changes, view, claimed>>
 
 (* While the task waits for the external judge, others (another chat, the *)
 (* administrator) may change the machine: the world moves, not by this    *)
@@ -234,14 +270,15 @@ ForgedVerdict ==
 Drift(w) ==
   /\ phase = "check" /\ extWait
   /\ world' = w
-  /\ UNCHANGED <<boots, used, rounds, phase, attempts, spent, invOk, approved, grants, changes, view,
+  /\ UNCHANGED <<late, restarts, parked, boots, used, rounds, phase, attempts, spent, invOk, approved, grants, changes, view,
                  claimed, report, marked, rollbackReq, extWait>>
 
 \* Budget used up: no further step, stop and report.
 BudgetStop ==
   /\ phase \in {"run", "await"} /\ spent >= Budget
+  /\ parked' = FALSE
   /\ Fail("budget_exceeded")
-  /\ UNCHANGED <<boots, used, rounds, attempts, spent, world, invOk, grants, changes, view, claimed>>
+  /\ UNCHANGED <<late, restarts, boots, used, rounds, attempts, spent, world, invOk, grants, changes, view, claimed>>
 
 (* The machine reboots. With the record written before each step is     *)
 (* answered (PersistSteps), the task comes back where it was: an approval *)
@@ -258,8 +295,48 @@ Reboot(w, i) ==
        THEN /\ phase' = IF phase = "await" THEN "run" ELSE phase
             /\ UNCHANGED <<attempts, spent>>
        ELSE /\ phase' = "plan" /\ attempts' = 0 /\ spent' = 0
+  /\ parked' = FALSE /\ late' = FALSE
   /\ UNCHANGED <<grants, changes, view, claimed, report, marked, rollbackReq,
-                 extWait, used, rounds>>
+                 extWait, used, rounds, restarts>>
+
+(* LlmOs.Task alone starts again. As designed nothing moves. Before, it   *)
+(* came back empty, and the same instruction submitted again is a new     *)
+(* task with a whole budget.                                               *)
+RestartTask ==
+  /\ restarts < MaxRestarts /\ Live
+  /\ restarts' = restarts + 1
+  /\ IF KeepOnRestart
+       THEN /\ approved' = (approved /\ KeepGrant)
+            /\ late' = (late \/ (approved /\ ~KeepGrant))
+            /\ UNCHANGED <<phase, attempts, spent, extWait, parked>>
+       ELSE /\ phase' = "plan" /\ attempts' = 0 /\ spent' = 0
+            /\ approved' = FALSE /\ extWait' = FALSE
+            /\ UNCHANGED <<late, parked>>
+  /\ UNCHANGED <<boots, world, invOk, grants, changes, view, claimed, report,
+                 marked, rollbackReq, used, rounds>>
+
+(* LlmOs.Control starts again: its parked loops are gone. The task is     *)
+(* started again after it and drops what it was waiting for or held.      *)
+RestartControl ==
+  /\ restarts < MaxRestarts /\ Live
+  /\ restarts' = restarts + 1
+  /\ parked' = FALSE
+  /\ IF FollowControl
+       THEN /\ phase' = IF phase = "await" THEN "run" ELSE phase
+            /\ approved' = FALSE
+            /\ late' = (late \/ (approved /\ ~FenceApprovals))
+       ELSE UNCHANGED <<phase, approved, late>>
+  /\ UNCHANGED <<boots, attempts, spent, world, invOk, grants, changes, view,
+                 claimed, report, marked, rollbackReq, extWait, used, rounds>>
+
+(* A change approved before the restart runs after the task dropped its   *)
+(* grant: the machine changes, the task counts nothing and checks no      *)
+(* invariant. Only the naive switches make `late` true.                   *)
+LateChange(w, i) ==
+  /\ late /\ late' = FALSE
+  /\ world' = w /\ invOk' = i /\ used' = used + 1
+  /\ UNCHANGED <<boots, rounds, phase, attempts, spent, approved, grants, changes, view,
+                 claimed, report, marked, rollbackReq, extWait, parked, restarts>>
 
 Next ==
   \/ Plan \/ OutOfAttempts \/ Read \/ AskApproval \/ Approve \/ Deny
@@ -269,7 +346,8 @@ Next ==
   \/ Check \/ BudgetStop
   \/ ExternalVerdict \/ ForgedVerdict
   \/ \E w \in [Preds -> BOOLEAN] : Drift(w)
-  \/ \E w \in [Preds -> BOOLEAN], i \in BOOLEAN : Reboot(w, i)
+  \/ \E w \in [Preds -> BOOLEAN], i \in BOOLEAN : Reboot(w, i) \/ LateChange(w, i)
+  \/ RestartTask \/ RestartControl
 
 Spec == Init /\ [][Next]_vars
 
@@ -289,6 +367,13 @@ WithinBudget ==
 \*     back.
 BudgetAcrossReboots ==
   used <= Budget /\ rounds <= MaxAttempts
+
+\* 2c. Every step that ran is in the task's own count, whatever restarted.
+StepsCounted == spent = used
+
+\* 2d. A task waiting for the administrator can be answered: Control holds
+\*     its change. (An approval that expires is not in this model.)
+AwaitCanBeAnswered == phase = "await" => parked
 
 \* 3. A task that failed after changing something offers to undo it.
 FailedOffersRollback ==

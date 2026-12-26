@@ -26,7 +26,7 @@ The screen is 800x600 with an 8x8 font: **100 columns, 75 rows**. Every line is 
 
 [init] init     elixir_unikernel /init, uptime 0.978 s
 [init] net      eth0 10.0.2.15/24 gw 10.0.2.2 dns 100.100.100.100 (kernel dhcp)
-[init] data     /dev/nvme0n1 mounted on /data (ext2, rw, label llmos-models)
+[init] data     /dev/nvme0n1 mounted on /data (ext2, rw, sync, label llmos-models)
 [init] exec     /rel/erts-17.1/bin/beam.smp  mode=app  on_exit=reboot
 
 
@@ -51,22 +51,32 @@ When no backend is given on the kernel command line and nothing is saved, the co
   2  Run a model on this machine (from the data disk)
 ```
 
-- **1** asks for the base URL, then the API key (shown as `*`), lists the server's models (`GET /models`, 15 s timeout) and asks for one (Enter takes the first).
+- **1** asks for the base URL, then the API key (shown as `*`), shows where conversations will go, without the key (`built-in engine → http://10.0.2.2:11434/v1, key set`), and waits for `y`. Only then is it written to the audit log and saved, and the server asked for its models (`GET /models`, 15 s timeout; Enter takes the first). At the console that confirmation is the approval, also on a machine with no administrator yet ([setup-approval](setup-approval.ko.md)). Going from an API back to **2** asks the same way.
 - **2** uses the `.gguf` on the data disk. With several it asks which; with none it says where to get one (`make model model-volume`: Qwen2.5-0.5B, about 400 MB, or 7B, about 4.7 GB) and goes back to the menu.
 - Typing anything else is taken as a greeting: the console follows the person's language (Hangul → Korean, per [UX.md](UX.md)) and asks again in it.
 
-The choice is written to `<data>/llmos/setup.json` (backend, URL, model, language). The key goes to `<data>/llmos/upstream_api_key`, mode 0600, never into `setup.json`, the screen or the log. Both are fsynced: a hard power-off right after the choice keeps it. The next boot says `hi again.` and goes straight to the chat.
+The choice is written to `<data>/llmos/setup.json` (backend, URL, model, language). The key goes to `<data>/llmos/upstream_api_key`, mode 0600, never into `setup.json`, the screen or the log. A key stays only with the address it was entered for: a new address without a key starts without one. Both are fsynced: a hard power-off right after the choice keeps it (on Asterinas since kernel patch 9013; before it, the new file's directory entry waited for init's 30-second `sync`. Checked with `scripts/powercut-test.py`, [persistence.ko.md](persistence.ko.md) 13절). The next boot says `hi again.` and goes straight to the chat.
 
-To choose again: `/setup` in the chat, or boot once with `llmos.setup=1`. The command line still wins: with `llmos.backend=` or `llmos.upstream=` the saved choice is ignored and `/setup` says so.
+After the backend the console asks where you are (a country, a city or an offset) once and saves the time zone in the same file; `/tz` asks again. It is only for showing local time and telling the model the current time; the clock stays UTC ([timezone](timezone.ko.md)).
+
+To choose again: `/setup` in the chat, or boot once with `llmos.setup=1`. The command line still wins: with `llmos.backend=` or `llmos.upstream=` the saved choice is ignored, `/setup` says so and `llmos.setup=1` does nothing.
 
 ## Chat
 
 ```text
 Answering with: built-in  qwen2.5-0.5b-instruct
-Type a message and press Enter.   /new new chat   /setup change   Ctrl-C stop
+Type a message and press Enter.   /new new chat   /setup change   /tz time zone   Ctrl-C stop
 ```
 
 Answers stream as they are generated, followed by `(N tokens, X tok/s)` (built-in) or `(N pieces in X s)` (API). `Ctrl-C` stops an answer. The conversation is kept until `/new`. The built-in path uses the same engine and chat template as `/v1/chat/completions`; the API path posts `stream: true` to `<url>/chat/completions` and reads the SSE stream.
+
+## The machine's API key
+
+Only with `llmos.api_key_auto=1` ([first-boot-key](first-boot-key.ko.md)): a machine that was given no key for its network API makes one, and the boot that made it starts with a page that shows the key and the address to open, until Enter.
+
+- `/key` shows it again. `/key new` asks, then makes another; the old one is refused at once.
+- The key is drawn on the machine's own screen (`/dev/tty1`, `LlmOs.KeyScreen`) and never written to stdout, so it is not on the serial line or in its log. `/key` typed on the serial line also shows it on the screen only. Without a framebuffer it is shown nowhere.
+- The kernel's copy of the serial console (patch `9006`) draws on the same framebuffer from its own text buffer and would wipe the page when it scrolls, so the page is drawn again four times a second until it is closed.
 
 ## Input: keyboard and serial
 
@@ -88,7 +98,7 @@ The framebuffer console has an 8x8 ASCII font. Korean replies are correct on the
 ## Testing
 
 - `cd app && mix test` covers the line editor (UTF-8 split across reads, Backspace on Hangul, the key prompt, type-ahead), the boot line layout, the console strings and the SSE parsing.
-- `scripts/console-test.py` (Linux with KVM and Docker): builds a data-disk ISO with `mkusb.sh`, boots QEMU with a PS/2 keyboard, a framebuffer and a serial line, and drives both. Boot 1: first screen → `2` on the keyboard → a question on the keyboard → `안녕하세요` on the serial line → `/setup` → `1` → URL and key of a second llm-os that serves the built-in 0.5B with a throwaway key → a question to the API; hard kill. Boot 2: straight to the chat, another question. It checks that the key is not echoed and not in the log, and saves screenshots to `build/console-test/`. `UPSTREAM=stub` uses `scripts/stub-upstream.py` instead.
+- `scripts/console-test.py` (Linux with KVM and Docker): builds a data-disk ISO with `mkusb.sh`, boots QEMU with a PS/2 keyboard, a framebuffer and a serial line, and drives both. Boot 1: first screen → `2` on the keyboard → a question on the keyboard → `안녕하세요` on the serial line → `/setup` → `1` → URL and key of a second llm-os that serves the built-in 0.5B with a throwaway key → `y` → a question to the API; hard kill. Boot 2: straight to the chat, another question. It checks that the key is not echoed and not in the log, and saves screenshots to `build/console-test/`. `UPSTREAM=stub` uses `scripts/stub-upstream.py` instead.
 
 Last run (linux-builder, KVM, 2 vCPU, 3 GB): first screen 6.8 s after QEMU start; local answer 35 tokens at 45.4 tok/s; `안녕하세요` → `안녕하세요! 어떻게 도와드릴까요?`; API answer `The capital of France is Paris.`; boot 2 straight to the chat; key not echoed, not in the log. PASS.
 
@@ -98,7 +108,9 @@ Last run (linux-builder, KVM, 2 vCPU, 3 GB): first screen 6.8 s after QEMU start
 |---|---|
 | `llmos.console=off` | No console UI (logs and HTTP only) |
 | `llmos.ui=console` | The console is the screen even when the Flutter GUI is in the image |
-| `llmos.setup=1` | Show the first screen even if a choice is saved |
+| `llmos.setup=1` | Show the first screen even if a choice is saved (not when the command line names a backend) |
+| `llmos.api_key_auto=1` | Make an API key when none is given, show it on the screen, and add `/key` and `/key new` |
+| `llmos.api_key_show=1` | With the line above: also show a key that was read from the data disk |
 | `llmos.banner=off` | No logo from `/init` |
 | `llmos.verbose=1` | Debug logs and all llama.cpp messages |
 | `llmos.backend=`, `llmos.upstream=`, `llmos.model=` | Override the saved choice (unchanged meaning) |
@@ -110,7 +122,7 @@ Last run (linux-builder, KVM, 2 vCPU, 3 GB): first screen 6.8 s after QEMU start
 화면과 키보드가 있는 머신에서 llm-os는 이제 로그로 끝나지 않는다. 로고와 정렬된 단계별 줄을 보여 준 뒤, 처음 한 번 "외부 AI API에 붙을지, 이 머신의 모델을 쓸지"를 묻고, 그 답을 데이터 디스크에 저장한다. 다음 부팅부터는 곧바로 콘솔 채팅으로 들어간다. HTTP API와 `/` 채팅 페이지는 그대로 함께 돈다.
 
 - **화면 폭**: 800x600, 8x8 글꼴 → 100열 75행. 모든 줄을 100열 안에 맞춘다. 긴 줄은 값 열 아래로 이어 쓰고, 자세한 내용은 debug로 내렸다(`llmos.verbose=1`로 다시 볼 수 있다).
-- **첫 화면**: `hi.` → 1(API: URL, 키는 `*`로 가림, 모델 목록에서 선택) 또는 2(데이터 디스크의 모델, 없으면 받는 방법 안내). 다른 말을 치면 인사로 보고 그 사람의 언어로 다시 묻는다(한글이면 한국어).
-- **저장**: `<data>/llmos/setup.json`, 키는 `<data>/llmos/upstream_api_key`(0600)에 따로. 둘 다 fsync하므로 바로 전원을 끊어도 남는다. 다시 고르려면 채팅에서 `/setup`, 또는 `llmos.setup=1`로 한 번 부팅. 커널 명령줄 설정이 있으면 그것이 우선한다.
+- **첫 화면**: `hi.` → 1(API: URL, 키는 `*`로 가림, 바뀔 곳을 보고 `y`로 확인, 모델 목록에서 선택) 또는 2(데이터 디스크의 모델, 없으면 받는 방법 안내). 다른 말을 치면 인사로 보고 그 사람의 언어로 다시 묻는다(한글이면 한국어).
+- **저장**: `<data>/llmos/setup.json`, 키는 `<data>/llmos/upstream_api_key`(0600)에 따로. 둘 다 fsync하므로 바로 전원을 끊어도 남는다(Asterinas는 커널 패치 9013부터. `scripts/powercut-test.py`, [persistence.ko.md](persistence.ko.md) 13절). 다시 고르려면 채팅에서 `/setup`, 또는 `llmos.setup=1`로 한 번 부팅. 커널 명령줄 설정이 있으면 그것이 우선한다.
 - **입력**: 키보드(PS/2 i8042)는 커널이 `/dev/tty1`로 보내므로 앱이 그것을 직접 열어 읽는다. QEMU와 VirtualBox 7.2에서 확인했다. 시리얼도 같이 받는다. Asterinas의 canonical 모드는 0x80 이상 바이트를 버려서 한글이 사라졌기 때문에, 시리얼도 non-canonical로 바꾸고 줄 편집은 Elixir에서 한다.
 - **한글 화면 출력**: 지금 글꼴에는 한글이 없어 화면에는 빈칸으로 나온다(시리얼과 API는 정상). 계획은 위의 "Hangul on the screen" 절: 8x16 글꼴로 옮기고, 한글은 두 칸에 조합형 자모 조각으로 그린다.

@@ -104,5 +104,6 @@ MODEL=build/models/qwen2.5-0.5b-instruct-q4_k_m.gguf THREADS=3 TIMEOUT=10 DEFAUL
 - `CONSOLE`의 마지막이 `tty0`이라서 `[init]`·`LLMOS` 줄이 화면으로 간다(실물에는 시리얼 포트가 없다).
 - `THREADS=3`: N100 4코어 중 3개로 추론한다.
 - 4번 진단 메뉴는 linux-min 이미지에만 생긴다. 커널 명령줄에 `ignore_loglevel llmos.ui=off llmos.console=off llmos.hwinfo=1 llmos.selftest=1`을 더한다. `llmos.hwinfo=1`은 시작 8초 뒤(`llmos.hwinfo_ms`) sysfs와 `/proc`에서 읽은 장치 목록을 `LLMOS hw_*` 줄로 한 번 찍는다(`app/lib/llmos/hw_info.ex`).
+- 4번에는 이미지를 만들 때 뽑은 무작위 `llmos.api_key=`도 들어간다(`API_KEY=`를 주지 않았을 때). 아무도 모르는 값이라 이 메뉴의 네트워크 API는 닫혀 있고, 첫 부팅 키 화면(#90)이 장치 목록을 덮지 않는다. 위 표의 `e443c33` 이미지에는 아직 없다.
 
 **확인(2026-12-25, linux-builder QEMU, TCG, OVMF, xHCI 위 `usb-storage` + `usb-kbd`)**: 이 이미지 그대로 UEFI USB 부팅. 0번은 QEMU 시작 25초 뒤 `/healthz` 200, Flutter 첫 화면, `Enter` → `hi there` 입력 → 0.5B 답. 4번은 위 진단 화면(`hw_*` 줄, selftest). TCG(가상 CPU 흉내)라서 생성 속도(0.62 tok/s)는 실물 값이 아니다. 같은 커널·initramfs의 BIOS 경로는 NucBox G3의 VirtualBox 기준 VM에서 다시 확인했다([virtualbox.md](virtualbox.md#linux-min-the-default-kernel-2026-12-19)).

@@ -124,3 +124,55 @@ defmodule LlmOs.LangTest do
              Lang.apply_tool_hint(switched, "")
   end
 end
+
+defmodule LlmOs.LangTimeTest do
+  # The current local time in the system message (docs/timezone.ko.md 1절).
+  use ExUnit.Case, async: true
+
+  alias LlmOs.Lang
+
+  @user [%{"role" => "user", "content" => "몇 시야?"}]
+
+  test "no time zone chosen: nothing added" do
+    assert Lang.apply_time(@user, @user, "", nil) == @user
+  end
+
+  test "a system message in front, with the engine's default prompt as base" do
+    [sys | rest] = Lang.apply_time(@user, @user, "You are Qwen. ", "Asia/Seoul")
+    assert rest == @user
+    assert sys["role"] == "system"
+    assert sys["content"] =~ ~r/\AYou are Qwen\. Current local time: \d{4}-\d\d-\d\d \d\d:\d\d \w+ \(Asia\/Seoul, UTC\+09:00\)\.\z/
+  end
+
+  test "appended to the language hint's system message" do
+    hinted = [%{"role" => "system", "content" => "Reply in Korean."} | @user]
+    [sys | _] = Lang.apply_time(@user, hinted, "", "Europe/Berlin")
+    assert sys["content"] =~ ~r/\AReply in Korean\. Current local time: .*Europe\/Berlin/
+  end
+
+  test "a client's own system message is left alone" do
+    own = [%{"role" => "system", "content" => "be brief"} | @user]
+    assert Lang.apply_time(own, own, "", "Asia/Seoul") == own
+  end
+
+  test "every label the page asks for is in the string table" do
+    page = File.read!(Path.expand("../priv/index.html", __DIR__))
+
+    keys =
+      for [_, k] <- Regex.scan(~r/(?:data-t(?:-placeholder)?="|\bt\(')([a-z_]+)["']/, page) ++
+                      Regex.scan(~r/'(key_[a-z]+)'/, page),
+          uniq: true,
+          do: k
+
+    assert "key_wrong" in keys and "send" in keys
+    assert keys -- Map.keys(Lang.strings("en")) == []
+  end
+
+  # A named input, or a form that submits, could put the key into a URL.
+  test "the page's key input has no name" do
+    page = File.read!(Path.expand("../priv/index.html", __DIR__))
+    assert [input] = Regex.run(~r/<input id="key"[^>]*>/, page)
+    refute input =~ "name="
+    assert input =~ ~s(type="password")
+  end
+end

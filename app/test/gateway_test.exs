@@ -212,9 +212,7 @@ defmodule LlmOs.GatewayTest do
 
       assert_received {:children, ids}
       refute LlmOs.Engine in ids
-      assert LlmOs.Store in ids
-      assert LlmOs.Control in ids
-      assert LlmOs.Task in ids
+      assert LlmOs.State in ids
 
       assert out =~
                "LLMOS backend      gateway  upstream=http://127.0.0.1:#{up}/v1  model=-  upstream_key=set"
@@ -730,6 +728,37 @@ defmodule LlmOs.GatewayTest do
 
     defp settings(port),
       do: JSON.decode!(request(port, "GET", "/v1/llmos/status").body)["settings"]
+
+    test "a change approved through a Control that restarted since is refused", %{port: port} do
+      change_gateway()
+      body = JSON.decode!(ask(port, "set temperature to 0.2 and max_tokens to 300").body)
+      id = body["llmos"]["approval"]["id"]
+
+      # The request has taken the approval and waits for LlmOs.Task; Control
+      # is another one when it goes on (docs/persistence.ko.md 14절).
+      :sys.suspend(LlmOs.Task)
+      req = Task.async(fn -> decide(port, id, "approve", "s3cret") end)
+      wait_taken(200)
+      :ok = GenServer.stop(LlmOs.Control)
+      {:ok, _} = GenServer.start(LlmOs.Control, [], name: LlmOs.Control)
+      :sys.resume(LlmOs.Task)
+
+      res = Task.await(req)
+      assert res.status == 200
+      call = Enum.find(JSON.decode!(res.body)["llmos"]["tool_calls"], &(&1["name"] == "llmos_set_generation"))
+      assert call["ok"] == false
+      assert res.body =~ "Nothing was changed; ask again"
+      assert %{"temperature" => nil, "changes_applied" => 0} = settings(port)
+      assert %{status: 404} = decide(port, id, "approve", "s3cret")
+    end
+
+    defp wait_taken(n) do
+      cond do
+        map_size(:sys.get_state(LlmOs.Control).pending) == 0 -> :ok
+        n == 0 -> flunk("the approval was not taken")
+        true -> Process.sleep(5) && wait_taken(n - 1)
+      end
+    end
 
     test "a change stops for approval; nothing changes until the admin approves", %{port: port} do
       change_gateway()

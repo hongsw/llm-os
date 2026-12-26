@@ -6,8 +6,14 @@ defmodule LlmOs.Setup do
   Stored as JSON in `<data>/llmos/setup.json` (`<data>` is `UNIAPP_DATA`,
   `/data` when `/init` mounted a data volume):
 
-      {"backend": "gateway", "upstream": "https://host/v1", "model": "name", "lang": "ko"}
+      {"backend": "gateway", "upstream": "https://host/v1", "model": "name", "lang": "ko", "tz": "Asia/Seoul"}
       {"backend": "builtin", "model": "/data/models/x.gguf", "lang": "en"}
+      {"tz": "Europe/Berlin"}
+
+  `tz` is the time zone of the first screen (`LlmOs.TimeZone`,
+  docs/timezone.ko.md): only for showing local time and telling the model
+  the current time. A file with `tz` and no backend (the command line
+  chose the backend) keeps the time zone; `current/0` is nil for it.
 
   The API key is not in it. It goes to `<data>/llmos/upstream_api_key`
   (mode 0600), the file `LlmOs.Upstream` already reads.
@@ -15,8 +21,16 @@ defmodule LlmOs.Setup do
   The kernel command line wins over this file: `llmos.backend=` or
   `llmos.upstream=` there means the boot is configured and the saved choice
   is ignored. `llmos.setup=1` shows the first screen again; so does `/setup`
-  in the console chat, and so does deleting the file.
+  in the console chat, and so does deleting the file. While the command line
+  names a backend, neither does: there is nothing to choose.
+
+  A change of where conversations go (backend, upstream address, upstream
+  key) is made by `change/3` only: authorised, written to the audit log
+  first, and then carried out in an order that never leaves a key beside an
+  address it was not entered for (docs/setup-approval.ko.md).
   """
+
+  alias LlmOs.{Control, Upstream}
 
   @key {__MODULE__, :current}
 
@@ -32,8 +46,24 @@ defmodule LlmOs.Setup do
   def path, do: data_dir() && Path.join([data_dir(), "llmos", "setup.json"])
   def key_path, do: data_dir() && Path.join([data_dir(), "llmos", "upstream_api_key"])
 
-  @doc "The saved choice as a map with string keys, or nil."
+  @doc "The saved backend choice as a map with string keys (with `tz` and `lang` if set), or nil."
   def current do
+    case file() do
+      %{"backend" => b} = m when b in ["builtin", "gateway"] -> m
+      _ -> nil
+    end
+  end
+
+  @doc "The chosen time zone id (one of `LlmOs.TimeZone.all/0`), or nil when none was chosen."
+  def tz do
+    case file() do
+      %{"tz" => tz} -> if LlmOs.TimeZone.valid?(tz), do: tz
+      _ -> nil
+    end
+  end
+
+  # The whole file (or what this boot set without a data disk), or nil.
+  defp file do
     case :persistent_term.get(@key, :unread) do
       :unread ->
         value = read()
@@ -58,54 +88,248 @@ defmodule LlmOs.Setup do
 
   @doc "Should the console show the first screen?"
   def needed? do
-    LlmOs.Cmdline.get("llmos.setup") == "1" or
-      (not cmdline_configured?() and current() == nil)
+    not cmdline_configured?() and
+      (LlmOs.Cmdline.get("llmos.setup") == "1" or current() == nil)
   end
 
   @doc """
-  Saves a choice and makes it the running one. `api_key` (gateway only) is
-  written to its own file; `nil` keeps the file as it is, `""` removes it.
-  Returns `:ok` or `{:error, reason}`; without a data volume the choice still
-  applies to this boot and the error says it was not saved.
+  Saves a choice and makes it the running one (the caller then calls
+  `LlmOs.Application.apply_backend/0`). `api_key` (gateway only): a new key,
+  `""` to delete the saved one, `nil` to keep it. It is kept only while the
+  upstream address stays the same. A saved `tz` stays unless `choice` brings
+  one.
+
+  When the destination changes (`preview/2`), `authorize` is called with the
+  change and answers `{:ok, authorized_by, admin | nil}` or `{:error,
+  reason}`. Then the `setup` audit entry is written, and only then does
+  anything change.
+
+  Returns
+
+    * `{:ok, :ok}`: saved.
+    * `{:ok, {:error, reason}}`: applies to this boot, but was not (all)
+      saved; `:no_data_volume` when there is no disk.
+    * `{:error, reason}`: nothing changed. `:persistence_degraded` (no audit
+      entry could be written, or the old key could not be removed),
+      `:configured_by_cmdline`, `{:upstream, message}`, or what `authorize`
+      said.
   """
-  def save(choice, api_key \\ nil) when is_map(choice) do
+  def change(choice, api_key, authorize) when is_map(choice) and is_function(authorize, 1) do
+    locked(fn ->
+      with {:ok, plan} <- plan(choice, api_key),
+           {:ok, by} <- authorized(plan.change, authorize) do
+        run(plan, by)
+      end
+    end)
+  end
+
+  @doc """
+  The change of the destination that `change/3` would make now, as the
+  `setup` object of the audit entry without `authorized_by`, or nil when
+  conversations would go on as before (only model, language or time zone).
+  The key is only ever `"set"` or `"unset"` in it.
+  """
+  def preview(choice, api_key) do
+    case plan(choice, api_key) do
+      {:ok, %{change: c}} -> c
+      {:error, _} -> nil
+    end
+  end
+
+  @doc """
+  Saves the time zone alone, keeping the backend choice (or its absence).
+  `:ok` or `{:error, reason}`; it applies to this boot either way.
+  """
+  def put_tz(tz) when is_binary(tz),
+    do: locked(fn -> write_choice(Map.put(file() || %{}, "tz", tz)) end)
+
+  # One writer at a time: two changes, or a change and a time zone, must not
+  # mix their reads and writes of the file.
+  defp locked(fun), do: :global.trans({__MODULE__, self()}, fun, [node()])
+
+  defp authorized(nil, _), do: {:ok, nil}
+
+  defp authorized(change, authorize) do
+    case authorize.(change) do
+      {:ok, by, admin} when is_binary(by) -> {:ok, {by, admin}}
+      {:error, _} = e -> e
+    end
+  end
+
+  @doc false
+  # `%{choice, key, moved?, change}`; `change` is nil when the destination
+  # stays. A new key always counts as a change, also when it equals the saved
+  # one: saying otherwise would tell a caller without a token whether it
+  # guessed the key.
+  def plan(choice, api_key) do
     choice = for {k, v} <- choice, v != nil, into: %{}, do: {to_string(k), v}
+    choice = if tz() && not Map.has_key?(choice, "tz"), do: Map.put(choice, "tz", tz()), else: choice
+    before = Upstream.destination()
+
+    with false <- cmdline_configured?(),
+         {:ok, target} <- target(choice, api_key, before) do
+      new_key? = target["backend"] == "gateway" and api_key not in [nil, ""] and key_path() != nil
+
+      change =
+        if before != target or new_key?,
+          do: %{"before" => before, "after" => target, "key_replaced" => new_key?}
+
+      {:ok,
+       %{
+         choice: choice,
+         key: api_key,
+         moved?: before["upstream"] != target["upstream"],
+         change: change
+       }}
+    else
+      true -> {:error, :configured_by_cmdline}
+      {:error, _} = e -> e
+    end
+  end
+
+  defp target(%{"backend" => "builtin"}, _key, _before), do: {:ok, Upstream.builtin()}
+
+  defp target(%{"backend" => "gateway"} = choice, key, before) do
+    case Upstream.parse_url(choice["upstream"] || "") do
+      {:ok, %{url: url}} ->
+        {:ok, %{"backend" => "gateway", "upstream" => url, "api_key" => key_after(key, url, before)}}
+
+      {:error, reason} ->
+        {:error, {:upstream, reason}}
+    end
+  end
+
+  defp key_after(key, url, before) do
+    case Upstream.fixed_key() do
+      # The command line names the key: what is saved here does not matter.
+      {:fixed, k} -> if k, do: "set", else: "unset"
+      :stored when key == "" -> "unset"
+      :stored when is_binary(key) -> if key_path(), do: "set", else: "unset"
+      :stored -> if before["upstream"] == url, do: before["api_key"], else: "unset"
+    end
+  end
+
+  @doc false
+  # The steps of a change, in the order of docs/setup-approval.ko.md 4. The
+  # power may go after any of them: a key is never on the disk beside an
+  # address it was not entered for, and the audit log is never behind.
+  def steps(plan, by) do
+    [
+      audit: fn -> note(plan.change, by) end,
+      drop_key: fn -> drop_old_key(plan) end,
+      address: fn -> write_choice(plan.choice) end,
+      key: fn -> write_key(plan.key) end
+    ]
+  end
+
+  defp run(plan, by) do
+    failed =
+      Enum.find_value(steps(plan, by), fn {name, step} ->
+        case step.() do
+          :ok -> nil
+          {:error, reason} -> {name, reason}
+        end
+      end)
+
+    case failed do
+      nil ->
+        {:ok, :ok}
+
+      {:audit, _} ->
+        {:error, :persistence_degraded}
+
+      {step, reason} ->
+        correct(plan.change, by)
+        if step == :drop_key, do: {:error, :persistence_degraded}, else: {:ok, {:error, reason}}
+    end
+  end
+
+  defp note(nil, _by), do: :ok
+
+  defp note(change, {authorized_by, admin}) do
+    case Control.note_setup(Map.put(change, "authorized_by", authorized_by), admin) do
+      {:ok, _seq} -> :ok
+      {:error, _} = e -> e
+    end
+  end
+
+  # A disk that failed after the entry was written: the last entry must say
+  # what is in effect, so one more says how it ended.
+  defp correct(nil, _by), do: :ok
+
+  defp correct(%{"after" => recorded}, by) do
+    actual = Upstream.destination()
+
+    if actual != recorded,
+      do: note(%{"before" => recorded, "after" => actual, "key_replaced" => false}, by),
+      else: :ok
+  end
+
+  defp drop_old_key(%{moved?: false}), do: :ok
+
+  # The built-in engine sends no key anywhere, so a file that cannot be
+  # removed does not stop the way back to it; the next gateway address does
+  # not get past this step while the file is there.
+  defp drop_old_key(%{choice: %{"backend" => "builtin"}}) do
+    delete_key()
+    :ok
+  end
+
+  defp drop_old_key(_plan), do: delete_key()
+
+  defp write_choice(choice) do
     :persistent_term.put(@key, choice)
 
     with path when is_binary(path) <- path() || {:error, :no_data_volume},
          :ok <- File.mkdir_p(Path.dirname(path)),
-         :ok <- write_key(api_key),
-         :ok <- write_synced(path, JSON.encode!(choice)) do
-      :ok
-    else
-      {:error, reason} -> {:error, reason}
+         json = JSON.encode!(choice),
+         :ok <- write_synced(spare(path), json) do
+      write_synced(path, json)
     end
   end
 
-  @doc "Forgets the saved choice and deletes the file."
+  # Writing a file empties it first, so a power cut in the middle leaves it
+  # empty or cut short, and the choice saved before is gone too. The spare is
+  # complete on the disk before the file itself is touched, and `read/0` takes
+  # it when the file is there but broken. Not a rename: ext2 has no journal,
+  # and a rename cut in the middle can leave neither name.
+  defp spare(path), do: path <> ".new"
+
+  @doc "Forgets the saved choice and deletes the file (the time zone too)."
   def clear do
     :persistent_term.put(@key, nil)
-    if p = path(), do: File.rm(p)
+    if p = path(), do: Enum.each([spare(p), p], &File.rm/1)
     :ok
   end
 
   @doc "Merges `lang` into the saved choice, if there is one."
   def put_lang(lang) do
-    case current() do
-      %{"lang" => ^lang} -> :ok
-      %{} = c -> save(Map.put(c, "lang", lang))
-      nil -> :ok
+    locked(fn ->
+      case current() do
+        %{"lang" => ^lang} -> :ok
+        %{} = c -> write_choice(Map.put(c, "lang", lang))
+        nil -> :ok
+      end
+    end)
+  end
+
+  # Emptied and synced before it is removed: the removal alone may still be
+  # in the cache when the power goes, and the key would be back.
+  defp delete_key do
+    p = key_path()
+
+    if p && File.exists?(p) do
+      with :ok <- write_synced(p, "") do
+        File.rm(p)
+        :ok
+      end
+    else
+      :ok
     end
   end
 
   defp write_key(nil), do: :ok
-
-  defp write_key("") do
-    case key_path() && File.rm(key_path()) do
-      {:error, :enoent} -> :ok
-      _ -> :ok
-    end
-  end
+  defp write_key(""), do: delete_key()
 
   # Mode 0600 before the key is in it.
   defp write_key(key) when is_binary(key) do
@@ -131,10 +355,17 @@ defmodule LlmOs.Setup do
     end
   end
 
+  # No file: nothing was chosen (deleting it asks again), whatever the spare
+  # says.
   defp read do
-    with p when is_binary(p) <- path(),
-         {:ok, body} <- File.read(p),
-         {:ok, %{"backend" => b} = m} when b in ["builtin", "gateway"] <- JSON.decode(body) do
+    p = path()
+    if p && File.exists?(p), do: decode(p) || decode(spare(p))
+  end
+
+  defp decode(file) do
+    with {:ok, body} <- File.read(file),
+         {:ok, %{} = m} <- JSON.decode(body),
+         true <- Map.has_key?(m, "backend") or Map.has_key?(m, "tz") do
       m
     else
       _ -> nil

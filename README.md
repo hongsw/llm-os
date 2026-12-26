@@ -183,6 +183,7 @@ memory, vCPU count and command.
 | [Agent levels A0–A5](docs/AGENT-LEVELS.en.md) ([Korean](docs/AGENT-LEVELS.md)) | How much an agent may do on its own |
 | [Hardware](docs/hardware.md), [N100 bare metal](docs/n100-baremetal.md), [RISC-V](docs/riscv.md) | Where it runs |
 | [Lower-layer alternatives](docs/base-compare.md) | Asterinas vs. minimal Linux, Nerves, Tyn |
+| [What we keep and drop from Linux](docs/linux-keep-drop.ko.md) (Korean) | Function by function: kept, replaced, dropped or undecided, with diagrams |
 | [Releasing](docs/RELEASING.md), [Changelog](CHANGELOG.md) | Versions and releases |
 | [Korean README (until 2026-12-18)](README.ko.md) | Earlier README, kept for reference |
 

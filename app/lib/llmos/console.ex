@@ -4,10 +4,23 @@ defmodule LlmOs.Console do
 
   First screen: say hi, and ask how this machine should answer, (1) through
   an external OpenAI-compatible API (URL, model, API key) or (2) with a
-  model on the data disk. The choice is saved there (`LlmOs.Setup`), so the
-  next boot goes straight to the chat. `/setup` in the chat, `llmos.setup=1`
+  model on the data disk. Then: where are you? A country or a city picks the
+  time zone (`LlmOs.TimeZone`, docs/timezone.ko.md), used only for showing
+  local time and telling the model the current time; the clock stays UTC.
+  Both are saved there (`LlmOs.Setup`), so the next boot goes straight to
+  the chat. `/tz` in the chat asks for the time zone again. `/setup` in the chat, `llmos.setup=1`
   on the kernel command line, or deleting `/data/llmos/setup.json` asks
   again. `llmos.console=off` turns the console off.
+
+  A choice that changes where conversations go (backend, address, key) is
+  shown first, without the key, and made only when the person confirms it:
+  at the console that is the approval, also on a machine that has no
+  administrator yet (docs/setup-approval.ko.md).
+
+  On a machine that makes its own network API key (`llmos.api_key_auto=1`,
+  docs/first-boot-key.ko.md) the boot that made it starts with the key, on
+  the machine's screen only (`LlmOs.KeyScreen`), until Enter; `/key` shows it
+  again and `/key new` makes another. The serial console never gets the key.
 
   Language follows what the person types (docs/UX.md): the screen starts in
   English with "hi", and a line in another script ("안녕하세요") switches the
@@ -29,7 +42,7 @@ defmodule LlmOs.Console do
   use GenServer
   require Logger
 
-  alias LlmOs.{Chat, Engine, Lang, Setup, Upstream}
+  alias LlmOs.{ApiKey, Chat, Engine, KeyScreen, Lang, Setup, TimeZone, Upstream}
   alias LlmOs.Console.LineEditor
 
   @keyboard "/dev/tty1"
@@ -39,6 +52,9 @@ defmodule LlmOs.Console do
   @doc "Called once the boot lines are out (`LlmOs.Application`)."
   def go, do: send(__MODULE__, :go)
 
+  @doc "Shows the API key as soon as the person is not in the middle of something (`LlmOs.Display`)."
+  def show_key, do: send(__MODULE__, :show_key)
+
   # ------------------------------------------------------------------ state
 
   @impl true
@@ -46,38 +62,60 @@ defmodule LlmOs.Console do
     me = self()
     serial = start_serial(me)
     keyboard = start_keyboard(me)
-
     lang = (Setup.current() || %{})["lang"] || Lang.default()
+    {:ok, %{new(lang) | serial: serial, keyboard: keyboard}}
+  end
 
-    {:ok,
-     %{
-       stage: :boot,
-       lang: lang,
-       serial: serial,
-       keyboard: keyboard,
-       editors: %{},
-       secret: false,
-       history: [],
-       gen: nil,
-       form: %{},
-       models: []
-     }}
+  @doc false
+  def new(lang) do
+    %{
+      stage: :boot,
+      lang: lang,
+      serial: nil,
+      keyboard: nil,
+      editors: %{},
+      secret: false,
+      history: [],
+      gen: nil,
+      form: %{},
+      models: [],
+      resume: nil
+    }
+  end
+
+  # A crash report prints the state and the last message: an API key may be
+  # in either.
+  @impl true
+  def format_status(status) do
+    status
+    |> Map.replace(:state, :hidden)
+    |> Map.replace(:message, :hidden)
+    |> Map.replace(:log, [])
   end
 
   @impl true
   def handle_info(:go, %{stage: :boot} = st) do
-    # A model that is still loading would print its ready line into the
-    # middle of the first screen: let it finish first.
-    if Upstream.backend() == :builtin and Process.whereis(Engine) do
-      me = self()
-      spawn_link(fn -> send(me, {:engine_settled, safe_await()}) end)
-      {:noreply, %{st | stage: :wait_engine}}
-    else
-      {:noreply, start_screen(st)}
-    end
+    if LlmOs.ApiKey.show_at_boot?() and not flutter?() and KeyScreen.available?(),
+      do: {:noreply, key_page(st, &begin/1)},
+      else: {:noreply, begin(st)}
   end
 
   def handle_info(:go, st), do: {:noreply, st}
+
+  # The Flutter screen gave up before it could show the key.
+  def handle_info(:show_key, %{stage: stage} = st) do
+    cond do
+      not KeyScreen.available?() or stage == :key ->
+        {:noreply, st}
+
+      st.gen != nil or stage in [:boot, :wait_engine, :wait_model] ->
+        Process.send_after(self(), :show_key, 1_000)
+        {:noreply, st}
+
+      true ->
+        {:noreply, key_page(st, &prompt(%{&1 | stage: stage}))}
+    end
+  end
 
   def handle_info({:engine_settled, _}, %{stage: :wait_engine} = st),
     do: {:noreply, start_screen(st)}
@@ -86,7 +124,7 @@ defmodule LlmOs.Console do
     case result do
       :ready ->
         say(st, "local_ready")
-        {:noreply, chat_intro(st)}
+        {:noreply, after_backend(st)}
 
       {:error, reason} ->
         out(["\n", t(st, "local_failed"), reason, "\n"])
@@ -123,6 +161,18 @@ defmodule LlmOs.Console do
   def handle_info({:gen_done, _, _}, st), do: {:noreply, st}
   def handle_info(_, st), do: {:noreply, st}
 
+  defp begin(st) do
+    # A model that is still loading would print its ready line into the
+    # middle of the first screen: let it finish first.
+    if Upstream.backend() == :builtin and Process.whereis(Engine) do
+      me = self()
+      spawn_link(fn -> send(me, {:engine_settled, safe_await()}) end)
+      %{st | stage: :wait_engine}
+    else
+      start_screen(st)
+    end
+  end
+
   defp safe_await do
     Engine.await_ready()
   catch
@@ -136,7 +186,7 @@ defmodule LlmOs.Console do
       menu(%{st | lang: (Setup.current() || %{})["lang"] || Lang.default()}, :first)
     else
       out(["\n", t(st, if(Setup.current(), do: "welcome_back", else: "hi")), "\n"])
-      chat_intro(st)
+      after_backend(st)
     end
   end
 
@@ -159,8 +209,39 @@ defmodule LlmOs.Console do
   end
 
   defp chat_intro(st) do
-    out(["\n", t(st, "backend"), backend_label(), "\n", t(st, "chat_help"), "\n"])
+    out(["\n", t(st, "backend"), backend_label(), "\n", tz_label(st), t(st, "chat_help"), "\n", key_help(st)])
     prompt(%{st | stage: :chat})
+  end
+
+  # The backend is chosen (or the command line chose it): the time zone next,
+  # once, then the chat.
+  defp after_backend(st) do
+    if Setup.tz(), do: chat_intro(st), else: tz_ask(st)
+  end
+
+  defp tz_label(st) do
+    case Setup.tz() do
+      nil -> ""
+      tz -> [t(st, "tz_now"), tz_line(tz), "\n"]
+    end
+  end
+
+  # `Asia/Seoul (UTC+09:00) 2026-12-25 18:30`
+  defp tz_line(tz) do
+    "#{tz} (#{TimeZone.format_offset(TimeZone.offset_minutes(tz))})  #{TimeZone.local_string(tz)}"
+  end
+
+  defp tz_ask(st) do
+    keep = if Setup.tz(), do: [" ", t(st, "tz_keep"), Setup.tz()], else: [" ", t(st, "tz_utc")]
+    out(["\n", t(st, "tz_question"), keep, "\n"])
+    prompt(%{st | stage: :tz, models: []})
+  end
+
+  defp tz_choose(st, tz) do
+    result = Setup.put_tz(tz)
+    out(["\n", t(st, "tz_set"), tz_line(tz), "\n"])
+    if result != :ok, do: saved_note(st, result)
+    chat_intro(%{st | models: []})
   end
 
   defp backend_label do
@@ -206,7 +287,8 @@ defmodule LlmOs.Console do
 
   # Only what the person says counts: a URL, an API key or a model name is
   # not a choice of language.
-  defp follow_language(%{stage: stage} = st, _line) when stage not in [:menu, :chat], do: st
+  defp follow_language(%{stage: stage} = st, _line) when stage not in [:menu, :chat, :tz],
+    do: st
   defp follow_language(st, "/" <> _command), do: st
 
   defp follow_language(st, line) do
@@ -215,6 +297,11 @@ defmodule LlmOs.Console do
         st
 
       lang when lang == st.lang ->
+        st
+
+      # A place name in Latin letters ("Germany") is not a switch back to
+      # English.
+      lang when st.stage == :tz and lang == "en" ->
         st
 
       lang ->
@@ -261,12 +348,319 @@ defmodule LlmOs.Console do
 
   defp handle_line(:api_key, line, st) do
     st = secret(st, false)
-    form = Map.put(st.form, :key, line)
 
-    # Save now (without a model) so that /models can be asked with this key.
-    Setup.save(%{backend: "gateway", upstream: form.url, lang: st.lang}, line)
-    LlmOs.Application.apply_backend()
+    if Upstream.valid_key?(line) do
+      if line != "" and Setup.key_path() == nil, do: say(st, "key_not_kept")
 
+      url = st.form.url
+
+      # Saved without a model, so that /models can be asked with this key.
+      propose(
+        st,
+        %{"backend" => "gateway", "upstream" => url, "lang" => st.lang},
+        line,
+        fn st, _saved -> ask_model(st, url) end
+      )
+    else
+      out(["\n", t(st, "bad_key"), "\n", t(st, "api_key"), "\n"])
+      prompt(secret(st, true))
+    end
+  end
+
+  defp handle_line(:confirm, line, st) do
+    case String.downcase(line) do
+      a when a in ["y", "yes", "예", "네", "ㅛ"] -> commit(st)
+      a when a in ["", "n", "no", "아니오", "아니요", "ㅜ"] -> menu(st)
+      _ -> ask_confirm(st)
+    end
+  end
+
+  defp handle_line(:api_model, line, st) do
+    model = if line == "", do: List.first(st.models), else: line
+
+    if model in [nil, ""] do
+      out([t(st, "api_model"), "\n"])
+      prompt(st)
+    else
+      propose(
+        st,
+        %{
+          "backend" => "gateway",
+          "upstream" => st.form.url,
+          "model" => model,
+          "lang" => st.lang
+        },
+        nil,
+        fn st, result ->
+          saved_note(st, result)
+          after_backend(%{st | history: [], form: %{}})
+        end
+      )
+    end
+  end
+
+  defp handle_line(:pick_model, line, st) do
+    case Integer.parse(line) do
+      {n, ""} when n >= 1 and n <= length(st.models) -> use_model(st, Enum.at(st.models, n - 1))
+      _ when line == "" -> menu(st)
+      _ -> prompt(st)
+    end
+  end
+
+  defp handle_line(:tz, "", st), do: tz_choose(st, Setup.tz() || "UTC")
+
+  defp handle_line(:tz, line, st) do
+    case TimeZone.find(line) do
+      [one] ->
+        tz_choose(st, one["id"])
+
+      [] ->
+        out([t(st, "tz_none"), "\n", tz_offsets(st), t(st, "tz_question"), "\n"])
+        prompt(st)
+
+      many ->
+        lines =
+          many
+          |> Enum.with_index(1)
+          |> Enum.map(fn {z, i} ->
+            off = TimeZone.format_offset(TimeZone.offset_minutes(z))
+            "  #{i}  #{z["id"]}  #{off}  #{TimeZone.names_text(z["id"], st.lang)}\n"
+          end)
+
+        out(["\n", t(st, "tz_pick"), "\n", lines])
+        prompt(%{st | stage: :tz_pick, models: Enum.map(many, & &1["id"])})
+    end
+  end
+
+  defp handle_line(:tz_pick, line, st) do
+    case Integer.parse(line) do
+      {n, ""} when n >= 1 and n <= length(st.models) -> tz_choose(st, Enum.at(st.models, n - 1))
+      _ when line == "" -> tz_ask(st)
+      {_, _} -> prompt(st)
+      :error -> handle_line(:tz, line, %{st | stage: :tz})
+    end
+  end
+
+  defp handle_line(:key, _line, st) do
+    KeyScreen.hide()
+    out("\n")
+    st.resume.(%{st | resume: nil})
+  end
+
+  defp handle_line(:key_new, line, st) do
+    st = %{st | stage: :chat}
+
+    if String.downcase(line) in ["y", "yes", "예", "네", "ㅛ"] do
+      case ApiKey.replace() do
+        :ok -> show_key(st)
+        {:error, reason} -> key_refused(st, reason)
+      end
+    else
+      say(st, "key_kept")
+      prompt(st)
+    end
+  end
+
+  defp handle_line(:chat, "", st), do: prompt(st)
+
+  defp handle_line(:chat, "/" <> cmd, st) do
+    words = String.split(cmd)
+
+    case List.first(words) do
+      "key" ->
+        key_command(tl(words), ApiKey.info(), st)
+
+      c when c in ["setup", "backend"] ->
+        if Setup.cmdline_configured?() do
+          out([t(st, "cmdline_set"), "\n"])
+          prompt(st)
+        else
+          menu(st)
+        end
+
+      c when c in ["tz", "timezone"] ->
+        tz_ask(st)
+
+      c when c in ["new", "reset"] ->
+        out([t(st, "new_chat"), "\n"])
+        prompt(%{st | history: []})
+
+      _ ->
+        help(st)
+    end
+  end
+
+  defp handle_line(:chat, line, st) do
+    messages = st.history ++ [%{"role" => "user", "content" => line}]
+    me = self()
+    out("\n")
+
+    {pid, _} =
+      spawn_monitor(fn ->
+        result = Chat.stream(messages, &out/1)
+        send(me, {:gen_done, self(), result})
+      end)
+
+    %{st | gen: {pid, messages}}
+  end
+
+  # Waiting for something (the engine): typing does nothing yet.
+  defp handle_line(_stage, _line, st), do: st
+
+  # `/key` and `/key new` are there only where the machine makes its own key.
+  defp key_command(_, nil, st), do: help(st)
+  defp key_command([], _info, st), do: show_key(st)
+  defp key_command(["new"], %{source: :cmdline}, st), do: key_refused(st, :cmdline)
+
+  defp key_command(["new"], _info, st) do
+    say(st, "key_new_ask")
+    prompt(%{st | stage: :key_new})
+  end
+
+  defp key_command(_, _info, st), do: help(st)
+
+  # On the screen of the machine, whichever of the two draws it.
+  defp show_key(st) do
+    case LlmOs.Display.show_key() do
+      :ok ->
+        say(st, "key_on_ui")
+        prompt(st)
+
+      {:error, :app} ->
+        say(st, "key_app_screen")
+        prompt(st)
+
+      {:error, :no_screen} ->
+        if KeyScreen.available?() do
+          key_page(st, &prompt(%{&1 | stage: :chat}))
+        else
+          say(st, "key_no_screen")
+          prompt(st)
+        end
+    end
+  end
+
+  defp key_refused(st, reason) do
+    say(
+      st,
+      case reason do
+        :cmdline -> "key_cmdline"
+        :persistence_degraded -> "key_not_recorded"
+        :no_randomness -> "key_no_random"
+        _ -> "key_kept"
+      end
+    )
+
+    prompt(st)
+  end
+
+  # The key's own page until Enter, then `resume.(st)`.
+  defp key_page(st, resume) do
+    say(st, "key_on_screen")
+    KeyScreen.show()
+    %{st | stage: :key, resume: resume}
+  end
+
+  defp help(st) do
+    out([t(st, "chat_help"), "\n", key_help(st)])
+    prompt(st)
+  end
+
+  defp key_help(st), do: if(ApiKey.auto?(), do: [t(st, "key_help"), "\n"], else: [])
+
+  defp flutter?, do: Process.whereis(LlmOs.Display) != nil
+
+  defp local(st) do
+    case Engine.list_models() do
+      [] ->
+        out(["\n", t(st, "local_none"), "\n"])
+        menu(st)
+
+      [one] ->
+        use_model(st, one)
+
+      many ->
+        lines =
+          many |> Enum.with_index(1) |> Enum.map(fn {p, i} -> "  #{i}  #{Path.basename(p)}\n" end)
+
+        out(["\n", t(st, "local_pick"), "\n", lines])
+        prompt(%{st | stage: :pick_model, models: many})
+    end
+  end
+
+  defp use_model(st, path) do
+    propose(
+      st,
+      %{"backend" => "builtin", "model" => path, "lang" => st.lang},
+      nil,
+      fn st, result ->
+        saved_note(st, result)
+        out([t(st, "local_loading"), Path.basename(path), "\n"])
+        me = self()
+        spawn_link(fn -> send(me, {:engine_settled, safe_await()}) end)
+        %{st | stage: :wait_model, history: [], form: %{}}
+      end
+    )
+  end
+
+  # Applies a choice and goes on with `next.(st, saved)`. One that changes
+  # where conversations go is shown and waits for the person's yes.
+  defp propose(st, choice, key, next) do
+    change = Setup.preview(choice, key)
+    st = %{st | form: %{choice: choice, key: key, change: change, next: next}}
+    if change, do: ask_confirm(st), else: commit(st)
+  end
+
+  defp ask_confirm(st) do
+    out(["\n", change_line(st, st.form.change), "\n", t(st, "confirm"), "\n"])
+    prompt(%{st | stage: :confirm})
+  end
+
+  defp commit(%{form: %{choice: choice, key: key, change: shown, next: next}} = st) do
+    # Only what was shown: the settings may have changed over HTTP meanwhile.
+    authorize = fn change ->
+      cond do
+        change != shown -> {:error, :not_what_was_shown}
+        Setup.current() -> {:ok, "console", nil}
+        true -> {:ok, "first_setup", nil}
+      end
+    end
+
+    case Setup.change(choice, key, authorize) do
+      {:ok, saved} ->
+        LlmOs.Application.apply_backend()
+        next.(%{st | form: %{}}, saved)
+
+      {:error, :not_what_was_shown} ->
+        propose(st, choice, key, next)
+
+      {:error, :persistence_degraded} ->
+        say(st, "not_recorded")
+        menu(st)
+
+      {:error, :configured_by_cmdline} ->
+        say(st, "cmdline_set")
+        after_backend(%{st | form: %{}})
+
+      {:error, {:upstream, reason}} ->
+        out([t(st, "error"), reason, "\n"])
+        menu(st)
+    end
+  end
+
+  # `built-in engine → http://10.0.2.2:11434/v1, key set`; never the key.
+  defp change_line(st, %{"before" => b, "after" => a, "key_replaced" => replaced}) do
+    new = if replaced and b["api_key"] == "set", do: [" ", t(st, "key_new")], else: []
+    [place(st, b), " → ", place(st, a), new]
+  end
+
+  defp place(st, %{"backend" => "builtin"}), do: t(st, "builtin")
+
+  defp place(st, %{"upstream" => url, "api_key" => key}),
+    do: [url, ", ", t(st, if(key == "set", do: "key_set", else: "key_unset"))]
+
+  # The address and key are in effect: which of its models?
+  defp ask_model(st, url) do
     out(["\n", t(st, "api_checking"), "\n"])
 
     task = Task.async(&Chat.upstream_models/0)
@@ -291,103 +685,23 @@ defmodule LlmOs.Console do
 
     default = List.first(models)
     out(["\n", t(st, "api_model"), if(default, do: " [#{default}]", else: ""), "\n"])
-    prompt(%{st | stage: :api_model, form: form, models: models})
-  end
-
-  defp handle_line(:api_model, line, st) do
-    model = if line == "", do: List.first(st.models), else: line
-
-    if model in [nil, ""] do
-      out([t(st, "api_model"), "\n"])
-      prompt(st)
-    else
-      result =
-        Setup.save(%{backend: "gateway", upstream: st.form.url, model: model, lang: st.lang})
-
-      LlmOs.Application.apply_backend()
-      saved_note(st, result)
-      chat_intro(%{st | history: [], form: %{}})
-    end
-  end
-
-  defp handle_line(:pick_model, line, st) do
-    case Integer.parse(line) do
-      {n, ""} when n >= 1 and n <= length(st.models) -> use_model(st, Enum.at(st.models, n - 1))
-      _ when line == "" -> menu(st)
-      _ -> prompt(st)
-    end
-  end
-
-  defp handle_line(:chat, "", st), do: prompt(st)
-
-  defp handle_line(:chat, "/" <> cmd, st) do
-    case String.split(cmd) |> List.first() do
-      c when c in ["setup", "backend"] ->
-        if Setup.cmdline_configured?() do
-          out([t(st, "cmdline_set"), "\n"])
-          prompt(st)
-        else
-          menu(st)
-        end
-
-      c when c in ["new", "reset"] ->
-        out([t(st, "new_chat"), "\n"])
-        prompt(%{st | history: []})
-
-      _ ->
-        out([t(st, "chat_help"), "\n"])
-        prompt(st)
-    end
-  end
-
-  defp handle_line(:chat, line, st) do
-    messages = st.history ++ [%{"role" => "user", "content" => line}]
-    me = self()
-    out("\n")
-
-    {pid, _} =
-      spawn_monitor(fn ->
-        result = Chat.stream(messages, &out/1)
-        send(me, {:gen_done, self(), result})
-      end)
-
-    %{st | gen: {pid, messages}}
-  end
-
-  # Waiting for something (the engine): typing does nothing yet.
-  defp handle_line(_stage, _line, st), do: st
-
-  defp local(st) do
-    case Engine.list_models() do
-      [] ->
-        out(["\n", t(st, "local_none"), "\n"])
-        menu(st)
-
-      [one] ->
-        use_model(st, one)
-
-      many ->
-        lines =
-          many |> Enum.with_index(1) |> Enum.map(fn {p, i} -> "  #{i}  #{Path.basename(p)}\n" end)
-
-        out(["\n", t(st, "local_pick"), "\n", lines])
-        prompt(%{st | stage: :pick_model, models: many})
-    end
-  end
-
-  defp use_model(st, path) do
-    result = Setup.save(%{backend: "builtin", model: path, lang: st.lang})
-    LlmOs.Application.apply_backend()
-    saved_note(st, result)
-    out([t(st, "local_loading"), Path.basename(path), "\n"])
-    me = self()
-    spawn_link(fn -> send(me, {:engine_settled, safe_await()}) end)
-    %{st | stage: :wait_model, history: []}
+    prompt(%{st | stage: :api_model, form: %{url: url}, models: models})
   end
 
   defp saved_note(st, :ok), do: out([t(st, "saved"), "\n"])
   defp saved_note(st, {:error, :no_data_volume}), do: out([t(st, "not_saved"), "\n"])
   defp saved_note(st, {:error, r}), do: out([t(st, "not_saved"), " (", inspect(r), ")\n"])
+
+  # Every offset in force now, with the cities that have it.
+  defp tz_offsets(st) do
+    TimeZone.all()
+    |> Enum.group_by(&TimeZone.offset_minutes/1)
+    |> Enum.sort()
+    |> Enum.map(fn {off, zones} ->
+      cities = zones |> Enum.map(&List.last((&1["names"][st.lang] || &1["names"]["en"]))) |> Enum.take(4)
+      "  #{TimeZone.format_offset(off)}  #{Enum.join(cities, ", ")}\n"
+    end)
+  end
 
   defp stats_line(%{"completion_tokens" => n, "completion_tokens_per_s" => tps})
        when is_number(n),
@@ -408,7 +722,10 @@ defmodule LlmOs.Console do
     ed = Map.get(st.editors, source, LineEditor.new())
     {ed, echo, event, rest} = LineEditor.step(ed, bytes, st.secret)
     # While an answer streams, typing is not echoed into it.
-    if st.gen == nil, do: out(echo)
+    # Nor into the page with the API key.
+    if st.gen == nil and st.stage != :key, do: out(echo)
+    # Nor kept: it would come before the next line, unseen.
+    ed = if st.stage == :key, do: %{ed | buf: ""}, else: ed
     st = %{st | editors: Map.put(st.editors, source, ed)}
 
     st =
@@ -428,6 +745,7 @@ defmodule LlmOs.Console do
     st
   end
 
+  defp interrupt(%{stage: :key} = st), do: st
   defp interrupt(st), do: prompt(st)
 
   # While an API key is typed the editors echo "*" (the kernel echoes
@@ -509,6 +827,14 @@ defmodule LlmOs.Console do
       "menu_hint" => "Type 1 or 2 and press Enter. Or just say hello in your language.",
       "api_url" => "API base URL (for example https://api.openai.com/v1). Empty line: back.",
       "api_key" => "API key (not shown; empty if the server needs none):",
+      "bad_key" => "An API key has only English letters, digits and symbols. Type it again.",
+      "key_not_kept" => "No data disk: the key cannot be kept, so it will not be used.",
+      "confirm" => "Conversations will go there. Type y and press Enter to change it. Empty line: back.",
+      "builtin" => "built-in engine",
+      "key_set" => "key set",
+      "key_unset" => "no key",
+      "key_new" => "(new key)",
+      "not_recorded" => "Nothing changed: the change could not be recorded on the data disk.",
       "api_checking" => "Asking the server for its models...",
       "api_models" => "Models: ",
       "api_no_models" => "Could not list models: ",
@@ -529,8 +855,26 @@ defmodule LlmOs.Console do
       "not_saved" => "No data disk: this choice lasts until the next boot.",
       "backend" => "Answering with: ",
       "chat_help" =>
-        "Type a message and press Enter.   /new new chat   /setup change   Ctrl-C stop",
+        "Type a message and press Enter.   /new new chat   /setup change   /tz time zone   Ctrl-C stop",
       "cmdline_set" => "The kernel command line sets the backend (llmos.backend/llmos.upstream).",
+      "tz_question" =>
+        "Where are you? Type a country or a city (for example Seoul, Germany, New York) or an offset (+9).",
+      "tz_utc" => "Enter: UTC.",
+      "tz_keep" => "Enter keeps ",
+      "tz_pick" => "Which one? (type a number; Enter: ask again)",
+      "tz_none" => "Not in this machine's list. Pick a place with the same offset:",
+      "tz_set" => "Time zone: ",
+      "tz_now" => "Local time: ",
+      "key_on_screen" => "The API key of this machine is on its screen. Press Enter here or there to go on.",
+      "key_on_ui" => "The API key is on this machine's screen.",
+      "key_app_screen" => "An app has the screen. Close it first: only the home screen shows the key.",
+      "key_no_screen" => "This machine has no screen to show the key on, and it is not sent over the serial port.",
+      "key_new_ask" => "Make a new API key? The old one stops working at once, for every device that uses it.\nType y and press Enter to make it. Empty line: back.",
+      "key_kept" => "The API key was not changed.",
+      "key_cmdline" => "The kernel command line sets the API key (llmos.api_key); it cannot be changed here.",
+      "key_not_recorded" => "The API key was not changed: the change could not be recorded on the data disk.",
+      "key_no_random" => "No new key: this machine has nothing to make a random key from.",
+      "key_help" => "/key API key   /key new new API key",
       "new_chat" => "New conversation.",
       "stopped" => "stopped",
       "error" => "Error: "
@@ -544,6 +888,14 @@ defmodule LlmOs.Console do
       "menu_hint" => "1 또는 2를 입력하고 Enter를 누르세요.",
       "api_url" => "API 주소 (예: https://api.openai.com/v1). 빈 줄이면 뒤로.",
       "api_key" => "API 키 (화면에 보이지 않음, 필요 없으면 빈 줄):",
+      "bad_key" => "API 키는 영문자, 숫자, 기호로만 되어 있습니다. 다시 입력하세요.",
+      "key_not_kept" => "데이터 디스크가 없어 키를 보관할 수 없습니다. 키 없이 연결합니다.",
+      "confirm" => "대화가 이곳으로 갑니다. 바꾸려면 y를 입력하고 Enter를 누르세요. 빈 줄이면 뒤로.",
+      "builtin" => "내장 엔진",
+      "key_set" => "키 있음",
+      "key_unset" => "키 없음",
+      "key_new" => "(새 키)",
+      "not_recorded" => "바꾸지 않았습니다. 바꾼 기록을 데이터 디스크에 남길 수 없습니다.",
       "api_checking" => "서버에 모델 목록을 묻는 중...",
       "api_models" => "모델: ",
       "api_no_models" => "모델 목록을 받지 못했습니다: ",
@@ -562,8 +914,25 @@ defmodule LlmOs.Console do
       "saved" => "데이터 디스크에 저장했습니다. 다음 부팅부터 바로 채팅으로 갑니다.",
       "not_saved" => "데이터 디스크가 없어 이번 부팅에만 적용됩니다.",
       "backend" => "대답하는 쪽: ",
-      "chat_help" => "메시지를 입력하고 Enter.   /new 새 대화   /setup 바꾸기   Ctrl-C 중지",
+      "chat_help" => "메시지를 입력하고 Enter.   /new 새 대화   /setup 바꾸기   /tz 시간대   Ctrl-C 중지",
       "cmdline_set" => "커널 명령줄(llmos.backend/llmos.upstream)이 백엔드를 정하고 있습니다.",
+      "tz_question" => "어디에 계세요? 나라나 도시를 입력하세요 (예: 서울, 독일, 뉴욕). 오프셋(+9)도 됩니다.",
+      "tz_utc" => "Enter는 UTC.",
+      "tz_keep" => "Enter는 그대로: ",
+      "tz_pick" => "어느 곳인가요? (번호를 입력하세요. Enter는 다시 묻기)",
+      "tz_none" => "이 기계의 목록에 없습니다. 같은 오프셋의 곳을 고르세요:",
+      "tz_set" => "시간대: ",
+      "tz_now" => "현지 시각: ",
+      "key_on_screen" => "이 기계의 API 키를 화면에 띄웠습니다. 여기서나 기계에서 Enter를 누르면 계속합니다.",
+      "key_on_ui" => "이 기계의 화면에 API 키를 띄웠습니다.",
+      "key_app_screen" => "앱이 화면을 쓰고 있습니다. 먼저 앱을 닫으세요. 키는 홈 화면에만 나옵니다.",
+      "key_no_screen" => "이 기계에는 키를 보여 줄 화면이 없습니다. 직렬 포트로는 보내지 않습니다.",
+      "key_new_ask" => "새 API 키를 만들까요? 옛 키는 그것을 쓰던 모든 기기에서 바로 멈춥니다.\n만들려면 y를 입력하고 Enter를 누르세요. 빈 줄이면 뒤로.",
+      "key_kept" => "API 키를 바꾸지 않았습니다.",
+      "key_cmdline" => "커널 명령줄(llmos.api_key)이 API 키를 정하고 있어 여기서는 바꿀 수 없습니다.",
+      "key_not_recorded" => "API 키를 바꾸지 않았습니다. 바꾼 기록을 데이터 디스크에 남길 수 없습니다.",
+      "key_no_random" => "새 키를 만들지 못했습니다. 이 기계에는 무작위 키를 만들 재료가 없습니다.",
+      "key_help" => "/key API 키 보기   /key new 새 API 키",
       "new_chat" => "새 대화를 시작합니다.",
       "stopped" => "중지됨",
       "error" => "오류: "

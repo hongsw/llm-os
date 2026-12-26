@@ -29,8 +29,15 @@ defmodule LlmOs.Task do
   check ends the task as failed (`corrupt_record`). A step that cannot be
   written does not happen (`{:error, :persistence_degraded}`). Without a
   data disk tasks are in memory only. The newest #{256} are kept.
+
+  When this server crashes and starts again while the machine stays up
+  (docs/persistence.ko.md 14절), it takes the records back as they are: the
+  approvals are still in `LlmOs.Control`. If Control started again too, they
+  are gone and the same is dropped as at a reboot. A change not counted yet
+  is counted then with its invariants (`settle/0`), since the setting stayed.
   """
   use GenServer
+  require Logger
 
   alias LlmOs.Task.{Judge, Machine}
   alias LlmOs.ClaimCheck
@@ -150,6 +157,13 @@ defmodule LlmOs.Task do
     end)
   end
 
+  @doc "The approval the task waits for is not in `LlmOs.Control`: back to `run` (`approval_lost`)."
+  def approval_gone(id) do
+    step(id, fn m -> if m.phase == :await, do: Machine.reboot(m), else: {:error, :not_enabled} end, 0, fn t ->
+      note(t, "approval_lost")
+    end)
+  end
+
   @doc """
   The administrator approved. `:ok`, or `{:stop, view}` when the task may
   not change anything now (out of budget, or no longer waiting).
@@ -178,15 +192,22 @@ defmodule LlmOs.Task do
   one fails the task. Without a change (a stale revert) the approval is
   simply used up.
   """
-  def changed(id, applied?) do
-    with %{sealed: s} <- get(id) do
+  def changed(id, applied?, note \\ nil) do
+    with %{sealed: s} = t <- get(id) do
       if applied? do
         due = for p <- s.instruction["invariants"] || [], "after_each_change" in p["at"], do: p
         {results, ok, _} = Judge.evaluate_all(s, due)
         last = LlmOs.Control.task_changes(id) |> Enum.max(fn -> 0 end)
+        new? = last > t.last_change_seq
 
-        step(id, &Machine.change(&1, ok), 0, fn t ->
-          t |> add_results(results) |> Map.put(:last_change_seq, last)
+        count = fn m ->
+          with {:error, _} = e <- Machine.change(m, ok),
+               do: if(new?, do: Machine.same_turn(m, ok), else: e)
+        end
+
+        step(id, count, 0, fn t ->
+          t = t |> add_results(results) |> Map.put(:last_change_seq, last)
+          if note, do: note(t, note), else: t
         end)
       else
         step(id, &Machine.approval_unused/1)
@@ -483,16 +504,27 @@ defmodule LlmOs.Task do
 
   @impl true
   def init(_) do
-    restored = Enum.map(LlmOs.Store.take_loaded(:tasks), &restore/1)
+    {how, records} = LlmOs.Store.take_loaded(:tasks)
+    restored = Enum.map(records, fn {r, _} = l -> {restore(l, how), r} end)
 
     # The same rule as when full: oldest finished out first.
     {tasks, order} =
-      Enum.reduce(restored, {%{}, []}, fn t, {tasks, order} ->
+      Enum.reduce(restored, {%{}, []}, fn {t, _}, {tasks, order} ->
         evict(Map.put(tasks, t.sealed.id, t), order ++ [t.sealed.id])
       end)
 
     # What the reboot changed goes to disk before anything else happens.
-    for id <- order, tasks[id].restore != [], do: LlmOs.Store.append_task(record(tasks[id]))
+    for {t, r} <- restored,
+        is_map_key(tasks, t.sealed.id),
+        t.restore != (r["restore"] || []) or record(t)["machine"] != r["machine"],
+        do: LlmOs.Store.append_task(record(t))
+
+    :ok = LlmOs.Store.tasks_ready()
+    # At boot LlmOs.Application does it, once the API listens.
+    if how != :boot do
+      Logger.warning("tasks restarted (after #{how}): #{length(order)} read back")
+      spawn(&settle/0)
+    end
 
     {:ok, %{tasks: tasks, order: order}}
   end
@@ -625,8 +657,8 @@ defmodule LlmOs.Task do
   defp field(v) when is_atom(v) and v not in [true, false, nil], do: Atom.to_string(v)
   defp field(v), do: v
 
-  # A record read back at boot, with what the reboot changed.
-  defp restore({r, chain_ok}) do
+  # A record read back, with what the reboot (or the restart) changed.
+  defp restore({r, chain_ok}, how) do
     m = r["machine"]
 
     machine =
@@ -663,8 +695,8 @@ defmodule LlmOs.Task do
     }
 
     if chain_ok and Judge.contract_sha256(r["instruction"]) == r["contract_sha256"],
-      do: t |> reconcile() |> reboot(),
-      else: note(%{t | machine: Machine.corrupt(t.machine)}, "corrupt_record")
+      do: took_over(t, how),
+      else: corrupt(t)
   rescue
     _ ->
       # A record this code cannot read at all: keep what identifies it.
@@ -694,12 +726,25 @@ defmodule LlmOs.Task do
 
   defp note(t, what), do: %{t | restore: t.restore ++ [what]}
 
+  # Already failed for this when it was read before: nothing to say again.
+  defp corrupt(t) do
+    if "corrupt_record" in t.restore and t.machine.phase == :failed,
+      do: t,
+      else: note(%{t | machine: Machine.corrupt(t.machine)}, "corrupt_record")
+  end
+
+  defp took_over(t, :boot), do: t |> reconcile() |> reboot()
+  defp took_over(t, :task), do: t
+  # A change that ran used the approval: settle/0 counts it.
+  defp took_over(t, :control), do: if(uncounted(t) == [], do: reboot(t), else: t)
+
+  defp uncounted(t),
+    do: for(seq <- LlmOs.Control.task_changes(t.sealed.id), seq > t.last_change_seq, do: seq)
+
   # A change of this task in the audit log that its record has not counted
   # (the power went between the two lines): counted now, as the change step.
   defp reconcile(t) do
-    later = for seq <- LlmOs.Control.task_changes(t.sealed.id), seq > t.last_change_seq, do: seq
-
-    Enum.reduce(later, t, fn seq, t ->
+    Enum.reduce(uncounted(t), t, fn seq, t ->
       case Machine.change(t.machine, true) do
         {:ok, m} -> note(%{t | machine: m, last_change_seq: seq}, "change_reconciled")
         _ -> %{t | last_change_seq: seq}
@@ -713,6 +758,20 @@ defmodule LlmOs.Task do
     {:ok, m2} = if Machine.live?(m), do: Machine.reboot(m), else: {:ok, m}
     t = %{t | machine: m2}
     if lost?, do: note(t, "approval_lost"), else: t
+  end
+
+  @doc """
+  After a restart of this server alone or with Control: changes in the audit
+  log that a task has not counted are counted, with the invariants due after
+  each change, and tasks in `check` are checked again. The request that made
+  the change may still be alive and count it first; it is counted once.
+  """
+  def settle do
+    for %{sealed: s, machine: %{phase: :run, approved: true}} = t <- GenServer.call(__MODULE__, :list),
+        uncounted(t) != [],
+        do: changed(s.id, true, "change_reconciled")
+
+    recheck_all()
   end
 
   @doc """

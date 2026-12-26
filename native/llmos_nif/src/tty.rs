@@ -30,6 +30,7 @@ extern "C" {
     fn open(path: *const std::os::raw::c_char, flags: i32, ...) -> i32;
     fn close(fd: i32) -> i32;
     fn read(fd: i32, buf: *mut std::ffi::c_void, count: usize) -> isize;
+    fn write(fd: i32, buf: *const std::ffi::c_void, count: usize) -> isize;
     fn tcgetattr(fd: i32, t: *mut Termios) -> i32;
     fn tcsetattr(fd: i32, action: i32, t: *const Termios) -> i32;
 }
@@ -138,4 +139,33 @@ fn tty_read<'a>(env: rustler::Env<'a>, fd: i32, max: usize) -> Result<rustler::B
             return Err(format!("read: {err}"));
         }
     }
+}
+
+/// Writes all of `data` to the terminal `path` and closes it again. What is
+/// written to `/dev/tty1` reaches the framebuffer only, not the serial port
+/// that stdout is (`LlmOs.KeyScreen`). The error never quotes the data.
+#[rustler::nif(schedule = "DirtyIo")]
+fn tty_write(path: String, data: rustler::Binary) -> Result<rustler::Atom, String> {
+    let c = CString::new(path.clone()).map_err(|_| "bad path".to_string())?;
+    let fd = unsafe { open(c.as_ptr(), O_RDWR | O_NOCTTY | O_CLOEXEC) };
+    if fd < 0 {
+        return Err(format!("open {path}: {}", std::io::Error::last_os_error()));
+    }
+    let mut rest = data.as_slice();
+    let mut result = Ok(rustler::types::atom::ok());
+    while !rest.is_empty() {
+        let n = unsafe { write(fd, rest.as_ptr().cast(), rest.len()) };
+        if n > 0 {
+            rest = &rest[n as usize..];
+            continue;
+        }
+        let err = std::io::Error::last_os_error();
+        if n < 0 && err.kind() == std::io::ErrorKind::Interrupted {
+            continue;
+        }
+        result = Err(format!("write {path}: {err}"));
+        break;
+    }
+    unsafe { close(fd) };
+    result
 }

@@ -28,14 +28,28 @@ defmodule LlmOs.Application do
     # they cover the model load.
     memlog = if LlmOs.MemLog.enabled?(), do: [LlmOs.MemLog], else: []
 
+    # llmos.pressure=off: no memory pressure Manager (docs/memory-pressure.ko.md).
+    pressure = if LlmOs.Pressure.config().enabled, do: [LlmOs.Pressure.Manager], else: []
+
     # Apps that run on top of llm-os (docs/apps/README.md), started last so
     # that the API they use is already listening.
     apps? = LlmOs.Apps.any?()
     apps = if apps?, do: [LlmOs.Apps], else: []
 
+    # llmos.api_key_auto=1: the machine makes its own API key when it was
+    # given none. After the audit log, before any network port
+    # (docs/first-boot-key.ko.md).
+    api_key = if LlmOs.ApiKey.auto?(), do: [LlmOs.KeyScreen, LlmOs.ApiKey], else: []
+
+    # This process outlives the state servers: what they need to tell a crash
+    # of one of them from a boot stays here (LlmOs.State).
+    LlmOs.State.keep()
+
     children =
-      [LlmOs.Store, LlmOs.Control, LlmOs.Task] ++
+      [LlmOs.State] ++
+        api_key ++
         memlog ++
+        pressure ++
         engine ++
         [
           {Bandit,
@@ -66,8 +80,23 @@ defmodule LlmOs.Application do
     # Tasks the judge was checking when the machine went down are checked
     # again now that the API (http predicates) listens.
     if Process.whereis(LlmOs.Task), do: spawn(fn -> LlmOs.Task.recheck_all() end)
-    if Process.whereis(LlmOs.Console), do: LlmOs.Console.go()
+
+    cond do
+      Process.whereis(LlmOs.Console) -> LlmOs.Console.go()
+      # No console to press Enter at: the key stays on the screen.
+      Process.whereis(LlmOs.Display) -> :ok
+      true -> show_api_key()
+    end
+
     result
+  end
+
+  @doc false
+  # Without the text console: the page alone, if this boot has one to show.
+  def show_api_key do
+    if LlmOs.ApiKey.show_at_boot?() and LlmOs.KeyScreen.available?(),
+      do: LlmOs.KeyScreen.show(false),
+      else: :ok
   end
 
   # The text console (first screen and chat) owns the serial console, so it

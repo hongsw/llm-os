@@ -2,7 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://github.com/hongsw/llm-os/app/priv/schemas/llmos-state.v1.schema.json",
   "title": "llm-os state on the data disk (llmos-state), v1",
-  "description": "One line of the files where llm-os keeps its audit log and its tasks across reboots: `<data>/llmos/state/audit.jsonl` (and the previous segment `audit.1.jsonl`) and `<data>/llmos/state/tasks.jsonl`. Each file is JSON Lines: one object per line, UTF-8, ending in a newline, appended and synced (fsync) before what it records is acknowledged. HASH CHAIN: `prev` is the SHA-256 (lower-case hex) of the previous line's bytes exactly as stored, without its newline. The first line of `tasks.jsonl` and the first line ever of the audit log have 64 zeros; the first line of a new audit segment has the hash of the last line of the segment before, so the chain runs across rotation. A line that does not match is reported (`integrity`), not repaired. Rules for writing, restoring, rotating and failures: docs/persistence.ko.md. Read by LlmOs.Store at boot.",
+  "description": "One line of the files where llm-os keeps its audit log and its tasks across reboots: `<data>/llmos/state/audit.jsonl` (and the previous segment `audit.1.jsonl`) and `<data>/llmos/state/tasks.jsonl`. Each file is JSON Lines: one object per line, UTF-8, ending in a newline, appended and synced (fsync) before what it records is acknowledged. HASH CHAIN: `prev` is the SHA-256 (lower-case hex) of the previous line's bytes exactly as stored, without its newline. The first line of `tasks.jsonl` and the first line ever of the audit log have 64 zeros; the first line of a new audit segment has the hash of the last line of the segment before, so the chain runs across rotation. A line that does not match is reported (`integrity`), not repaired. Rules for writing, restoring, rotating and failures: docs/persistence.ko.md. Read by LlmOs.Store at boot, and again if it crashes and restarts. ACROSS LINES (not checkable by this schema): `entry.seq` of each audit line is higher than that of the line before, and there is one `boot` entry for each boot, none for a part that restarted while the machine stayed up (docs/persistence.ko.md section 14, specs/tla/Approval.tla NumbersNeverRepeat and OneBootEntryPerBoot).",
   "type": "object",
   "required": ["llmos_state", "kind", "prev"],
   "properties": {
@@ -42,14 +42,16 @@
       "pattern": "^[0-9a-f]{64}$"
     },
     "auditEntry": {
-      "description": "An entry exactly as GET /v1/llmos/audit serves it (AuditEntry in specs/openapi/llmos.v1.yaml). `kv_compressed` (draft with llmos-pressure v1, docs/memory-pressure.ko.md): the Engine dropped or compressed KV of a running turn under a pressure directive; written before the KV is dropped, and never on a tool turn or a turn awaiting approval.",
+      "description": "An entry exactly as GET /v1/llmos/audit serves it (AuditEntry in specs/openapi/llmos.v1.yaml). `kv_compressed` (draft with llmos-pressure v1, docs/memory-pressure.ko.md): the Engine dropped or compressed KV of a running turn under a pressure directive; written before the KV is dropped, and never on a tool turn or a turn awaiting approval. `setup` (draft, docs/setup-approval.ko.md): where conversations are answered changed (backend, upstream address, upstream key); written before the change, and never with the key itself. `api_key` (draft, docs/first-boot-key.ko.md): the machine made a key for its own network port; written before the key takes effect, and never with the key itself.",
       "type": "object",
       "required": ["seq", "at", "change"],
       "properties": {
         "seq": { "type": "integer", "minimum": 1 },
         "at": { "type": "integer" },
-        "change": { "enum": ["set", "revert", "external_verdict", "boot", "kv_compressed"] },
-        "kv": { "$ref": "#/$defs/kvCompressed" }
+        "change": { "enum": ["set", "revert", "external_verdict", "boot", "kv_compressed", "setup", "api_key"] },
+        "kv": { "$ref": "#/$defs/kvCompressed" },
+        "setup": { "$ref": "#/$defs/setupChange" },
+        "api_key": { "$ref": "#/$defs/apiKeyMade" }
       },
       "if": {
         "properties": { "change": { "const": "kv_compressed" } }
@@ -59,7 +61,103 @@
       },
       "else": {
         "not": { "required": ["kv"] }
-      }
+      },
+      "allOf": [
+        {
+          "if": {
+            "properties": { "change": { "const": "setup" } }
+          },
+          "then": {
+            "required": ["setup"]
+          },
+          "else": {
+            "not": { "required": ["setup"] }
+          }
+        },
+        {
+          "if": {
+            "properties": { "change": { "const": "api_key" } }
+          },
+          "then": {
+            "required": ["api_key"]
+          },
+          "else": {
+            "not": { "required": ["api_key"] }
+          }
+        },
+        {
+          "if": {
+            "required": ["setup"],
+            "properties": {
+              "setup": {
+                "required": ["authorized_by"],
+                "properties": { "authorized_by": { "const": "admin" } }
+              }
+            }
+          },
+          "then": {
+            "required": ["admin"]
+          }
+        }
+      ]
+    },
+    "apiKeyMade": {
+      "description": "What an `api_key` entry records (AuditEntry.api_key in specs/openapi/llmos.v1.yaml): that the machine made a key, and whether it outlives this boot. No value, no part of it, no length, no hash of it.",
+      "type": "object",
+      "required": ["event", "kept"],
+      "properties": {
+        "event": { "enum": ["created", "replaced"] },
+        "kept": { "enum": ["disk", "memory"] }
+      },
+      "additionalProperties": false
+    },
+    "setupChange": {
+      "description": "What a `setup` entry records (AuditEntry.setup in specs/openapi/llmos.v1.yaml).",
+      "type": "object",
+      "required": ["before", "after", "key_replaced", "authorized_by"],
+      "properties": {
+        "before": { "$ref": "#/$defs/destination" },
+        "after": { "$ref": "#/$defs/destination" },
+        "key_replaced": {
+          "description": "The change brought a new upstream key, also when one was set before.",
+          "type": "boolean"
+        },
+        "authorized_by": { "enum": ["first_setup", "console", "admin", "local", "boot_config"] }
+      },
+      "if": {
+        "properties": { "authorized_by": { "const": "local" } }
+      },
+      "then": {
+        "properties": {
+          "after": { "properties": { "backend": { "const": "builtin" } } }
+        }
+      },
+      "additionalProperties": false
+    },
+    "destination": {
+      "description": "Where conversations are answered. The key is only ever `set` or `unset`: no value, no part of it, no hash of it.",
+      "type": "object",
+      "required": ["backend", "api_key"],
+      "properties": {
+        "backend": { "enum": ["builtin", "gateway"] },
+        "upstream": {
+          "description": "The upstream's base URL, without user name, password, query or fragment.",
+          "type": "string",
+          "pattern": "^https?://[^/?#@\\s]+(/[^?#\\s]*)?$"
+        },
+        "api_key": { "enum": ["set", "unset"] }
+      },
+      "if": {
+        "properties": { "backend": { "const": "gateway" } }
+      },
+      "then": {
+        "required": ["upstream"]
+      },
+      "else": {
+        "not": { "required": ["upstream"] },
+        "properties": { "api_key": { "const": "unset" } }
+      },
+      "additionalProperties": false
     },
     "kvCompressed": {
       "description": "What a `kv_compressed` entry records (AuditEntry.kv in specs/openapi/llmos.v1.yaml).",
@@ -115,7 +213,7 @@
         "approvals": { "type": "array", "items": { "type": "string" } },
         "tokens": { "type": "integer", "minimum": 0 },
         "last_change_seq": {
-          "description": "Seq of the last audit entry (set or revert) this task counted as a change step; 0 before any. At boot a set or revert entry of this task with a higher seq is counted then (`change_reconciled`).",
+          "description": "Seq of the last audit entry (set or revert) this task counted as a change step; 0 before any. When the record is read back (at boot, or when LlmOs.Task restarts) a set or revert entry of this task with a higher seq is counted then (`change_reconciled`).",
           "type": "integer",
           "minimum": 0
         },

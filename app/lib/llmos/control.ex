@@ -26,8 +26,15 @@ defmodule LlmOs.Control do
   (docs/persistence.ko.md); a change whose entry cannot be written is not
   made. Without one it is in memory only. The newest #{1000} entries are
   kept here; `dropped` counts the rest, and sequence numbers never repeat.
+
+  When this server crashes and is started again while the machine stays up
+  it is not a boot (docs/persistence.ko.md 14절): the setting, the undo stack
+  and the numbers go on from the log (`LlmOs.Store.take_loaded/1`) and no
+  entry is written. Parked loops are gone, and a change approved through the
+  server that crashed is refused (`:approval_lost`).
   """
   use GenServer
+  require Logger
 
   @keys ["temperature", "max_tokens"]
   @ttl_ms 300_000
@@ -38,6 +45,10 @@ defmodule LlmOs.Control do
 
   def keys, do: @keys
   def ttl_ms, do: @ttl_ms
+  @doc false
+  def max_audit, do: @max_audit
+  @doc false
+  def defaults, do: Map.new(@keys, &{&1, nil})
 
   @doc "Current overrides: `%{\"temperature\" => nil | number, \"max_tokens\" => nil | integer}`."
   def overrides, do: GenServer.call(__MODULE__, :overrides)
@@ -96,7 +107,9 @@ defmodule LlmOs.Control do
   Applies new overrides (merged into the current ones) and writes the audit
   entry. `{:ok, before, after, audit_seq}`, or `{:error,
   :persistence_degraded}` (the entry could not be written, nothing
-  changed). `meta` goes into the entry (tool, approval id).
+  changed). `meta` goes into the entry (tool, approval id), except
+  `"control"`: the server the approval was taken from (`take/1`). If that is
+  not this one any more, `{:error, :approval_lost}` and nothing changed.
   """
   def set(changes, meta \\ %{}) when is_map(changes),
     do: GenServer.call(__MODULE__, {:set, changes, meta})
@@ -136,6 +149,49 @@ defmodule LlmOs.Control do
   def note_verdict(fields) when is_map(fields),
     do: GenServer.call(__MODULE__, {:note_verdict, fields})
 
+  @doc """
+  Writes the `kv_compressed` audit entry of a KV compression
+  (`llmos-pressure` v1, docs/memory-pressure.ko.md 5절) before the Engine
+  drops anything. `kv` is the entry's `kv` object. It changes no setting.
+  `{:ok, seq}` or `{:error, :persistence_degraded}` (then nothing is dropped).
+
+  The Engine calls this from its own process, so a Control that is down (it
+  or `LlmOs.Store` crashed and is being started again) is an error here and
+  not an exit: an exit would end the Engine, and with it the loaded model and
+  every request that waits.
+  """
+  def note_kv_compressed(kv) when is_map(kv) do
+    GenServer.call(__MODULE__, {:note, %{"change" => "kv_compressed", "kv" => kv}}, 35_000)
+  catch
+    :exit, _ -> {:error, :persistence_degraded}
+  end
+
+  @doc """
+  Writes the `setup` audit entry of a change of where conversations are
+  answered (docs/setup-approval.ko.md), before `LlmOs.Setup` makes it.
+  `change` is the entry's `setup` object (never the key itself), `admin` the
+  token's record or nil. `{:ok, seq}` or `{:error, :persistence_degraded}`
+  (then nothing is changed).
+  """
+  def note_setup(change, admin \\ nil) when is_map(change),
+    do: GenServer.call(__MODULE__, {:note, setup_fields(change, admin)}, 35_000)
+
+  defp setup_fields(change, nil), do: %{"change" => "setup", "setup" => change}
+  defp setup_fields(change, admin), do: Map.put(setup_fields(change, nil), "admin", admin)
+
+  @doc """
+  Writes the `api_key` audit entry of the network API key this machine made
+  itself (docs/first-boot-key.ko.md 6절): `event` is `created` or `replaced`,
+  `kept` is `disk` or `memory`. Never the key, a part of it or a hash.
+  `{:ok, seq}` or `{:error, :persistence_degraded}`.
+  """
+  def note_api_key(event, kept) when event in ["created", "replaced"] and kept in ["disk", "memory"],
+    do:
+      GenServer.call(
+        __MODULE__,
+        {:note, %{"change" => "api_key", "api_key" => %{"event" => event, "kept" => kept}}}
+      )
+
   @doc "The entries that changed a setting (`set`, `revert`), as audit predicates read them."
   def change_entry?(%{"change" => c}), do: c in ["set", "revert"]
   def change_entry?(_), do: false
@@ -153,7 +209,10 @@ defmodule LlmOs.Control do
   @doc "Looks at a parked loop without taking it."
   def peek(id), do: GenServer.call(__MODULE__, {:peek, id})
 
-  @doc "Takes a parked loop out, once. `{:ok, entry}` or `:error` (unknown or expired)."
+  @doc """
+  Takes a parked loop out, once. `{:ok, entry}` or `:error` (unknown or
+  expired). `entry.control` names this server for `set/2` and `revert/2`.
+  """
   def take(id), do: GenServer.call(__MODULE__, {:take, id})
 
   @doc false
@@ -163,16 +222,64 @@ defmodule LlmOs.Control do
 
   @impl true
   def init(_) do
-    l = LlmOs.Store.take_loaded(:audit)
+    case LlmOs.Store.take_loaded(:audit) do
+      %{boot: true} = l -> boot(l)
+
+      l ->
+        Logger.warning("control restarted: the setting goes on from audit entry #{l.seq}; waiting approvals are gone")
+        log = %{audit: Enum.reverse(l.audit), seq: l.seq, dropped: l.dropped}
+        {:ok, fresh() |> Map.merge(l.setting) |> Map.merge(log)}
+    end
+  end
+
+  defp boot(l) do
     kept = Enum.take(l.audit, -@max_audit)
     s = %{fresh() | audit: Enum.reverse(kept), seq: l.seq, dropped: max(length(l.audit) - length(kept), 0)}
 
-    if l.mode == :memory do
-      {:ok, s}
+    s = if l.mode == :memory, do: s, else: boot_entry(s, l)
+    {:ok, boot_config(s, l.audit)}
+  end
+
+  @boot_config {__MODULE__, :boot_config_checked}
+
+  # Conversations may go elsewhere than the log's last `setup` entry says: the
+  # kernel command line, or a disk changed while the machine was off
+  # (docs/setup-approval.ko.md 3). Once per boot, before the API listens: this
+  # process starting again is not a boot, and the settings then change only
+  # through `LlmOs.Setup.change/3`.
+  defp boot_config(s, loaded) do
+    if :persistent_term.get(@boot_config, false) do
+      s
     else
-      {:ok, boot_entry(s, l)}
+      :persistent_term.put(@boot_config, true)
+
+      before =
+        Enum.reduce(loaded, LlmOs.Upstream.builtin(), fn
+          %{"change" => "setup", "setup" => %{"after" => a}}, _ -> a
+          _, acc -> acc
+        end)
+
+      case LlmOs.Upstream.destination() do
+        ^before ->
+          s
+
+        now ->
+          note(s, %{
+            "change" => "setup",
+            "setup" => %{
+              "before" => before,
+              "after" => now,
+              "key_replaced" => false,
+              "authorized_by" => "boot_config"
+            }
+          })
+          |> elem(1)
+      end
     end
   end
+
+  @doc false
+  def forget_boot, do: :persistent_term.erase(@boot_config)
 
   # The record of this boot: the setting went back to the defaults.
   defp boot_entry(s, l) do
@@ -215,7 +322,8 @@ defmodule LlmOs.Control do
       pending: %{},
       audit: [],
       seq: 0,
-      dropped: 0
+      dropped: 0,
+      id: make_ref()
     }
 
   @impl true
@@ -233,6 +341,12 @@ defmodule LlmOs.Control do
      }, s}
   end
 
+  # Approved through a server that crashed since (FenceApprovals in
+  # specs/tla/Task.tla): the task has dropped that approval.
+  def handle_call({op, _, %{"control" => id}}, _from, %{id: me} = s)
+      when op in [:set, :revert] and not is_nil(id) and id != me,
+      do: {:reply, {:error, :approval_lost}, s}
+
   def handle_call({:set, changes, meta}, _from, s) do
     new = Map.merge(s.overrides, Map.take(changes, @keys))
 
@@ -246,20 +360,12 @@ defmodule LlmOs.Control do
     end
   end
 
-  def handle_call({:note_verdict, fields}, _from, s) do
-    seq = s.seq + 1
+  def handle_call({:note_verdict, fields}, from, s),
+    do: handle_call({:note, Map.put(fields, "change", "external_verdict")}, from, s)
 
-    entry =
-      Map.merge(fields, %{
-        "seq" => seq,
-        "at" => System.os_time(:second),
-        "change" => "external_verdict"
-      })
-
-    case LlmOs.Store.append_audit(entry) do
-      :ok -> {:reply, {:ok, seq}, append(%{s | seq: seq}, entry)}
-      {:error, _} = e -> {:reply, e, s}
-    end
+  def handle_call({:note, fields}, _from, s) do
+    {reply, s} = note(s, fields)
+    {:reply, reply, s}
   end
 
   def handle_call(:audit, _from, s),
@@ -317,18 +423,32 @@ defmodule LlmOs.Control do
 
     case Map.pop(s.pending, id) do
       {nil, _} -> {:reply, :error, s}
-      {entry, rest} -> {:reply, {:ok, entry}, %{s | pending: rest}}
+      {entry, rest} -> {:reply, {:ok, Map.put(entry, :control, s.id)}, %{s | pending: rest}}
     end
   end
 
-  def handle_call(:reset, _from, _s), do: {:reply, :ok, fresh()}
+  def handle_call(:reset, _from, _s) do
+    LlmOs.Store.forget()
+    {:reply, :ok, fresh()}
+  end
+
+  # An entry that changes no generation setting. `{{:ok, seq} | {:error, _}, s}`.
+  defp note(s, fields) do
+    seq = s.seq + 1
+    entry = Map.merge(fields, %{"seq" => seq, "at" => System.os_time(:second)})
+
+    case LlmOs.Store.append_audit(entry) do
+      :ok -> {{:ok, seq}, append(%{s | seq: seq}, entry)}
+      {:error, _} = e -> {e, s}
+    end
+  end
 
   # The audit entry of a change, written in the same call as the change.
   defp record(s, change, new, meta) do
     seq = s.seq + 1
 
     entry =
-      Map.merge(Map.new(meta, fn {k, v} -> {to_string(k), v} end), %{
+      Map.merge(Map.new(Map.delete(meta, "control"), fn {k, v} -> {to_string(k), v} end), %{
         "seq" => seq,
         "at" => System.os_time(:second),
         "change" => change,

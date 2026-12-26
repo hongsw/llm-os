@@ -102,7 +102,7 @@ GRUB 메뉴(기본 5초 뒤 0번):
 | 4 | diagnostics(linux-min 커널일 때만) | 위 + `ignore_loglevel llmos.ui=off llmos.console=off llmos.hwinfo=1 llmos.selftest=1`. 커널 메시지와 `LLMOS hw_*` 장치 목록이 화면에 남는다 |
 | 5 (linux-min) / 4 | Firmware setup | UEFI 설정 화면으로(UEFI에서만) |
 
-`MODEL=`(빈 값)으로 만들면 모델 없이 게이트웨이 항목만 있는 33.8 MB 이미지가 된다. `DEFAULT=`, `TIMEOUT=`, `THREADS=`, `UPSTREAM=`, `UPSTREAM_MODEL=`, `API_KEY=`는 스크립트 머리말 참고.
+`MODEL=`(빈 값)으로 만들면 모델 없이 게이트웨이 항목만 있는 33.8 MB 이미지가 된다. `DEFAULT=`, `TIMEOUT=`, `THREADS=`, `UPSTREAM=`, `UPSTREAM_MODEL=`, `API_KEY=`는 스크립트 머리말 참고. `THREADS`의 기본값은 1이다. 2로 하면 빠르지만, 화면(Flutter)이 켜진 부팅의 일부에서 답이 거의 멈춘다([측정](gates/release-0.4-image.md#usb-이미지-기본값-바꾸기-1스레드)).
 
 ```sh
 scripts/build.sh all                      # 또는 initramfs만 + 릴리스 커널

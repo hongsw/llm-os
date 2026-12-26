@@ -8,7 +8,9 @@ import 'package:flutter/services.dart';
 import 'package:flutter/widgets.dart';
 
 import 'api.dart';
+import 'api_key.dart';
 import 'hangul.dart';
+import 'timezone.dart';
 
 const _bg = Color(0xFF0B0F14);
 const _panel = Color(0xFF131A22);
@@ -26,7 +28,12 @@ const _strings = {
     'choose': 'Who should answer?',
     'builtin': 'Model on this machine',
     'gateway': 'External API (gateway)',
-    'hint_home': '↑ ↓ to choose, Enter to start',
+    'hint_home': '↑ ↓ to choose, Enter to start · T time zone',
+    'tz_title': 'Where are you?',
+    'tz_sub': 'Type a country or a city (Seoul, Germany, New York) or an offset (+9)',
+    'tz_hint': 'Type to search · ↑ ↓ choose · Enter set · Esc skip (UTC) · Shift+Space 한/A',
+    'tz_none': 'Not in this machine\'s list: try a nearby city or an offset like +9',
+    'tz_failed': 'Time zone not saved: %s',
     'apps': 'Apps',
     'hint_chat': 'Enter send · Esc stop / back · Shift+Space 한/A',
     'placeholder': 'Type a message',
@@ -36,6 +43,22 @@ const _strings = {
     'in_use': 'in use on this boot',
     'cannot_switch': 'This boot is set to %s (llmos.backend=). Starting the chat with it.',
     'needs_upstream': 'No gateway address yet: enter it once on the console (/setup). Starting the chat with %s.',
+    'key_title': 'API key of this machine',
+    'key_open': 'Open this address in a browser on the same network and enter the key (with the dashes):',
+    'key_disk': 'Kept on the data disk: it stays the same after a restart.',
+    'key_memory': 'There is no data disk that keeps this key: it changes when the machine is switched off. '
+        'For one that stays, attach a data disk, or give API_KEY= when making the USB image.',
+    'key_again': 'To see it again, type /key in the chat.',
+    'key_none_title': 'This machine has no API key',
+    'key_none': 'It has nothing to make a random key from (no RDRAND in the CPU, no /dev/hwrng), so its network API '
+        'answers nobody. This screen works. To use it over the network, make the USB image again with API_KEY=, '
+        'or put a key into /data/llmos/api_key on the data disk.',
+    'key_hint': 'Enter to go on',
+    'key_new_title': 'Make a new API key?',
+    'key_new': 'The old one stops working at once, for every device that uses it.',
+    'key_new_hint': 'Enter make a new key · Esc keep the old one',
+    'key_no_answer': 'This machine does not show a key here: it makes none itself, or the kernel command line sets it.',
+    'key_not_new': 'The API key was not changed.',
     'thinking': '…',
   },
   'ko': {
@@ -43,7 +66,12 @@ const _strings = {
     'choose': '누가 답할까요?',
     'builtin': '이 기계의 모델',
     'gateway': '외부 API (게이트웨이)',
-    'hint_home': '↑ ↓ 로 고르고 Enter 로 시작',
+    'hint_home': '↑ ↓ 로 고르고 Enter 로 시작 · T 시간대',
+    'tz_title': '어디에 계세요?',
+    'tz_sub': '나라나 도시(서울, 독일, 뉴욕) 또는 오프셋(+9)을 입력하세요',
+    'tz_hint': '입력해서 찾기 · ↑ ↓ 고르기 · Enter 정하기 · Esc 건너뛰기(UTC) · Shift+Space 한/A',
+    'tz_none': '이 기계의 목록에 없습니다. 가까운 도시나 +9 같은 오프셋으로 찾아 보세요',
+    'tz_failed': '시간대를 저장하지 못했습니다: %s',
     'apps': '앱',
     'hint_chat': 'Enter 보내기 · Esc 중지/뒤로 · Shift+Space 한/A',
     'placeholder': '메시지를 입력하세요',
@@ -53,6 +81,22 @@ const _strings = {
     'in_use': '이번 부팅에서 사용 중',
     'cannot_switch': '이번 부팅은 %s 로 설정되어 있습니다 (llmos.backend=). 그대로 대화를 시작합니다.',
     'needs_upstream': '게이트웨이 주소가 아직 없습니다. 콘솔의 /setup에서 한 번 입력하세요. %s 로 대화를 시작합니다.',
+    'key_title': '이 기계의 API 키',
+    'key_open': '같은 네트워크의 브라우저에서 이 주소를 열고 키를 넣으세요. - 도 함께 넣습니다.',
+    'key_disk': '데이터 디스크에 두었습니다. 다시 켜도 그대로입니다.',
+    'key_memory': '데이터 디스크가 없어 이 키는 전원을 끄면 바뀝니다. 바뀌지 않게 하려면 데이터 디스크를 붙이거나, '
+        'USB를 만들 때 API_KEY=를 주세요.',
+    'key_again': '다시 보려면 채팅에 /key를 입력하세요.',
+    'key_none_title': '이 기계에는 API 키가 없습니다',
+    'key_none': '무작위 키를 만들 재료가 없어(CPU에 RDRAND가 없고 /dev/hwrng도 없음) 네트워크 API를 닫아 두었습니다. '
+        '이 화면은 그대로 쓸 수 있습니다. 네트워크로 쓰려면 API_KEY=를 주고 USB 이미지를 다시 만들거나, '
+        '데이터 디스크의 /data/llmos/api_key에 키를 넣으세요.',
+    'key_hint': 'Enter를 누르면 계속합니다',
+    'key_new_title': '새 API 키를 만들까요?',
+    'key_new': '옛 키는 그것을 쓰던 모든 기기에서 바로 멈춥니다.',
+    'key_new_hint': 'Enter 새 키 만들기 · Esc 그대로 두기',
+    'key_no_answer': '이 기계는 여기서 키를 보여 주지 않습니다. 스스로 만든 키가 없거나 커널 명령줄이 키를 정했습니다.',
+    'key_not_new': 'API 키를 바꾸지 않았습니다.',
     'thinking': '…',
   },
 };
@@ -83,6 +127,22 @@ class _LlmOsAppState extends State<LlmOsApp> {
   String lang = 'en';
   Status status = Status.offline('starting');
   bool home = true;
+  // The time zone screen (docs/timezone.ko.md 2절): after the backend is
+  // chosen when none is set yet, or T on the home screen.
+  bool picking = false;
+  String? tz;
+  List<Zone> zones = const [];
+  String tzQuery = '';
+  int tzChoice = 0;
+
+  // The machine's API key, until Enter: over whatever was on the screen.
+  KeyCard? keyCard;
+  bool keyRenew = false; // "make a new one?" is on the screen
+  List<String> addresses = const [];
+  Timer? keyWait;
+
+  Zone? get zone => tz == null ? null : zones.where((z) => z.id == tz).firstOrNull;
+  List<Zone> get tzMatches => findZones(zones, tzQuery + ime.preedit, DateTime.now().toUtc());
   int choice = 0; // 0 builtin, 1 gateway, 2.. apps with a screen
   String? note;
   List<AppInfo> apps = const [];
@@ -94,6 +154,9 @@ class _LlmOsAppState extends State<LlmOsApp> {
   bool hangul = false;
   final HangulComposer ime = HangulComposer();
   StreamSubscription<Delta>? reply;
+  // Who has seen the conversation on the screen: the backend and its address.
+  String? sentTo;
+  bool sending = false;
   final ScrollController scroll = ScrollController();
   Timer? poll;
 
@@ -107,6 +170,7 @@ class _LlmOsAppState extends State<LlmOsApp> {
       return '';
     });
     _refresh();
+    _loadZones();
     poll = Timer.periodic(const Duration(seconds: 2), (_) => _refresh());
   }
 
@@ -122,8 +186,28 @@ class _LlmOsAppState extends State<LlmOsApp> {
       final first = status.state == 'offline' && s.state != 'offline';
       status = s;
       apps = a;
+      // Someone else answers from now on (chosen here, on the console or over
+      // HTTP): what was said to the one before is not sent to them. The text
+      // console starts a new chat on a change too (LlmOs.Console).
+      if (s.state != 'offline') {
+        final to = '${s.backend} ${s.upstream ?? ''}';
+        if (sentTo != null && sentTo != to) {
+          _stop();
+          msgs.clear();
+        }
+        sentTo = to;
+      }
       if (first) choice = s.backend == 'gateway' ? 1 : 0;
       if (choice >= 2 + screenApps.length) choice = 0;
+    });
+  }
+
+  Future<void> _loadZones() async {
+    final r = await widget.api.timeZones();
+    if (r == null || !mounted) return;
+    setState(() {
+      tz = r.$1;
+      zones = r.$2;
     });
   }
 
@@ -131,7 +215,49 @@ class _LlmOsAppState extends State<LlmOsApp> {
 
   void _onKey(String m) {
     final kind = m.substring(0, 2), v = m.substring(2);
-    setState(() => home ? _homeKey(kind, v) : _chatKey(kind, v));
+    if (kind == 'a:') return _onKeyCard(v);
+    if (keyCard != null || keyRenew) return setState(() => _keyCardKey(kind, v));
+    setState(() => picking ? _tzKey(kind, v) : (home ? _homeKey(kind, v) : _chatKey(kind, v)));
+  }
+
+  // ---------------------------------------------------------------- API key
+
+  void _onKeyCard(String v) {
+    final card = KeyCard.parse(v);
+    if (card == null) return;
+    keyWait?.cancel();
+    setState(() {
+      keyCard = card;
+      keyRenew = false;
+      note = null;
+    });
+    pageAddresses().then((a) {
+      if (mounted) setState(() => addresses = a);
+    });
+  }
+
+  void _keyCardKey(String kind, String v) {
+    if (kind != 'k:' || (v != 'Enter' && v != 'Escape')) return;
+    if (keyRenew) {
+      keyRenew = false;
+      if (v == 'Enter') {
+        _askKey(renew: true);
+      } else {
+        note = t('key_not_new');
+      }
+    } else {
+      keyCard = null;
+    }
+  }
+
+  // No answer: no such key on this machine, or it could not be changed.
+  void _askKey({bool renew = false}) {
+    keyWait?.cancel();
+    keyWait = Timer(const Duration(seconds: 6), () {
+      if (mounted) setState(() => note = t(renew ? 'key_not_new' : 'key_no_answer'));
+    });
+    note = null;
+    requestKey(renew: renew);
   }
 
   void _homeKey(String kind, String v) {
@@ -140,6 +266,8 @@ class _LlmOsAppState extends State<LlmOsApp> {
       if (v == 'Down' || v == 'Tab') choice = (choice + 1) % n;
       if (v == 'Up') choice = (choice + n - 1) % n;
       if (v == 'Enter') choice < 2 ? _start() : _openApp(screenApps[choice - 2]);
+    } else if ((v == 't' || v == 'T') && zones.isNotEmpty) {
+      _openPicker();
     } else {
       final i = int.tryParse(v);
       if (i != null && i >= 1 && i <= n) {
@@ -170,7 +298,64 @@ class _LlmOsAppState extends State<LlmOsApp> {
       }
       await _refresh();
     }
-    setState(() => home = false);
+    await _loadZones();
+    // Once: the time zone next, when none is set and the machine has a table.
+    setState(() {
+      if (tz == null && zones.isNotEmpty) {
+        _openPicker();
+      } else {
+        home = false;
+      }
+    });
+  }
+
+  void _openPicker() {
+    picking = true;
+    tzQuery = '';
+    ime.commit();
+    tzChoice = 0;
+  }
+
+  void _tzKey(String kind, String v) {
+    if (kind == 'c:') {
+      final j = hangul ? jamoFor(v) : null;
+      tzQuery += j != null ? ime.input(j) : ime.commit() + v;
+      tzChoice = 0;
+      return;
+    }
+    final n = tzMatches.length;
+    switch (v) {
+      case 'HanEng':
+        tzQuery += ime.commit();
+        hangul = !hangul;
+      case 'Backspace':
+        if (!ime.backspace() && tzQuery.isNotEmpty) {
+          tzQuery = String.fromCharCodes(tzQuery.runes.toList()..removeLast());
+        }
+        tzChoice = 0;
+      case 'Down' || 'Tab':
+        if (n > 0) tzChoice = (tzChoice + 1) % n;
+      case 'Up':
+        if (n > 0) tzChoice = (tzChoice + n - 1) % n;
+      case 'Enter':
+        tzQuery += ime.commit();
+        final m = tzMatches;
+        if (m.isNotEmpty) _setZone(m[tzChoice.clamp(0, m.length - 1)].id);
+      case 'Escape':
+        _setZone(tz ?? 'UTC');
+    }
+  }
+
+  Future<void> _setZone(String id) async {
+    final err = await widget.api.setTimeZone(id);
+    print('time zone $id${err == null ? '' : ' ($err)'}');
+    if (!mounted) return;
+    setState(() {
+      tz = id;
+      note = err == null ? null : t('tz_failed').replaceFirst('%s', err);
+      picking = false;
+      home = false;
+    });
   }
 
   void _chatKey(String kind, String v) {
@@ -212,10 +397,25 @@ class _LlmOsAppState extends State<LlmOsApp> {
 
   // ------------------------------------------------------------------ chat
 
-  void _send() {
+  Future<void> _send() async {
     final text = line.trim();
-    if (text.isEmpty || reply != null) return;
+    if (text.isEmpty || reply != null || sending) return;
     line = '';
+    // Never part of the conversation: neither the command nor the key it shows.
+    final command = keyCommand(text);
+    if (command != null) {
+      command == KeyCommand.renew ? keyRenew = true : _askKey();
+      return;
+    }
+    // The answering side may have changed since the last poll.
+    sending = true;
+    await _refresh();
+    sending = false;
+    if (!mounted) return;
+    setState(() => _ask(text));
+  }
+
+  void _ask(String text) {
     msgs.add(Msg('user', text));
     final answer = Msg('assistant', '');
     msgs.add(answer);
@@ -254,6 +454,7 @@ class _LlmOsAppState extends State<LlmOsApp> {
   @override
   void dispose() {
     poll?.cancel();
+    keyWait?.cancel();
     _stop();
     super.dispose();
   }
@@ -272,7 +473,7 @@ class _LlmOsAppState extends State<LlmOsApp> {
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
               _bar(),
-              Expanded(child: home ? _home() : _chat()),
+              Expanded(child: keyCard != null || keyRenew ? _key() : picking ? _picker() : (home ? _home() : _chat())),
               _footer(),
             ],
           ),
@@ -307,7 +508,13 @@ class _LlmOsAppState extends State<LlmOsApp> {
           child: Text('${_stateText(status)}  $what',
               overflow: TextOverflow.ellipsis, style: const TextStyle(color: _dim, fontSize: 14)),
         ),
-        if (!home)
+        if (zone != null)
+          Padding(
+            padding: const EdgeInsets.only(right: 12),
+            child: Text('${localClock(zone!, DateTime.now().toUtc())}  ${zone!.id}',
+                style: const TextStyle(color: _dim, fontSize: 14)),
+          ),
+        if (!home || picking)
           Text(hangul ? '한' : 'A',
               style: const TextStyle(color: _accent, fontWeight: FontWeight.w700, fontSize: 14)),
       ]),
@@ -317,7 +524,8 @@ class _LlmOsAppState extends State<LlmOsApp> {
   Widget _footer() => Container(
         color: _panel,
         padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 6),
-        child: Text(home ? t('hint_home') : t('hint_chat'), style: const TextStyle(color: _dim, fontSize: 13)),
+        child: Text(keyRenew ? t('key_new_hint') : keyCard != null ? t('key_hint') : picking ? t('tz_hint') : (home ? t('hint_home') : t('hint_chat')),
+            style: const TextStyle(color: _dim, fontSize: 13)),
       );
 
   Widget _home() {
@@ -371,6 +579,100 @@ class _LlmOsAppState extends State<LlmOsApp> {
           ],
           if (home && note != null && choice >= 2)
             Text(note!, style: const TextStyle(color: _err, fontSize: 13)),
+        ]),
+      ),
+    );
+  }
+
+  Widget _key() {
+    final key = keyCard?.key;
+    Widget text(String s) => Padding(
+          padding: const EdgeInsets.only(bottom: 14),
+          child: Text(s, style: const TextStyle(fontSize: 16)),
+        );
+    return Center(
+      child: SizedBox(
+        width: 640,
+        child: Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+          Text(t(keyRenew ? 'key_new_title' : key == null ? 'key_none_title' : 'key_title'),
+              style: const TextStyle(fontSize: 26, fontWeight: FontWeight.w700)),
+          const SizedBox(height: 16),
+          if (keyRenew)
+            text(t('key_new'))
+          else if (key == null)
+            text(t('key_none'))
+          else ...[
+            Container(
+              padding: const EdgeInsets.symmetric(vertical: 18),
+              margin: const EdgeInsets.only(bottom: 18),
+              alignment: Alignment.center,
+              decoration: BoxDecoration(
+                color: _panel,
+                border: Border.all(color: _accent, width: 2),
+                borderRadius: BorderRadius.circular(8),
+              ),
+              child: Text(key, style: const TextStyle(fontSize: 34, fontWeight: FontWeight.w700, letterSpacing: 2)),
+            ),
+            text(t('key_open')),
+            for (final a in addresses)
+              Padding(
+                padding: const EdgeInsets.only(bottom: 14),
+                child: Text(a, style: const TextStyle(fontSize: 20, color: _accent)),
+              ),
+            text(t(keyCard!.onDisk ? 'key_disk' : 'key_memory')),
+            Text(t('key_again'), style: const TextStyle(color: _dim, fontSize: 14)),
+          ],
+        ]),
+      ),
+    );
+  }
+
+  Widget _picker() {
+    final now = DateTime.now().toUtc();
+    final m = tzMatches;
+    final pre = ime.preedit;
+    // A window of the list around the highlighted row.
+    final start = (tzChoice - 4).clamp(0, (m.length - 9).clamp(0, m.length));
+    final shown = m.skip(start).take(9).toList();
+    return Center(
+      child: SizedBox(
+        width: 620,
+        child: Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+          Text(t('tz_title'), style: const TextStyle(fontSize: 26, fontWeight: FontWeight.w700)),
+          Text(t('tz_sub'), style: const TextStyle(color: _dim, fontSize: 14)),
+          const SizedBox(height: 16),
+          Container(
+            padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+            decoration: BoxDecoration(
+              color: _panel,
+              border: Border.all(color: _accent, width: 1.5),
+              borderRadius: BorderRadius.circular(8),
+            ),
+            child: Text.rich(TextSpan(children: [
+              TextSpan(text: tzQuery),
+              if (pre.isNotEmpty)
+                TextSpan(text: pre, style: const TextStyle(decoration: TextDecoration.underline, decorationColor: _accent)),
+              const TextSpan(text: '▏', style: TextStyle(color: _accent)),
+            ])),
+          ),
+          const SizedBox(height: 12),
+          if (m.isEmpty) Text(t('tz_none'), style: const TextStyle(color: _err, fontSize: 14)),
+          for (final (i, z) in shown.indexed)
+            Container(
+              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+              decoration: BoxDecoration(
+                color: start + i == tzChoice ? _user : null,
+                borderRadius: BorderRadius.circular(6),
+              ),
+              child: Row(children: [
+                SizedBox(width: 92, child: Text(formatOffset(z.offsetAt(now)), style: const TextStyle(color: _accent, fontSize: 14))),
+                SizedBox(width: 60, child: Text(localClock(z, now), style: const TextStyle(fontSize: 14))),
+                Expanded(
+                  child: Text('${z.namesIn(lang)}  ·  ${z.id}',
+                      overflow: TextOverflow.ellipsis, style: const TextStyle(fontSize: 15)),
+                ),
+              ]),
+            ),
         ]),
       ),
     );

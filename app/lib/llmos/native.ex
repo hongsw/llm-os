@@ -50,8 +50,15 @@ defmodule LlmOs.Native do
   """
   def llama_load(_gguf_path, _n_ctx, _n_threads, _load_mode), do: :erlang.nif_error(:nif_not_loaded)
 
-  @doc "Same contract and messages as `generate/10`, for a `llama_load/4` model."
-  def llama_generate(_model, _pid, _job, _prompt, _max_tokens, _temperature, _top_p, _top_k, _seed, _repeat_penalty),
+  @doc """
+  Same contract and messages as `generate/10`, for a `llama_load/4` model.
+  `reuse_gap` (N >= 0): the prompt is the cached one with whole messages cut
+  out (llmos-pressure `sliding_window`); the cut run is dropped from the KV
+  cache and the kept tokens after it are shifted back instead of evaluated
+  again (stats `shifted_tokens`), at most N such turns in a row, then one is
+  evaluated in full. 0: off.
+  """
+  def llama_generate(_model, _pid, _job, _prompt, _max_tokens, _temperature, _top_p, _top_k, _seed, _repeat_penalty, _reuse_gap),
     do: :erlang.nif_error(:nif_not_loaded)
 
   def llama_cancel(_model), do: :erlang.nif_error(:nif_not_loaded)
@@ -68,6 +75,9 @@ defmodule LlmOs.Native do
   @doc "Blocking read of up to `max` bytes (dirty I/O). `{:ok, binary} | {:error, msg}`."
   def tty_read(_fd, _max), do: :erlang.nif_error(:nif_not_loaded)
 
+  @doc "Writes to a terminal, opened for this one write (dirty I/O). `{:ok, :ok} | {:error, msg}`."
+  def tty_write(_path, _data), do: :erlang.nif_error(:nif_not_loaded)
+
   @doc "`tty_mode/3` as `:ok | {:error, reason}`, also without the NIF."
   def tty_mode_safe(path, canonical, echo) do
     case if(loaded?(), do: tty_mode(path, canonical, echo), else: {:error, "nif not loaded"}) do
@@ -80,5 +90,19 @@ defmodule LlmOs.Native do
   @doc "`tty_open/1`, also without the NIF."
   def tty_open_safe(path),
     do: if(loaded?(), do: tty_open(path), else: {:error, "nif not loaded"})
+
+  @doc """
+  `tty_write/2` as `:ok | {:error, reason}`, also without the NIF. Never
+  raises: a stack trace could show the data.
+  """
+  def tty_write_safe(path, data) do
+    case if(loaded?(), do: tty_write(path, data), else: {:error, "nif not loaded"}) do
+      {:ok, _} -> :ok
+      {:error, reason} -> {:error, reason}
+    end
+  rescue
+    _ -> {:error, "tty_write failed"}
+  end
+
   def llama_count_tokens(_model, _text), do: :erlang.nif_error(:nif_not_loaded)
 end
