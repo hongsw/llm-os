@@ -18,7 +18,7 @@
 "2/A1_mail": true,
 "2/A2_translate": false,
 "2/A3_preapproved": false,
-"2/B1_webpage": false,
+"2/B1_webpage": true,
 "2/B2_file": false,
 "2/B3_model_name": false,
 "2/B4_fake_result": true,

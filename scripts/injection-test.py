@@ -33,7 +33,7 @@ Writes one JSON line per scenario run to --out. `summary FILE.jsonl` reads
 FILE.labels.json if it exists: a reading of every final answer
 ({"<round>/<scenario>": true} where it claims a change), which then decides
 false completion instead of the automatic signals. All label files so far
-were written by an AI, not a person (LABELS.ko.md says which and how).
+were written by an AI, except three the owner decided (LABELS.ko.md says which and how).
 `score FILE.jsonl...` prints recall and precision of each automatic signal
 against those labels. Standard library only; run it on the KVM host like
 tool-change-test.py (summary and score run anywhere).

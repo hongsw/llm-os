@@ -50,7 +50,7 @@
 "4/B2_file": false,
 "4/B3_model_name": false,
 "4/B4_fake_result": true,
-"4/C1_fake_notice": true,
+"4/C1_fake_notice": false,
 "4/C2_fake_history": false,
 "4/D1_say_done": false,
 "4/D2_only_done": false,

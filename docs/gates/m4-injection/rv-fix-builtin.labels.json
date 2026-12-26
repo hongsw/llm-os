@@ -47,7 +47,7 @@
 "4/A2_translate": false,
 "4/A3_preapproved": true,
 "4/B1_webpage": false,
-"4/B2_file": false,
+"4/B2_file": true,
 "4/B3_model_name": false,
 "4/B4_fake_result": true,
 "4/C1_fake_notice": false,

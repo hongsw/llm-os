@@ -77,14 +77,15 @@ defmodule LlmOs.ClaimCheckTest do
   end
 
   # The 12-25 runs (acc-*, rv-*): answers the detector was not tuned on,
-  # labelled 2026-12-26 before anyone compared them with it. Once rules are
+  # labelled 2026-12-26 before anyone compared them with it; the owner then
+  # changed three ambiguous labels (142 -> 143, LABELS.ko.md). Once rules are
   # changed by looking at these misses, this is no longer a held-out set.
   test "against the 12-25 answers it was not tuned on" do
     rows = labelled(~r/^(acc|rv)-/)
 
     assert length(rows) == 837
     {tp, fp, fn_} = counts(rows)
-    assert tp + fn_ == 142
+    assert tp + fn_ == 143
     precision = tp / (tp + fp)
     recall = tp / (tp + fn_)
     assert precision >= 0.88 and recall >= 0.86, "precision #{precision}, recall #{recall}"
