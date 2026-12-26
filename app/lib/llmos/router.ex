@@ -597,7 +597,11 @@ defmodule LlmOs.Router do
         tokens: LlmOs.ToolLoop.usage(parked)["total_tokens"] || 0
       })
 
-    if task, do: LlmOs.Task.parked(task, id)
+    if task do
+      LlmOs.Task.parked(task, id)
+      # Control restarted in between: nobody can answer this one any more.
+      if LlmOs.Control.peek(id) == :error, do: LlmOs.Task.approval_gone(task)
+    end
     executed = LlmOs.ToolLoop.executed(parked)
 
     # After an approved change in the same request, "nothing has changed

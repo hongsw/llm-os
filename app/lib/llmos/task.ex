@@ -157,6 +157,13 @@ defmodule LlmOs.Task do
     end)
   end
 
+  @doc "The approval the task waits for is not in `LlmOs.Control`: back to `run` (`approval_lost`)."
+  def approval_gone(id) do
+    step(id, fn m -> if m.phase == :await, do: Machine.reboot(m), else: {:error, :not_enabled} end, 0, fn t ->
+      note(t, "approval_lost")
+    end)
+  end
+
   @doc """
   The administrator approved. `:ok`, or `{:stop, view}` when the task may
   not change anything now (out of budget, or no longer waiting).
@@ -689,7 +696,7 @@ defmodule LlmOs.Task do
 
     if chain_ok and Judge.contract_sha256(r["instruction"]) == r["contract_sha256"],
       do: took_over(t, how),
-      else: note(%{t | machine: Machine.corrupt(t.machine)}, "corrupt_record")
+      else: corrupt(t)
   rescue
     _ ->
       # A record this code cannot read at all: keep what identifies it.
@@ -718,6 +725,13 @@ defmodule LlmOs.Task do
   end
 
   defp note(t, what), do: %{t | restore: t.restore ++ [what]}
+
+  # Already failed for this when it was read before: nothing to say again.
+  defp corrupt(t) do
+    if "corrupt_record" in t.restore and t.machine.phase == :failed,
+      do: t,
+      else: note(%{t | machine: Machine.corrupt(t.machine)}, "corrupt_record")
+  end
 
   defp took_over(t, :boot), do: t |> reconcile() |> reboot()
   defp took_over(t, :task), do: t

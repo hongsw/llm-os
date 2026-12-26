@@ -360,7 +360,10 @@ defmodule LlmOs.Control do
     end
   end
 
-  def handle_call(:reset, _from, _s), do: {:reply, :ok, fresh()}
+  def handle_call(:reset, _from, _s) do
+    LlmOs.Store.forget()
+    {:reply, :ok, fresh()}
+  end
 
   # The audit entry of a change, written in the same call as the change.
   defp record(s, change, new, meta) do

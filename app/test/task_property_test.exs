@@ -19,6 +19,10 @@ defmodule LlmOs.TaskPropertyTest do
   own predicates again, and while the task waits the world may move
   (`Drift`, a stutter for the machine). Not in the model, so not drawn
   here: a stop on time or tokens (the model's budget is the step count).
+  `RestartControl` (LlmOs.Control crashed, and LlmOs.Task was started after
+  it) is what the machine does at a reboot with the world as it was, and
+  `RestartTask` (LlmOs.Task alone) leaves the machine as it was: a stutter
+  here. What the servers do with the records is in part_restart_test.exs.
   `Reboot` (the record read back from the data disk, docs/persistence.ko.md)
   is drawn too: `Machine.reboot/1` against the model's `Reboot` with
   `PersistSteps`, any number of times (TLC bounds it with `MaxBoots`). `approval_unused` (an approved turn that changed nothing) is
@@ -124,6 +128,8 @@ defmodule LlmOs.TaskPropertyTest do
       :budget_stop,
       :external_verdict,
       {:drift, Map.new(@preds, &{&1, Enum.random([true, false])})},
+      :restart_control,
+      :restart_task,
       {:reboot, Map.new(@preds, &{&1, Enum.random([true, false])}), Enum.random([true, false])}
     ])
   end
@@ -166,6 +172,12 @@ defmodule LlmOs.TaskPropertyTest do
 
       {:reboot, _w, _i} ->
         Machine.reboot(m)
+
+      :restart_control ->
+        Machine.reboot(m)
+
+      :restart_task ->
+        if Machine.live?(m), do: {:ok, m}, else: {:error, :not_enabled}
 
       # The model's BudgetStop is enabled by the step count only.
       :budget_stop ->
@@ -317,6 +329,12 @@ defmodule LlmOs.TaskPropertyTest do
   # anything, the rest stays.
   defp tla(%{phase: p} = s, {:reboot, w, i}) when p not in [:done, :failed],
     do: %{s | phase: if(p == :await, do: :run, else: p), approved: false, world: w, inv_ok: i}
+
+  # FollowControl and FenceApprovals; KeepOnRestart and KeepGrant.
+  defp tla(%{phase: p} = s, :restart_control) when p not in [:done, :failed],
+    do: %{s | phase: if(p == :await, do: :run, else: p), approved: false}
+
+  defp tla(%{phase: p} = s, :restart_task) when p not in [:done, :failed], do: s
 
   defp tla(_s, _action), do: :disabled
 end

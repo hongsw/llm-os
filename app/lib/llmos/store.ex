@@ -58,6 +58,10 @@ defmodule LlmOs.Store do
   def take_loaded(part) when part in [:audit, :tasks],
     do: GenServer.call(__MODULE__, {:take_loaded, part})
 
+  @doc false
+  # With `LlmOs.Control.reset/0` (tests): this boot has changed nothing yet.
+  def forget, do: GenServer.call(__MODULE__, :forget)
+
   @doc "Task has taken over its records (`take_loaded(:tasks)`)."
   def tasks_ready, do: GenServer.call(__MODULE__, :tasks_ready)
 
@@ -298,6 +302,11 @@ defmodule LlmOs.Store do
   def handle_call({:take_loaded, :tasks}, _from, s) do
     t = for id <- s.order, line = s.latest[id], do: {JSON.decode!(line)["task"], true}
     {:reply, {s.now.tasks_after, t}, s}
+  end
+
+  def handle_call(:forget, _from, s) do
+    now = %{first(%{audit: [], seq: 0}) | booted: true, tasks_after: s.now.tasks_after}
+    {:reply, :ok, keep(s, now)}
   end
 
   def handle_call(:tasks_ready, _from, s) do
