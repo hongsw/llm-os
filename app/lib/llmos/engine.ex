@@ -24,9 +24,20 @@ defmodule LlmOs.Engine do
       second copy of the weights).
     * `candle` - candle's quantized Qwen2; needs `tokenizer.json` next to the
       GGUF.
+
+  Memory pressure (`llmos-pressure` v1, docs/memory-pressure.ko.md): while a
+  model is loaded the Engine sends `LlmOs.Pressure.Manager` a heartbeat every
+  second and at every turn's start and end, and takes its directives
+  (`{:llmos_pressure, directive}`) through `LlmOs.Pressure.Gate`. A request
+  that passes `turn: %{id, kind, messages, tools}` in its options can be
+  compressed at its start (the safe point) when it is a `chat` turn; `tool`
+  and `awaiting_approval` turns never are.
   """
   use GenServer
   require Logger
+
+  alias LlmOs.Pressure
+  alias LlmOs.Pressure.{Gate, Window}
 
   @default_opts %{
     max_tokens: 512,
@@ -75,7 +86,12 @@ defmodule LlmOs.Engine do
       next_job: 1,
       last: nil,
       totals: %{requests: 0, completion_tokens: 0},
-      average_request_ms: nil
+      average_request_ms: nil,
+      # llmos-pressure: the Engine side of the contract, and what the KV
+      # cache holds (prompt + completion of the last turn, as llama.cpp
+      # keeps it for the next one).
+      gate: Gate.new(),
+      kv_used: 0
     }
 
     {:ok, state, {:continue, :load}}
@@ -190,6 +206,7 @@ defmodule LlmOs.Engine do
 
     state = %{state | status: :ready, model: model, meta: meta}
     for w <- state.waiters, do: GenServer.reply(w, :ready)
+    send(self(), :pressure_tick)
     {:noreply, maybe_start(%{state | waiters: []})}
   end
 
@@ -213,6 +230,7 @@ defmodule LlmOs.Engine do
 
     send(job.pid, {:llmos, job.ref, {:done, reason, stats}})
     Process.demonitor(job.mon, [:flush])
+    state = turn_ended(state, trunc(stats["prompt_tokens"]) + trunc(stats["completion_tokens"]))
 
     totals = %{
       requests: state.totals.requests + 1,
@@ -236,7 +254,8 @@ defmodule LlmOs.Engine do
     Logger.error("engine: generation failed: #{msg}")
     send(job.pid, {:llmos, job.ref, {:error, msg}})
     Process.demonitor(job.mon, [:flush])
-    {:noreply, maybe_start(%{state | current: nil})}
+    # llama.cpp clears the KV cache when a decode fails.
+    {:noreply, maybe_start(turn_ended(state, 0))}
   end
 
   def handle_info({:DOWN, _mon, :process, pid, _}, state) do
@@ -250,6 +269,27 @@ defmodule LlmOs.Engine do
   end
 
   def handle_info(:retry, state), do: {:noreply, maybe_start(state)}
+
+  def handle_info({:llmos_pressure, %{"kind" => "directive"} = msg}, state) do
+    case Pressure.validate(msg) do
+      :ok ->
+        busy? = state.current != nil or not :queue.is_empty(state.queue)
+        {gate, out} = Gate.arrive(state.gate, msg, busy?, state.kv_used)
+        to_manager(out)
+        {:noreply, %{state | gate: gate}}
+
+      {:error, errs} ->
+        Logger.warning("engine: pressure directive off contract: #{Enum.join(errs, "; ")}")
+        {:noreply, state}
+    end
+  end
+
+  def handle_info(:pressure_tick, %{status: :ready} = state) do
+    Process.send_after(self(), :pressure_tick, 1000)
+    {:noreply, heartbeat(state)}
+  end
+
+  def handle_info(:pressure_tick, state), do: {:noreply, state}
   def handle_info(_other, state), do: {:noreply, state}
 
   # ----------------------------------------------------------------- helpers
@@ -257,34 +297,44 @@ defmodule LlmOs.Engine do
   defp maybe_start(%{status: :ready, current: nil} = state) do
     case :queue.out(state.queue) do
       {{:value, job}, rest} ->
+        {state, job} = safe_point(state, job)
         o = job.opts
         seed = o.seed || :erlang.unique_integer([:positive]) + System.os_time(:millisecond)
 
-        start =
-          if state.backend == :llama,
-            do: &LlmOs.Native.llama_generate/10,
-            else: &LlmOs.Native.generate/10
+        args = [
+          state.model,
+          self(),
+          job.id,
+          job.prompt,
+          o.max_tokens,
+          o.temperature * 1.0,
+          o.top_p * 1.0,
+          o.top_k,
+          seed,
+          o.repeat_penalty * 1.0
+        ]
 
-        case start.(
-               state.model,
-               self(),
-               job.id,
-               job.prompt,
-               o.max_tokens,
-               o.temperature * 1.0,
-               o.top_p * 1.0,
-               o.top_k,
-               seed,
-               o.repeat_penalty * 1.0
-             ) do
+        # A turn the safe point compressed reuses the KV of what it kept,
+        # at most reuse_gap/0 turns in a row (llmos-pressure,
+        # docs/memory-pressure.ko.md 9.3).
+        gap = if Map.get(job, :compressed, false), do: reuse_gap(), else: 0
+
+        started =
+          if state.backend == :llama,
+            do: apply(LlmOs.Native, :llama_generate, args ++ [gap]),
+            else: apply(LlmOs.Native, :generate, args)
+
+        case started do
           {:ok, _} ->
-            %{state | current: job, queue: rest}
+            heartbeat(%{state | current: job, queue: rest})
 
           {:error, :busy} ->
             # The native thread of the previous (cancelled) job is still
-            # finishing its last token: try again shortly.
+            # finishing its last token: try again shortly. The job keeps its
+            # place, and the safe point it passed (gated: true) is not run
+            # again.
             Process.send_after(self(), :retry, 20)
-            state
+            %{state | queue: :queue.in_r(job, rest)}
 
           {:error, other} ->
             send(
@@ -292,7 +342,7 @@ defmodule LlmOs.Engine do
               {:llmos, job.ref, {:error, "could not start generation: #{inspect(other)}"}}
             )
 
-            maybe_start(%{state | queue: rest})
+            maybe_start(turn_ended(%{state | queue: rest}, state.kv_used))
         end
 
       {:empty, _} ->
@@ -312,6 +362,174 @@ defmodule LlmOs.Engine do
   end
 
   defp drop(state, ref), do: %{state | queue: :queue.filter(&(&1.ref != ref), state.queue)}
+
+  # ------------------------------------------------------ llmos-pressure
+
+  # The safe point of a turn (LlmOs.Pressure.Gate): once per job, before its
+  # prompt is evaluated. A job without turn information (the self test) is
+  # never compressed.
+  defp safe_point(state, %{gated: true} = job), do: {state, job}
+
+  defp safe_point(state, %{opts: %{turn: %{} = turn}} = job) do
+    gate_turn = %{"id" => turn.id, "kind" => turn.kind}
+
+    plan = fn target, policies ->
+      Window.plan(turn.messages, target, policies, &LlmOs.ChatTemplate.render(&1, turn[:tools] || []), &count(state, &1))
+    end
+
+    {gate, action, out} =
+      Gate.safe_point(state.gate, gate_turn, plan, &LlmOs.Control.note_kv_compressed/1, state.kv_used)
+
+    to_manager(out)
+
+    job =
+      case action do
+        {:prompt, p} -> Map.merge(job, %{prompt: p, compressed: true})
+        :as_is -> job
+      end
+
+    {%{state | gate: gate}, Map.put(job, :gated, true)}
+  end
+
+  defp safe_point(state, job), do: {state, Map.put(job, :gated, true)}
+
+  defp count(%{backend: :llama, model: m}, text) do
+    case LlmOs.Native.llama_count_tokens(m, text) do
+      n when is_integer(n) and n >= 0 -> n
+      {:ok, n} when is_integer(n) -> n
+      _ -> div(byte_size(text), 3)
+    end
+  end
+
+  defp count(%{model: m}, text) do
+    case LlmOs.Native.count_tokens(m, text) do
+      n when is_integer(n) and n >= 0 -> n
+      {:ok, n} when is_integer(n) -> n
+      _ -> div(byte_size(text), 3)
+    end
+  end
+
+  defp turn_ended(state, kv_used) do
+    state = %{state | current: nil, kv_used: kv_used}
+    {gate, out} = Gate.turn_end(state.gate, not :queue.is_empty(state.queue), kv_used)
+    to_manager(out)
+    heartbeat(%{state | gate: gate})
+  end
+
+  defp to_manager([]), do: :ok
+
+  defp to_manager(msgs) do
+    case Process.whereis(LlmOs.Pressure.Manager) do
+      nil -> :ok
+      pid -> for m <- msgs, do: send(pid, {:llmos_pressure, m})
+    end
+
+    :ok
+  end
+
+  @reuse_gap_default 4
+
+  @doc """
+  How many compressed turns in a row keep the KV of what `sliding_window`
+  kept (shifted back, not evaluated again) before one is evaluated in full:
+  `llmos.pressure.reuse_gap=N`, default #{@reuse_gap_default}; 0 evaluates
+  every compressed turn in full.
+  """
+  def reuse_gap(value \\ LlmOs.Cmdline.get("llmos.pressure.reuse_gap")) do
+    case value && Integer.parse(value) do
+      {n, ""} when n >= 0 -> n
+      _ -> @reuse_gap_default
+    end
+  end
+
+  # One heartbeat to the Manager (when there is one and the memory can be
+  # counted: /proc is there in the image, not on a build host).
+  defp heartbeat(%{status: :ready} = state) do
+    with pid when is_pid(pid) <- Process.whereis(LlmOs.Pressure.Manager),
+         free when is_integer(free) <- free_ram_bytes() do
+      {gate, seq} = Gate.next_seq(state.gate)
+      send(pid, {:llmos_pressure, Pressure.message("heartbeat", seq, heartbeat_body(state, free))})
+      %{state | gate: gate}
+    else
+      _ -> state
+    end
+  end
+
+  defp heartbeat(state), do: state
+
+  @doc false
+  def heartbeat_body(state, free) do
+    capacity = max(int(state.meta["context_length"]) || LlmOs.Cmdline.int("llmos.ctx", 4096), 1)
+    used = min(state.kv_used, capacity)
+
+    rate =
+      if state.current && state.last,
+        do: (state.last["completion_tokens_per_s"] || 0) * 1.0,
+        else: 0.0
+
+    body = %{
+      "kv" => %{
+        "used_tokens" => used,
+        "capacity_tokens" => capacity,
+        "bytes" => used * kv_bytes_per_token(state.meta)
+      },
+      "free_ram_bytes" => free,
+      "tokens_per_s" => rate,
+      "policy" => Gate.policy(state.gate),
+      "co_runners" => Enum.map(Pressure.co_runners(), &elem(&1, 0))
+    }
+
+    case state.current do
+      %{opts: %{turn: %{id: id, kind: kind}}} -> Map.put(body, "turn", %{"id" => id, "kind" => kind})
+      _ -> body
+    end
+  end
+
+  @doc """
+  Free memory as llm-os counts it (`llmos-pressure` heartbeat
+  `free_ram_bytes`): `MemTotal` minus what llm-os accounts for, beam.smp's
+  resident set (model pages it touched, KV cache, the BEAM) and the
+  co-runners'. Not `MemAvailable`: Asterinas reports `MemFree` there and
+  never reclaims page cache (docs/asterinas-memory.md). nil without /proc.
+  """
+  def free_ram_bytes do
+    with %{"MemTotal" => total} <- LlmOs.System.meminfo(),
+         rss when is_integer(rss) <- LlmOs.System.rss_kb() do
+      co = Pressure.co_runners() |> Enum.map(&elem(&1, 1)) |> Enum.sum()
+      max(total * 1024 - rss * 1024 - co, 0)
+    else
+      _ -> nil
+    end
+  end
+
+  @doc """
+  Bytes one token takes in the KV cache (f16 K and V of every layer), from
+  the GGUF metadata; 0 when the model does not say.
+
+      iex> LlmOs.Engine.kv_bytes_per_token(%{"block_count" => "24", "embedding_length" => "896", "head_count" => "14", "head_count_kv" => "2"})
+      12288
+  """
+  def kv_bytes_per_token(meta) do
+    with l when is_integer(l) <- int(meta["block_count"]),
+         e when is_integer(e) <- int(meta["embedding_length"]),
+         h when is_integer(h) and h > 0 <- int(meta["head_count"]),
+         kv when is_integer(kv) <- int(meta["head_count_kv"]) do
+      2 * l * kv * div(e, h) * 2
+    else
+      _ -> 0
+    end
+  end
+
+  defp int(n) when is_integer(n), do: n
+
+  defp int(s) when is_binary(s) do
+    case Integer.parse(s) do
+      {n, ""} -> n
+      _ -> nil
+    end
+  end
+
+  defp int(_), do: nil
 
   defp failed(state, reason) do
     Logger.error("engine: no model: #{reason}")

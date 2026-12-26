@@ -239,8 +239,8 @@ end
 
 defmodule LlmOs.PressureSchemaTest do
   # The memory pressure draft (llmos-pressure v1, docs/memory-pressure.ko.md)
-  # and the kv_compressed audit entry it adds to llmos-state v1. Contract
-  # only: nothing in lib/ reads these yet, so the machine's own checker is
+  # and the kv_compressed audit entry it adds to llmos-state v1. LlmOs.Pressure
+  # checks every message with this schema, so the machine's own checker is
   # held to the same examples as CI's check-jsonschema.
   use ExUnit.Case, async: true
   alias LlmOs.Schema

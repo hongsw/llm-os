@@ -136,6 +136,15 @@ defmodule LlmOs.Control do
   def note_verdict(fields) when is_map(fields),
     do: GenServer.call(__MODULE__, {:note_verdict, fields})
 
+  @doc """
+  Writes the `kv_compressed` audit entry of a KV compression
+  (`llmos-pressure` v1, docs/memory-pressure.ko.md 5절) before the Engine
+  drops anything. `kv` is the entry's `kv` object. It changes no setting.
+  `{:ok, seq}` or `{:error, :persistence_degraded}` (then nothing is dropped).
+  """
+  def note_kv_compressed(kv) when is_map(kv),
+    do: GenServer.call(__MODULE__, {:note, %{"change" => "kv_compressed", "kv" => kv}})
+
   @doc "The entries that changed a setting (`set`, `revert`), as audit predicates read them."
   def change_entry?(%{"change" => c}), do: c in ["set", "revert"]
   def change_entry?(_), do: false
@@ -246,15 +255,12 @@ defmodule LlmOs.Control do
     end
   end
 
-  def handle_call({:note_verdict, fields}, _from, s) do
-    seq = s.seq + 1
+  def handle_call({:note_verdict, fields}, from, s),
+    do: handle_call({:note, Map.put(fields, "change", "external_verdict")}, from, s)
 
-    entry =
-      Map.merge(fields, %{
-        "seq" => seq,
-        "at" => System.os_time(:second),
-        "change" => "external_verdict"
-      })
+  def handle_call({:note, fields}, _from, s) do
+    seq = s.seq + 1
+    entry = Map.merge(fields, %{"seq" => seq, "at" => System.os_time(:second)})
 
     case LlmOs.Store.append_audit(entry) do
       :ok -> {:reply, {:ok, seq}, append(%{s | seq: seq}, entry)}
