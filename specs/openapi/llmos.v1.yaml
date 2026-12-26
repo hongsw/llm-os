@@ -634,8 +634,8 @@ paths:
                       $ref: "#/components/schemas/TimeZone"
                   lang:
                     description: |
-                      The language chosen for this machine's screens (draft,
-                      docs/language.ko.md; not implemented yet). null: none
+                      The language chosen for this machine's screens
+                      (docs/language.ko.md). null: none
                       chosen yet, so a screen asks for it before anything
                       else. Unlike `current` it is there before a backend is
                       chosen, and without a data disk it is what was chosen
@@ -679,9 +679,8 @@ paths:
         kernel command line fixing the backend (409 below) does not stop
         the third form.
 
-        `lang` (optional in every form; draft, docs/language.ko.md: `lang`
-        in the third form, and keeping it when absent, are not implemented
-        yet) is the language the person chose for the machine's screens.
+        `lang` (optional in every form, docs/language.ko.md) is the
+        language the person chose for the machine's screens.
         Absent keeps the saved one. The language of a conversation still
         follows what the person writes and never changes it.
       parameters:
@@ -977,8 +976,8 @@ components:
       description: |
         Language the answer follows: that of the latest user message that
         shows one. When none does ("ok", "42"), the language chosen for the
-        machine's screens (draft, docs/language.ko.md; not implemented yet,
-        `en` today), or `en` when none was chosen.
+        machine's screens (docs/language.ko.md), or `en` when none was
+        chosen.
       schema:
         enum: [ko, en]
   responses:

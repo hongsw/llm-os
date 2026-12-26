@@ -90,8 +90,6 @@ class Api {
       if (setup['configured_by'] == 'cmdline') return 'fixed';
       final cur = setup['current'] is Map ? setup['current'] as Map : const {};
       final body = <String, Object?>{'backend': backend};
-      if (cur['lang'] != null) body['lang'] = cur['lang'];
-      if (cur['tz'] != null) body['tz'] = cur['tz'];
       if (backend == 'gateway') {
         if (cur['backend'] != 'gateway' || cur['upstream'] == null) return 'no_upstream';
         body['upstream'] = cur['upstream'];
@@ -104,6 +102,24 @@ class Api {
       return '$e';
     }
   }
+
+  /// Whether this machine asks for a language, and the one chosen (null:
+  /// none yet), from GET /v1/llmos/setup (`lang`, docs/language.ko.md). Null
+  /// when the API does not answer.
+  Future<(bool, String?)?> language() async {
+    try {
+      final (code, setup) = await _json('GET', '/v1/llmos/setup');
+      if (code == 404 || code == 501) return (false, null);
+      if (code != 200 || setup is! Map) return null;
+      final l = setup['lang'];
+      return (setup.containsKey('lang'), l is String ? l : null);
+    } catch (_) {
+      return null;
+    }
+  }
+
+  /// Saves the language of the screens alone, as [setTimeZone].
+  Future<String?> setLanguage(String lang) => _set({'lang': lang});
 
   /// The chosen time zone (`current.tz`, null when none) and the machine's
   /// table (`timezones`) from GET /v1/llmos/setup (docs/timezone.ko.md).
@@ -128,9 +144,11 @@ class Api {
 
   /// Saves the time zone alone (`POST /v1/llmos/setup {"tz"}`), keeping the
   /// backend choice. Null on success, else why not.
-  Future<String?> setTimeZone(String id) async {
+  Future<String?> setTimeZone(String id) => _set({'tz': id});
+
+  Future<String?> _set(Map<String, Object?> body) async {
     try {
-      final (code, _) = await _json('POST', '/v1/llmos/setup', {'tz': id});
+      final (code, _) = await _json('POST', '/v1/llmos/setup', body);
       return code == 200 ? null : 'HTTP $code';
     } catch (e) {
       return '$e';

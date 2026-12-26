@@ -7,7 +7,8 @@ the Flutter screen with the QEMU monitor's `sendkey`, as a person at the
 keyboard would. Each photo is a `screendump` of the 800x600 framebuffer,
 every pixel doubled (1600x1200, no smoothing) and nothing else changed.
 
-The guest has no network card, so no address is on the boot screen.
+The guest has no network card, so no address is on the boot screen, and is
+given an API key, so none is made and shown.
 
 Environment: BUILD=build, MODEL_IMG=$BUILD/model.raw, MON_PORT=18731,
 NAME=llmos-readme-screens.
@@ -30,7 +31,8 @@ def main():
     os.makedirs(OUT, exist_ok=True)
     iso, disk = os.path.join(OUT, "usb.iso"), os.path.join(OUT, "data.raw")
     subprocess.run([os.path.join(ROOT, "scripts/mkusb.sh"), iso], check=True, stdout=subprocess.DEVNULL,
-                   env=dict(os.environ, BUILD=ct.BUILD, MODEL="", DATA="auto", TIMEOUT="1"))
+                   env=dict(os.environ, BUILD=ct.BUILD, MODEL="", DATA="auto", TIMEOUT="1",
+                            API_KEY="readme-screens"))
     shutil.copyfile(ct.MODEL_IMG, disk)
     args = ct.qemu_args(MON, 0, disk, ["-cdrom", iso, "-boot", "d", "-nic", "none"])
     for dev in ("user,id=n0", "virtio-net-pci"):
@@ -76,26 +78,29 @@ def main():
         shot("1-boot-logo")
         vm.wait(r"status builtin ready", 120)
         time.sleep(2)
-        shot("2-first-screen-en")
+        shot("2-language")
+        keys("2", wait=3)
+        shot("3-first-screen-en")
         keys("ret", wait=3)
-        shot("3-time-zone-en")
+        shot("4-time-zone-en")
         mon.type("Seoul")
         keys("ret", wait=3)
         mon.type("What is the capital of France?\n")
         answered()
-        shot("4-chat-en")
-        # A new chat, in Korean: the screen follows the language typed.
-        keys("ctrl-l", "shift-spc")
-        mon.type("dkssudgktpdy")  # 안녕하세요
-        mon.type("\n")
-        answered()
-        shot("4-chat-ko")
-        keys("esc")
-        shot("2-first-screen-ko")
+        shot("5-chat-en")
+        # The same in Korean: L on the first screen. Hangul is on from there.
+        keys("ctrl-l", "esc", "l")
+        keys("1", wait=3)
+        shot("3-first-screen-ko")
         keys("t")
         mon.type("tjdnf")  # 서울
         time.sleep(2)
-        shot("3-time-zone-ko")
+        shot("4-time-zone-ko")
+        keys("ret", wait=3)
+        mon.type("dkssudgktpdy")  # 안녕하세요
+        mon.type("\n")
+        answered()
+        shot("5-chat-ko")
     finally:
         vm.stop()
         os.remove(disk)

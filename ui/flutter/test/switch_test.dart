@@ -19,6 +19,8 @@ class FakeApi extends Api {
   @override
   Future<(String?, List<Zone>)?> timeZones() async => null;
   @override
+  Future<(bool, String?)?> language() async => (true, 'en');
+  @override
   Future<String?> chooseBackend(String backend) async => null;
   @override
   void cancel() {}

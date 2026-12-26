@@ -44,7 +44,20 @@ LLMOS model_ready  uptime=13.52  load_ms=9828  name=qwen2.5-0.5b-instruct
 
 ## First screen and the saved choice
 
-When no backend is given on the kernel command line and nothing is saved, the console says `hi.` and asks:
+The first question of a machine is the language ([language](language.ko.md)):
+
+```text
+Language / 언어
+
+  1  한국어 (Korean)
+  2  English
+
+1, 2 + Enter
+```
+
+A greeting in either language does too; an empty line asks again. The choice is saved, and every question after it is in that language. `/lang` in the chat asks again. What is typed in the chat still switches the prompts, for this boot only. Nothing but the console waits for the answer: HTTP and the engine are up.
+
+When no backend is given on the kernel command line and nothing is saved, the console then says `hi.` and asks:
 
 ```text
   1  Connect to an AI API      (OpenAI-compatible: URL, model, API key)
@@ -59,13 +72,13 @@ The choice is written to `<data>/llmos/setup.json` (backend, URL, model, languag
 
 After the backend the console asks where you are (a country, a city or an offset) once and saves the time zone in the same file; `/tz` asks again. It is only for showing local time and telling the model the current time; the clock stays UTC ([timezone](timezone.ko.md)).
 
-To choose again: `/setup` in the chat, or boot once with `llmos.setup=1`. The command line still wins: with `llmos.backend=` or `llmos.upstream=` the saved choice is ignored, `/setup` says so and `llmos.setup=1` does nothing.
+To choose again: `/setup` in the chat, or boot once with `llmos.setup=1` (from the language on). The command line still wins: with `llmos.backend=` or `llmos.upstream=` the saved choice is ignored, `/setup` says so and `llmos.setup=1` does nothing.
 
 ## Chat
 
 ```text
 Answering with: built-in  qwen2.5-0.5b-instruct
-Type a message and press Enter.   /new new chat   /setup change   /tz time zone   Ctrl-C stop
+Type and press Enter.  /new new chat  /setup change  /lang language  /tz time zone  Ctrl-C stop
 ```
 
 Answers stream as they are generated, followed by `(N tokens, X tok/s)` (built-in) or `(N pieces in X s)` (API). `Ctrl-C` stops an answer. The conversation is kept until `/new`. The built-in path uses the same engine and chat template as `/v1/chat/completions`; the API path posts `stream: true` to `<url>/chat/completions` and reads the SSE stream.

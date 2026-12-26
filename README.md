@@ -36,31 +36,35 @@ already has an OS, use llama.cpp or Ollama — [our own measurements](docs/perf-
 
 ## First screens
 
-There is no language menu. The screen starts in English and follows the language
-you write in: English or Korean.
+The first boot asks for a language, Korean or English. It is saved with a data disk
+(without one, every boot asks), and L on the first screen asks again. The screen also
+follows the language you write in.
 
 <p align="center"><a href="docs/images/first-1-boot-logo.png"><img src="docs/images/first-1-boot-logo.png" width="100%" alt="Boot screen: the llm-os logo in text, the line 'boot straight into an LLM', version v0.4.0-dev, and four init lines"></a><br>
 <sub><b>1. Boot.</b> The logo and what the machine is starting.</sub></p>
 
-<p align="center"><a href="docs/images/first-2-screen-en.png"><img src="docs/images/first-2-screen-en.png" width="100%" alt="First screen in English: 'Who should answer?', with the same question in Korean below it, and two choices: Model on this machine, External API (gateway)"></a><br>
-<sub><b>2. First screen, English.</b> Every boot starts here. You choose who answers: the model on this machine or an external API.</sub></p>
+<p align="center"><a href="docs/images/first-2-language.png"><img src="docs/images/first-2-language.png" width="100%" alt="Language screen: two large choices, 1 한국어 and 2 English, each in its own language"></a><br>
+<sub><b>2. Language.</b> Asked once, on the first boot. Arrows and Enter, or 1 and 2.</sub></p>
 
-<p align="center"><a href="docs/images/first-2-screen-ko.png"><img src="docs/images/first-2-screen-ko.png" width="100%" alt="The same first screen in Korean: '누가 답할까요?', with the question in English below it, and the choices 이 기계의 모델 and 외부 API (게이트웨이)"></a><br>
-<sub><b>2. First screen, Korean.</b> The same screen after a message in Korean.</sub></p>
+<p align="center"><a href="docs/images/first-3-screen-en.png"><img src="docs/images/first-3-screen-en.png" width="100%" alt="First screen in English: 'Who should answer?' and two choices: Model on this machine, External API (gateway)"></a><br>
+<sub><b>3. First screen, English.</b> Later boots start here. You choose who answers: the model on this machine or an external API.</sub></p>
 
-<p align="center"><a href="docs/images/first-3-time-zone-en.png"><img src="docs/images/first-3-time-zone-en.png" width="100%" alt="Time zone screen in English: 'Where are you?', a search box and a list of places with their UTC offset and local time"></a><br>
-<sub><b>3. Time zone, English.</b> Asked once, on the first boot. Pick from the list or type a country, a city or an offset.</sub></p>
+<p align="center"><a href="docs/images/first-3-screen-ko.png"><img src="docs/images/first-3-screen-ko.png" width="100%" alt="The same first screen in Korean: '누가 답할까요?' and the choices 이 기계의 모델 and 외부 API (게이트웨이)"></a><br>
+<sub><b>3. First screen, Korean.</b> The same screen with Korean chosen.</sub></p>
 
-<p align="center"><a href="docs/images/first-3-time-zone-ko.png"><img src="docs/images/first-3-time-zone-ko.png" width="100%" alt="Time zone screen in Korean: '어디에 계세요?', 서울 typed in the search box, and one match, Asia/Seoul, UTC+09:00"></a><br>
-<sub><b>3. Time zone, Korean.</b> Typing 서울 (Seoul) finds it. T on the first screen opens this again.</sub></p>
+<p align="center"><a href="docs/images/first-4-time-zone-en.png"><img src="docs/images/first-4-time-zone-en.png" width="100%" alt="Time zone screen in English: 'Where are you?', a search box and a list of places with their UTC offset and local time"></a><br>
+<sub><b>4. Time zone, English.</b> Asked once, on the first boot. Pick from the list or type a country, a city or an offset.</sub></p>
 
-<p align="center"><a href="docs/images/first-4-chat-en.png"><img src="docs/images/first-4-chat-en.png" width="100%" alt="Chat in English: the question 'What is the capital of France?' and the model's answer, with the local time and Asia/Seoul in the top bar"></a><br>
-<sub><b>4. Chat, English.</b> Ask in English and the answer and the labels are in English.</sub></p>
+<p align="center"><a href="docs/images/first-4-time-zone-ko.png"><img src="docs/images/first-4-time-zone-ko.png" width="100%" alt="Time zone screen in Korean: '어디에 계세요?', 서울 typed in the search box, and one match, Asia/Seoul, UTC+09:00"></a><br>
+<sub><b>4. Time zone, Korean.</b> Typing 서울 (Seoul) finds it. T on the first screen opens this again.</sub></p>
 
-<p align="center"><a href="docs/images/first-4-chat-ko.png"><img src="docs/images/first-4-chat-ko.png" width="100%" alt="Chat in Korean: the message 안녕하세요 and the model's answer in Korean, with Korean labels"></a><br>
-<sub><b>4. Chat, Korean.</b> Write in Korean (Shift+Space switches the keyboard) and both turn Korean.</sub></p>
+<p align="center"><a href="docs/images/first-5-chat-en.png"><img src="docs/images/first-5-chat-en.png" width="100%" alt="Chat in English: the question 'What is the capital of France?' and the model's answer, with the local time and Asia/Seoul in the top bar"></a><br>
+<sub><b>5. Chat, English.</b> Ask in English and the answer and the labels are in English.</sub></p>
 
-<sub>Screens of main at `f620204` in QEMU, 2026-12-26, with the built-in Qwen2.5-0.5B: 800x600, shown at twice the size and otherwise unedited. The machine had no network card. To take them again: [`scripts/readme-screens.py`](scripts/readme-screens.py).</sub>
+<p align="center"><a href="docs/images/first-5-chat-ko.png"><img src="docs/images/first-5-chat-ko.png" width="100%" alt="Chat in Korean: the message 안녕하세요 and the model's answer in Korean, with Korean labels"></a><br>
+<sub><b>5. Chat, Korean.</b> With Korean chosen, Hangul typing is on from the start; Shift+Space switches it.</sub></p>
+
+<sub>Screens of main with the language screen in QEMU, 2026-12-26, with the built-in Qwen2.5-0.5B: 800x600, shown at twice the size and otherwise unedited. The machine had no network card. To take them again: [`scripts/readme-screens.py`](scripts/readme-screens.py).</sub>
 
 ## Status
 

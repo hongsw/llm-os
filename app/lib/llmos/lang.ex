@@ -4,7 +4,8 @@ defmodule LlmOs.Lang do
 
   Not the browser locale, not a menu: llm-os is the chat at the OS level and
   the HTML page is only one client, so the language is decided here, from the
-  messages, the same way for every client.
+  messages, the same way for every client. (The menu of the first boot,
+  docs/language.ko.md, is for the machine's screens until somebody writes.)
 
   Detection is by script, which is cheap and needs no model: Hangul is Korean,
   kana is Japanese, Han without kana is Chinese, and so on. Latin script cannot
@@ -102,9 +103,11 @@ defmodule LlmOs.Lang do
 
   @doc """
   The language of a conversation: the latest user message that decides one,
-  else the default. `messages` are OpenAI-style maps.
+  else `default` (nil: English). `messages` are OpenAI-style maps.
   """
-  def of_messages(messages) when is_list(messages) do
+  def of_messages(messages, default \\ nil)
+
+  def of_messages(messages, default) when is_list(messages) do
     messages
     |> Enum.reduce(nil, fn m, lang ->
       case user_text(m) do
@@ -112,10 +115,10 @@ defmodule LlmOs.Lang do
         t -> detect(t) || lang
       end
     end)
-    |> Kernel.||(@default)
+    |> Kernel.||(default || @default)
   end
 
-  def of_messages(_), do: @default
+  def of_messages(_, default), do: default || @default
 
   @doc """
   Adds the reply-language hint to the user turns where the conversation's

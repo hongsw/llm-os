@@ -6,9 +6,10 @@ save? Makes a fresh data volume (scripts/mkconfig-volume.sh) and boots the
 image with scripts/run.sh several times on it, stopping QEMU (a power cut,
 not a shutdown: the image has none) the moment each step has its answer:
 
-  boot 1  POST /v1/llmos/setup: gateway, an upstream on the host, an API key.
+  boot 1  POST /v1/llmos/setup: the language alone, then gateway, an upstream
+          on the host and an API key.
           Power cut as soon as the 200 comes back.
-  boot 2  GET /v1/llmos/setup must have that choice and has_api_key; a chat
+  boot 2  GET /v1/llmos/setup must have both choices and has_api_key; a chat
           must reach the upstream with that key; the audit log must have the
           boot records of boot 1 and 2. Then POST again with a second key
           (an overwrite, not a new file) and cut.
@@ -74,7 +75,7 @@ def http(method, path, body=None, headers=None, timeout=30):
 def save(key):
     t0 = time.time()
     r = http("POST", "/v1/llmos/setup",
-             {"backend": "gateway", "upstream": UPSTREAM, "model": "stub", "api_key": key, "lang": "en"},
+             {"backend": "gateway", "upstream": UPSTREAM, "model": "stub", "api_key": key},
              {"x-llmos-admin-token": SECRET})
     return r.get("saved"), round(time.time() - t0, 3)
 
@@ -126,6 +127,7 @@ def look(row, key, boots):
     s = http("GET", "/v1/llmos/setup")
     cur = s.get("current") or {}
     row["backend"] = cur.get("backend")
+    row["lang"] = s.get("lang")
     row["has_api_key"] = s.get("has_api_key")
     a = http("GET", "/v1/llmos/audit")
     row["boot_records"] = sum(1 for e in a.get("data", []) if e.get("change") == "boot")
@@ -136,7 +138,7 @@ def look(row, key, boots):
     except Exception as e:  # no gateway after a lost setting: the chat has nowhere to go
         row["key_sent"] = False
         row["chat_error"] = repr(e)
-    row["ok"] = (cur.get("backend") == "gateway" and cur.get("upstream") == UPSTREAM and
+    row["ok"] = (row["lang"] == "ko" and cur.get("backend") == "gateway" and cur.get("upstream") == UPSTREAM and
                  row["has_api_key"] and row["key_sent"] and row["boot_records"] == boots)
 
 
@@ -149,6 +151,7 @@ def round_(r):
     k1, k2 = "sk-powercut-%d-a" % r, "sk-powercut-%d-b" % r
 
     def b1(row):
+        http("POST", "/v1/llmos/setup", {"lang": "ko"}, {"x-llmos-admin-token": SECRET})
         row["saved"], row["save_s"] = save(k1)
         row["ok"] = row["saved"] is True
 

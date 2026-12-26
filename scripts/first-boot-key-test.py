@@ -324,13 +324,17 @@ def disk_key(p):
     return debugfs(p, "cat /llmos/api_key").strip()
 
 
-NEXT = r"Where are you\?|Type 1 or 2"
+ASKED = r"1, 2 \+ Enter"  # the language, the first question after the key's page
+NEXT = ASKED + r"|Where are you\?|Type 1 or 2"
 
 
 def to_chat(vm):
-    """Enter on the key's page, then the time zone, to the chat."""
+    """Enter on the key's page, then English and the time zone, to the chat."""
     at = vm.mark()
     vm.type("\n")
+    vm.wait(ASKED, start=at)
+    at = vm.mark()
+    vm.type("2\n")
     vm.wait(NEXT, start=at)
     at = vm.mark()
     vm.type("\n")
@@ -385,11 +389,11 @@ def s_disk(port):
         first = vm.key_shown("1-key")
         check("stays the same after a restart" in vm.screen(), "says that it is kept")
         vm.shut_until(first)
-        # The console asks for a backend first here: the API, never answered.
+        # The console asks for a backend too here: the API, never answered.
         at = vm.mark()
         vm.type("\n")
-        vm.wait(NEXT, start=at)
-        for line, then in [("1", r"API base URL"), ("http://10.0.2.2:9/v1", r"API key \("), ("", r"Type y"),
+        vm.wait(ASKED, start=at)
+        for line, then in [("2", r"Type 1 or 2"), ("1", r"API base URL"), ("http://10.0.2.2:9/v1", r"API key \("), ("", r"Type y"),
                            ("y", r"Model name"), ("m", r"Where are you"), ("", r"/key new[^\n]*\n\n> ")]:
             at = vm.mark()
             vm.serial(line + "\n")
@@ -500,7 +504,7 @@ def s_headless(port):
     vm = Vm("headless", 1, MADE["auto-data"], port, d := disk("headless"), vga="none")
     try:
         vm.wait(r"LLMOS api_key +made at boot  kept=disk[^\n]*\n?[^\n]*NO SCREEN")
-        vm.wait(r"Type 1 or 2")
+        vm.wait(ASKED)
         time.sleep(1 * SLOW)
         key = disk_key(d)
         check(re.fullmatch(KEY, key), "a key on the disk")
@@ -541,11 +545,13 @@ def s_flutter(port):
         vm.wait(r"\] first frame ")
         time.sleep(4 * SLOW)
         first = disk_key(d)
-        vm.shot("1-key")
+        vm.shot("1-key")  # in both languages: none is chosen yet
         vm.shut_until(first)
         vm.type("\n")
         time.sleep(1 * SLOW)
-        vm.shot("2-after-enter")
+        vm.shot("2-after-enter")  # the language
+        vm.type("2")
+        time.sleep(1 * SLOW)
         vm.type("1")  # the built-in engine, then the time zone (Esc: UTC), then the chat
         time.sleep(3 * SLOW)
         vm.cmd("sendkey esc")

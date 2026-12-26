@@ -2,13 +2,15 @@ defmodule LlmOs.Console do
   @moduledoc """
   The text console: the first screen after boot, then a chat.
 
-  First screen: say hi, and ask how this machine should answer, (1) through
+  First screen: which language, Korean or English (docs/language.ko.md),
+  unless one is saved. Then say hi, and ask how this machine should answer, (1) through
   an external OpenAI-compatible API (URL, model, API key) or (2) with a
   model on the data disk. Then: where are you? A country or a city picks the
   time zone (`LlmOs.TimeZone`, docs/timezone.ko.md), used only for showing
   local time and telling the model the current time; the clock stays UTC.
-  Both are saved there (`LlmOs.Setup`), so the next boot goes straight to
-  the chat. `/tz` in the chat asks for the time zone again. `/setup` in the chat, `llmos.setup=1`
+  All are saved there (`LlmOs.Setup`), so the next boot goes straight to
+  the chat. `/lang` and `/tz` in the chat ask for the language and the time
+  zone again. `/setup` in the chat, `llmos.setup=1`
   on the kernel command line, or deleting `/data/llmos/setup.json` asks
   again. `llmos.console=off` turns the console off.
 
@@ -22,9 +24,10 @@ defmodule LlmOs.Console do
   the machine's screen only (`LlmOs.KeyScreen`), until Enter; `/key` shows it
   again and `/key new` makes another. The serial console never gets the key.
 
-  Language follows what the person types (docs/UX.md): the screen starts in
-  English with "hi", and a line in another script ("안녕하세요") switches the
-  console's own words and, through `LlmOs.Lang`, the replies.
+  Language starts as chosen and follows what the person types (docs/UX.md):
+  a line in another script ("안녕하세요") switches the console's own words and,
+  through `LlmOs.Lang`, the replies. That is for this boot: only the choice
+  is saved.
 
   Input comes from two places, and either works at any time:
 
@@ -62,7 +65,7 @@ defmodule LlmOs.Console do
     me = self()
     serial = start_serial(me)
     keyboard = start_keyboard(me)
-    lang = (Setup.current() || %{})["lang"] || Lang.default()
+    lang = Setup.lang() || Lang.default()
     {:ok, %{new(lang) | serial: serial, keyboard: keyboard}}
   end
 
@@ -79,7 +82,8 @@ defmodule LlmOs.Console do
       gen: nil,
       form: %{},
       models: [],
-      resume: nil
+      resume: nil,
+      after_lang: nil
     }
   end
 
@@ -182,8 +186,45 @@ defmodule LlmOs.Console do
   # ---------------------------------------------------------------- screens
 
   defp start_screen(st) do
+    st = %{st | lang: Setup.lang() || Lang.default()}
+    again? = Setup.needed?() and LlmOs.Cmdline.get("llmos.setup") == "1"
+
+    if Setup.lang() == nil or again?,
+      do: lang_ask(%{st | after_lang: &first_question/1}),
+      else: first_question(st)
+  end
+
+  # In both languages: whoever is here may read only one of them. The
+  # framebuffer's font has no Hangul, hence "(Korean)".
+  defp lang_ask(st) do
+    keep = if l = Setup.lang(), do: "  (Enter: #{lang_name(l)})", else: ""
+
+    out([
+      "\nLanguage / 언어\n\n  1  ",
+      lang_name("ko"),
+      "\n  2  ",
+      lang_name("en"),
+      "\n\n1, 2 + Enter",
+      keep,
+      "\n"
+    ])
+
+    prompt(%{st | stage: :lang})
+  end
+
+  defp lang_name("ko"), do: "한국어 (Korean)"
+  defp lang_name("en"), do: "English"
+
+  defp lang_choose(st, lang) do
+    st = %{st | lang: lang}
+    result = Setup.put(%{"lang" => lang})
+    if result != :ok, do: saved_note(st, result)
+    st.after_lang.(%{st | after_lang: nil})
+  end
+
+  defp first_question(st) do
     if Setup.needed?() do
-      menu(%{st | lang: (Setup.current() || %{})["lang"] || Lang.default()}, :first)
+      menu(st, :first)
     else
       out(["\n", t(st, if(Setup.current(), do: "welcome_back", else: "hi")), "\n"])
       after_backend(st)
@@ -238,7 +279,7 @@ defmodule LlmOs.Console do
   end
 
   defp tz_choose(st, tz) do
-    result = Setup.put_tz(tz)
+    result = Setup.put(%{"tz" => tz})
     out(["\n", t(st, "tz_set"), tz_line(tz), "\n"])
     if result != :ok, do: saved_note(st, result)
     chat_intro(%{st | models: []})
@@ -305,8 +346,18 @@ defmodule LlmOs.Console do
         st
 
       lang ->
-        if st.stage == :chat, do: Setup.put_lang(lang)
+        # Not saved: what the person chose stays (docs/language.ko.md 3절).
         %{st | lang: lang}
+    end
+  end
+
+  defp handle_line(:lang, line, st) do
+    case String.downcase(line) do
+      # The Flutter screen may have asked, and saved, in the meantime.
+      "" -> if l = Setup.lang(), do: lang_choose(st, l), else: lang_ask(st)
+      c when c in ["1", "ko", "korean"] -> lang_choose(st, "ko")
+      c when c in ["2", "en", "hi", "hello"] -> lang_choose(st, "en")
+      _ -> if (l = Lang.detect(line)) in ["ko", "en"], do: lang_choose(st, l), else: lang_ask(st)
     end
   end
 
@@ -357,7 +408,7 @@ defmodule LlmOs.Console do
       # Saved without a model, so that /models can be asked with this key.
       propose(
         st,
-        %{"backend" => "gateway", "upstream" => url, "lang" => st.lang},
+        %{"backend" => "gateway", "upstream" => url},
         line,
         fn st, _saved -> ask_model(st, url) end
       )
@@ -387,8 +438,7 @@ defmodule LlmOs.Console do
         %{
           "backend" => "gateway",
           "upstream" => st.form.url,
-          "model" => model,
-          "lang" => st.lang
+          "model" => model
         },
         nil,
         fn st, result ->
@@ -480,6 +530,9 @@ defmodule LlmOs.Console do
 
       c when c in ["tz", "timezone"] ->
         tz_ask(st)
+
+      c when c in ["lang", "language"] ->
+        lang_ask(%{st | after_lang: &chat_intro/1})
 
       c when c in ["new", "reset"] ->
         out([t(st, "new_chat"), "\n"])
@@ -591,7 +644,7 @@ defmodule LlmOs.Console do
   defp use_model(st, path) do
     propose(
       st,
-      %{"backend" => "builtin", "model" => path, "lang" => st.lang},
+      %{"backend" => "builtin", "model" => path},
       nil,
       fn st, result ->
         saved_note(st, result)
@@ -855,7 +908,7 @@ defmodule LlmOs.Console do
       "not_saved" => "No data disk: this choice lasts until the next boot.",
       "backend" => "Answering with: ",
       "chat_help" =>
-        "Type a message and press Enter.   /new new chat   /setup change   /tz time zone   Ctrl-C stop",
+        "Type and press Enter.  /new new chat  /setup change  /lang language  /tz time zone  Ctrl-C stop",
       "cmdline_set" => "The kernel command line sets the backend (llmos.backend/llmos.upstream).",
       "tz_question" =>
         "Where are you? Type a country or a city (for example Seoul, Germany, New York) or an offset (+9).",
@@ -914,7 +967,7 @@ defmodule LlmOs.Console do
       "saved" => "데이터 디스크에 저장했습니다. 다음 부팅부터 바로 채팅으로 갑니다.",
       "not_saved" => "데이터 디스크가 없어 이번 부팅에만 적용됩니다.",
       "backend" => "대답하는 쪽: ",
-      "chat_help" => "메시지를 입력하고 Enter.   /new 새 대화   /setup 바꾸기   /tz 시간대   Ctrl-C 중지",
+      "chat_help" => "메시지를 입력하고 Enter.  /new 새 대화  /setup 바꾸기  /lang 언어  /tz 시간대  Ctrl-C 중지",
       "cmdline_set" => "커널 명령줄(llmos.backend/llmos.upstream)이 백엔드를 정하고 있습니다.",
       "tz_question" => "어디에 계세요? 나라나 도시를 입력하세요 (예: 서울, 독일, 뉴욕). 오프셋(+9)도 됩니다.",
       "tz_utc" => "Enter는 UTC.",
