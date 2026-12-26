@@ -1,6 +1,7 @@
 // llmos_llama: see llmos_llama.h. Written against llama.cpp e73bdeb (2026-12-12).
 #include "llmos_llama.h"
 #include "prompt_tokens.h"
+#include "thread_placement.h"
 #include "llama.h"
 #include "ggml-cpu.h"
 
@@ -19,6 +20,8 @@ struct llmos_llama {
     llama_context *ctx = nullptr;
     const llama_vocab *vocab = nullptr;
     ggml_threadpool *threadpool = nullptr;
+    std::vector<int> cpus;           // the CPUs its threads were placed on
+    int32_t pool_tries = 0;          // pools created until they were apart
     int32_t n_batch = 512;
     std::vector<llama_token> cached; // tokens currently in the KV cache (sequence 0)
     int32_t shift_streak = 0;        // reuse_gap turns in a row since KV was last evaluated in full
@@ -123,8 +126,10 @@ extern "C" llmos_llama *llmos_llama_load(const char *gguf_path, int32_t n_ctx, i
         // run every generation (see llama.rs). Without it ggml creates and
         // joins n_threads - 1 threads for every llama_decode, i.e. per token.
         if (n_threads > 1) {
-            ggml_threadpool_params tp = ggml_threadpool_params_default(n_threads);
-            m->threadpool = ggml_threadpool_new(&tp);
+            llmos::placed_pool p = llmos::new_pool_apart(n_threads);
+            m->threadpool = p.pool;
+            m->cpus = p.cpus;
+            m->pool_tries = p.tries;
             if (m->threadpool) llama_attach_threadpool(m->ctx, m->threadpool, m->threadpool);
         }
         // Warm-up: one token through every layer. With mmap this is what
@@ -156,6 +161,13 @@ extern "C" int32_t llmos_llama_meta(const llmos_llama *m, const char *key, char 
 }
 
 extern "C" int32_t llmos_llama_n_ctx(const llmos_llama *m) { return (int32_t)llama_n_ctx(m->ctx); }
+
+extern "C" int32_t llmos_llama_thread_cpus(const llmos_llama *m, char *buf, int32_t buf_len) {
+    std::string s;
+    for (int c : m->cpus) s += (s.empty() ? "" : ",") + std::to_string(c);
+    set_err(buf, buf_len, s);
+    return m->pool_tries;
+}
 
 extern "C" int32_t llmos_llama_count_tokens(const llmos_llama *m, const char *text, int32_t len) {
     std::vector<llama_token> toks;

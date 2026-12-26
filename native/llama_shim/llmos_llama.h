@@ -55,6 +55,10 @@ void llmos_llama_free(llmos_llama *m);
 /* GGUF metadata value as a string; returns its length or -1. */
 int32_t llmos_llama_meta(const llmos_llama *m, const char *key, char *buf, int32_t buf_len);
 int32_t llmos_llama_n_ctx(const llmos_llama *m);
+/* The CPUs the inference threads were placed on ("0,1") and,
+ * returned, how many thread pools it took (thread_placement.h); empty and 0
+ * with one thread. */
+int32_t llmos_llama_thread_cpus(const llmos_llama *m, char *buf, int32_t buf_len);
 int32_t llmos_llama_count_tokens(const llmos_llama *m, const char *text, int32_t len);
 
 /* Evaluates the prompt (reusing the longest common prefix with what is
