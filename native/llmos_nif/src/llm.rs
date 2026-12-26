@@ -6,7 +6,7 @@
 //! `{:llmos_done, job, reason, stats}` (or `{:llmos_error, job, message}`) to
 //! the given pid. No BEAM scheduler is ever blocked by a generation.
 
-use crate::atoms;
+use crate::{atoms, prompt_tokens};
 use candle_core::quantized::gguf_file;
 use candle_core::{Device, Tensor};
 use candle_transformers::generation::{LogitsProcessor, Sampling};
@@ -70,7 +70,8 @@ fn load_model(
         ModelWeights::from_gguf(content, &mut file, &Device::Cpu).map_err(err("build model"))?;
     let t_weights = t0.elapsed();
 
-    let tokenizer = Tokenizer::from_file(&tokenizer_path).map_err(err("load tokenizer"))?;
+    let mut tokenizer = Tokenizer::from_file(&tokenizer_path).map_err(err("load tokenizer"))?;
+    tokenizer.set_encode_special_tokens(true); // see prompt_tokens.rs
     let stop_ids: Vec<u32> = ["<|im_end|>", "<|endoftext|>"]
         .iter()
         .filter_map(|t| tokenizer.token_to_id(t))
@@ -166,8 +167,7 @@ fn cancel(model: ResourceArc<Model>) -> rustler::Atom {
 #[rustler::nif(schedule = "DirtyCpu")]
 fn count_tokens(model: ResourceArc<Model>, text: String) -> Result<usize, String> {
     let inner = model.inner.lock().map_err(err("lock"))?;
-    let enc = inner.tokenizer.encode(text, false).map_err(err("tokenize"))?;
-    Ok(enc.get_ids().len())
+    Ok(prompt_tokens::encode(&inner.tokenizer, &text).map_err(err("tokenize"))?.len())
 }
 
 fn run(model: &Model, pid: &LocalPid, job: u64, prompt: &str, p: &Params) -> Result<(), String> {
@@ -176,10 +176,7 @@ fn run(model: &Model, pid: &LocalPid, job: u64, prompt: &str, p: &Params) -> Res
     let mut env = OwnedEnv::new();
     let dev = Device::Cpu;
 
-    // The ChatML markers are "special" added tokens, so they map to single ids
-    // without asking the tokenizer to add anything itself.
-    let enc = inner.tokenizer.encode(prompt, false).map_err(err("tokenize"))?;
-    let tokens: Vec<u32> = enc.get_ids().to_vec();
+    let tokens = prompt_tokens::encode(&inner.tokenizer, prompt).map_err(err("tokenize"))?;
     if tokens.is_empty() {
         return Err("empty prompt".into());
     }
