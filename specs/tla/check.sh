@@ -5,8 +5,10 @@
 #   specs/tla/check.sh          the code now (2 and 3 conversations, one
 #                               reboot), the old behaviours and the token
 #                               checks turned off one at a time, which must
-#                               fail, and the task model with its seven naive
-#                               designs, which must fail, and the pressure
+#                               fail, one part restarting alone
+#                               (ApprovalRestart, three OldRestart*), the task
+#                               model with its eleven naive designs, which must
+#                               fail (four of them OldRestart*), and the pressure
 #                               model with its two naive designs, which must fail
 #   specs/tla/check.sh --full   also 3 conversations with two kinds of claim (~3 min)
 # Needs java (11 or later). JAVA=/path/to/java to pick one.
@@ -44,6 +46,10 @@ run OldNoExpiry ApprovedOnlyByAdmin || status=1
 run OldNoScope ApprovedOnlyByAdmin || status=1
 run OldNoTarget ApprovedOnlyByAdmin || status=1
 run OldMemoryAudit AuditKeepsEverything || status=1
+run ApprovalRestart ok || status=1
+run OldRestartNumbers NumbersNeverRepeat || status=1
+run OldRestartBoot OneBootEntryPerBoot || status=1
+run OldRestartSetting LogMatchesState || status=1
 run Task ok Task || status=1
 run OldTrustAgent NoFalseDone Task || status=1
 run OldAgentCopy NoFalseDone Task || status=1
@@ -52,6 +58,10 @@ run OldNoRollback FailedOffersRollback Task || status=1
 run OldAgentVerdict NoFalseDone Task || status=1
 run OldNoRecheck NoFalseDone Task || status=1
 run OldNoPersist BudgetAcrossReboots Task || status=1
+run OldRestartForgets BudgetAcrossReboots Task || status=1
+run OldRestartDropsGrant StepsCounted Task || status=1
+run OldRestartAwait AwaitCanBeAnswered Task || status=1
+run OldRestartNoFence StepsCounted Task || status=1
 run Pressure ok Pressure || status=1
 run OldCheckAtReceipt NoCompressOnToolTurn Pressure || status=1
 run OldSilentCompress EveryCompressionAudited Pressure || status=1
