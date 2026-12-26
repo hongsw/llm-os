@@ -1,5 +1,6 @@
 // llmos_llama: see llmos_llama.h. Written against llama.cpp e73bdeb (2026-12-12).
 #include "llmos_llama.h"
+#include "prompt_tokens.h"
 #include "llama.h"
 #include "ggml-cpu.h"
 
@@ -10,6 +11,7 @@
 #include <mutex>
 #include <pthread.h>
 #include <string>
+#include <string_view>
 #include <vector>
 
 struct llmos_llama {
@@ -56,16 +58,7 @@ double ms_since(std::chrono::steady_clock::time_point t0) {
 }
 
 bool tokenize(const llama_vocab *vocab, const char *text, int32_t len, std::vector<llama_token> &out) {
-    // ChatML markers are special tokens: parse them, add nothing ourselves.
-    out.resize((size_t)len + 16);
-    int32_t n = llama_tokenize(vocab, text, len, out.data(), (int32_t)out.size(), false, true);
-    if (n < 0) {
-        out.resize((size_t)(-n));
-        n = llama_tokenize(vocab, text, len, out.data(), (int32_t)out.size(), false, true);
-    }
-    if (n < 0) return false;
-    out.resize((size_t)n);
-    return true;
+    return llmos::prompt_tokens(vocab, std::string_view(text, (size_t)len), out);
 }
 
 // Length of the longest prefix of s that does not end inside a UTF-8 sequence.

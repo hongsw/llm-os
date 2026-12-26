@@ -19,6 +19,8 @@ mod atoms {
 mod llama;
 #[cfg(feature = "llm")]
 mod llm;
+#[cfg(feature = "llm")]
+mod prompt_tokens;
 mod tty;
 
 /// Gate 2 probe: integer arithmetic through the NIF boundary.
