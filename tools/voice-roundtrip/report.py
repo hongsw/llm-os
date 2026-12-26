@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""report.py <run.jsonl> [more.jsonl...]     Markdown tables for a round-trip run.
+"""report.py <run.jsonl> [more.jsonl...] [--variant NAME]     Markdown tables for a round-trip run.
 
 Every time is seconds after the speaker stopped, p50 / p95. Turns without an
 answer are counted, not averaged. Standard library only."""
@@ -46,10 +46,14 @@ def table(head, rows):
 
 
 def main():
-    rows = [json.loads(l) for p in sys.argv[1:] for l in open(p, encoding="utf-8")]
+    args, variant = sys.argv[1:], None
+    if "--variant" in args:
+        i = args.index("--variant")
+        variant, args = args[i + 1], args[:i] + args[i + 2:]
+    rows = [json.loads(l) for p in args for l in open(p, encoding="utf-8")]
     turns = defaultdict(list)
     for r in rows:
-        if r["type"] == "turn":
+        if r["type"] == "turn" and variant in (None, r.get("variant", "base")):
             turns[r["config"], r["asr"]].append(r)
     keys = [(c, a) for c in NAMES for a in ("cpu", "gpu") if (c, a) in turns]
     ok = {k: [r for r in turns[k] if "error" not in r] for k in keys}

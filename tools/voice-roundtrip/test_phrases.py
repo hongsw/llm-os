@@ -2,8 +2,8 @@ import unittest
 from phrases import Splitter, clean, is_filler, percentile, play
 
 
-def split(text, size=1):
-    s, out = Splitter(), []
+def split(text, size=1, **kw):
+    s, out = Splitter(**kw), []
     for i in range(0, len(text), size):
         out += s.feed(text[i:i + size])
     return out + s.flush()
@@ -25,6 +25,13 @@ class Phrases(unittest.TestCase):
 
     def test_short_comma_is_kept_with_what_follows(self):
         self.assertEqual(split("네, 맞아요."), ["네, 맞아요."])
+
+    def test_short_first_phrase_only_changes_the_first(self):
+        t = "네, 오늘은 날씨가 맑고 따뜻해서 산책하기 좋겠어요. 저녁에는 조금 쌀쌀할 수 있어요."
+        short = split(t, first_wrap=6, comma_min=2)
+        self.assertEqual(short[0], "네,")
+        self.assertEqual(split("오늘은 날씨가 맑고 따뜻해요", first_wrap=6, comma_min=2)[0], "오늘은 날씨가")
+        self.assertEqual("".join(short[1:]).replace(" ", ""), "".join(split(t)).replace(" ", "")[2:])
 
     def test_decimals_and_thousands(self):
         self.assertEqual(split("약 3.5도, 1,200원."), ["약 3.5도,", "1,200원."])

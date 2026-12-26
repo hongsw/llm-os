@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """roundtrip.py <work-dir> <out.jsonl> [--clips N] [--blocks N] [--configs 7b,0.5b,gateway]
+                [--asr cpu,gpu] [--variants base,short,quiet,both]
 
 Experiment 1 of docs/EVAL.md: how long after a person stops talking does the
 machine start talking, and which stage takes the time. The guest image is not
@@ -21,14 +22,14 @@ from pathlib import Path
 import numpy as np
 
 import audio
-from phrases import Splitter, is_filler, play
+from phrases import COMMA_MIN, FIRST_WRAP, Splitter, is_filler, play
 
 HERE = Path(__file__).resolve().parent
 PORT = 18181
 MIN_AVAILABLE_KB = 4_000_000     # stop our guest long before earlyoom (10%) looks for a victim
 SPARE_GB = 2                     # host memory to leave beside a guest, with the speech models already loaded
 MAX_TOKENS = 96
-SILENCE = 0.5                    # seconds of quiet that end a turn
+SILENCE = 0.3                    # seconds of quiet that end a turn (0.5 until 2026-12-26)
 SYSTEM = "당신은 음성 비서입니다. 한국어로 한두 문장으로 짧게, 말하듯이 답하세요. 목록, 기호, 이모지는 쓰지 마세요."
 CONFIGS = {
     # name: (guest GB, vCPUs, volume, kernel arguments, model name in the request)
@@ -36,6 +37,15 @@ CONFIGS = {
     "0.5b": (3, 6, "model.raw", [], None),
     "gateway": (1, 2, None, ["llmos.upstream=http://10.0.2.2:8282/v1", "llmos.upstream_model=decision"], None),
 }
+VARIANTS = {
+    # name: (seconds of quiet that end a turn, first phrase: break at a space after N characters, at a comma after M)
+    # The names are those of the 2026-12-25 run: "base" was the default then (0.5 s), "quiet" is the default now.
+    "base": (0.5, FIRST_WRAP, COMMA_MIN),
+    "short": (0.5, 6, 2),         # first phrase at the first comma or after about two words (option only)
+    "quiet": (SILENCE, FIRST_WRAP, COMMA_MIN),
+    "both": (SILENCE, 6, 2),
+}
+DEFAULT_VARIANT = "quiet"
 clock = time.perf_counter
 
 
@@ -112,18 +122,19 @@ class Guest:
 class Speech:
     """The host-side models. One TTS engine and one thread for it, like a client."""
 
-    def __init__(self, work, threads=4):
+    def __init__(self, work, threads=4, gpu=True):
         import sherpa_onnx
         for lib in sorted(glob.glob(str(Path(sys.prefix) / "lib/python*/site-packages/nvidia/*/lib/*.so.*"))):
             ctypes.CDLL(lib, mode=ctypes.RTLD_GLOBAL)
         from faster_whisper import WhisperModel
         from supertonic import TTS
         m = work / "models"
-        self.vad = audio.make_vad(m / "silero_vad.onnx", SILENCE)
+        self.vads = {q: audio.make_vad(m / "silero_vad.onnx", q) for q in sorted({v[0] for v in VARIANTS.values()})}
+        self.vad = self.vads[SILENCE]
         self._cpu = sherpa_onnx.OfflineRecognizer.from_sense_voice(
             model=str(m / "sensevoice/model.int8.onnx"), tokens=str(m / "sensevoice/tokens.txt"),
             num_threads=threads, language="ko", use_itn=True)
-        self._gpu = WhisperModel(str(m / "whisper-turbo"), device="cuda", compute_type="int8_float16")
+        self._gpu = gpu and WhisperModel(str(m / "whisper-turbo"), device="cuda", compute_type="int8_float16")
         self._tts = TTS(model="supertonic-2", model_dir=m / "supertonic-2", auto_download=False, intra_op_num_threads=threads)
         self._voice = self._tts.get_voice_style("F1")
 
@@ -212,9 +223,10 @@ def chat(text, model, on_piece):
         c.close()
 
 
-def turn(speech, kind, clip, a, model):
-    said, over, heard, early = listen(a, float(clip["speech_end"]), speech.vad)
-    r = {"clip": clip["clip"], "speaker": clip["speaker"], "asr": kind, "early_endpoints": early}
+def turn(speech, kind, clip, a, model, variant=DEFAULT_VARIANT):
+    silence, first_wrap, comma_min = VARIANTS[variant]
+    said, over, heard, early = listen(a, float(clip["speech_end"]), speech.vads[silence])
+    r = {"clip": clip["clip"], "speaker": clip["speaker"], "asr": kind, "variant": variant, "early_endpoints": early}
     if over is None:
         return dict(r, error="no speech detected")
     text = speech.asr(kind, heard)
@@ -223,7 +235,7 @@ def turn(speech, kind, clip, a, model):
     if not text:
         return dict(r, error="empty transcript")
 
-    todo, spoken, pieces, unreadable, split = queue.Queue(), [], [], [], Splitter()
+    todo, spoken, pieces, unreadable, split = queue.Queue(), [], [], [], Splitter(first_wrap, comma_min)
 
     def speak():
         while (p := todo.get()) is not None:
@@ -280,6 +292,8 @@ def main():
     ap.add_argument("--clips", type=int, default=50)
     ap.add_argument("--blocks", type=int, default=5)
     ap.add_argument("--configs", default=",".join(CONFIGS))
+    ap.add_argument("--asr", default="cpu,gpu")
+    ap.add_argument("--variants", default=DEFAULT_VARIANT)
     o = ap.parse_args()
     signal.signal(signal.SIGTERM, lambda *_: sys.exit("terminated"))   # so that the guest is stopped too
     work = o.work.resolve()
@@ -291,8 +305,9 @@ def main():
         p = work / "data/cv/clips" / c["clip"]
         assert sha256(p) == c["sha256"], p
         sound[c["clip"]] = audio.load(p)
-    speech = Speech(work)
-    for kind in ("cpu", "gpu"):          # first calls are slower than all others
+    kinds, variants = o.asr.split(","), o.variants.split(",")
+    speech = Speech(work, gpu="gpu" in kinds)
+    for kind in kinds:          # first calls are slower than all others
         for c in clips[:3]:
             speech.asr(kind, sound[c["clip"]])
     for p in ("안녕하세요.", "왼쪽에 있습니다.", "오늘은 간단한 요리를 해보세요."):
@@ -312,7 +327,8 @@ def main():
          commit=subprocess.run(["git", "rev-parse", "HEAD"], cwd=HERE, capture_output=True, text=True).stdout.strip(),
          kernel_sha256=sha256(b / "asterinas/aster-nix-osdk-bin"), initramfs_sha256=sha256(b / "initramfs.cpio.gz"),
          configs={k: {"guest_gb": v[0], "vcpus": v[1], "volume": v[2], "cmdline": v[3]} for k, v in CONFIGS.items()},
-         system_prompt=SYSTEM, max_tokens=MAX_TOKENS, endpoint_silence_s=SILENCE)
+         system_prompt=SYSTEM, max_tokens=MAX_TOKENS, endpoint_silence_s=SILENCE, asr=kinds,
+         variants={v: dict(zip(("silence_s", "first_wrap", "comma_min"), VARIANTS[v])) for v in variants})
     configs = o.configs.split(",")
     for n in range(o.blocks):
         part = clips[n::o.blocks]
@@ -325,16 +341,20 @@ def main():
                 for q in ("안녕하세요?", "지금 몇 시예요?"):
                     chat(q, g.model, lambda *_: None)
                 emit("guest", block=n, config=config, ready_s=boot, status=status, **g.cgroup())
-                for kind in (("cpu", "gpu") if n % 2 == 0 else ("gpu", "cpu")):
+                # Variants change only what the host does, so they share one boot and take turns.
+                # Each variant runs the whole block before the next, so no request repeats the one before it.
+                runs = [(k, v) for k in (kinds if n % 2 == 0 else kinds[::-1])
+                        for v in variants[n % len(variants):] + variants[:n % len(variants)]]
+                for kind, variant in runs:
                     for c in part:
                         g.check()
                         load, before = os.getloadavg()[0], g.cgroup()
-                        r = turn(speech, kind, c, sound[c["clip"]], g.model)
+                        r = turn(speech, kind, c, sound[c["clip"]], g.model, variant)
                         after = g.cgroup()
                         emit("turn", block=n, config=config, load1=load, available_mb=meminfo("MemAvailable") >> 10,
                              guest_refaults=after["refault_file"] - before["refault_file"], guest_mb=after["memory_mb"],
                              guest_cpu_s=after["cpu_s"] - before["cpu_s"], **r)
-                        print(n, config, kind, c["speaker"], *(f"{k}={r[k]:.2f}" for k in
+                        print(n, config, kind, variant, c["speaker"], *(f"{k}={r[k]:.2f}" for k in
                               ("endpoint", "asr_done", "first_token", "first_phrase", "first_audio") if k in r),
                               r.get("error", ""), r.get("heard"), "->", r.get("answer"), flush=True)
             finally:
