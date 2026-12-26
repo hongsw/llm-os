@@ -11,7 +11,7 @@ from phrases import percentile
 from report import NAMES, STAGES, pair, stage
 
 ORDER = ["base", "short", "quiet", "both"]
-LABEL = {"base": "기준(침묵 0.5초, 첫 구절 그대로)", "short": "짧은 첫 구절", "quiet": "침묵 0.3초", "both": "둘 다"}
+LABEL = {"base": "침묵 0.5초(이전 기본)", "short": "짧은 첫 구절", "quiet": "침묵 0.3초(지금 기본)", "both": "둘 다"}
 
 
 def main():

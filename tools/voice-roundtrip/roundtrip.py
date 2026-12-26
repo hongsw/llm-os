@@ -29,7 +29,7 @@ PORT = 18181
 MIN_AVAILABLE_KB = 4_000_000     # stop our guest long before earlyoom (10%) looks for a victim
 SPARE_GB = 2                     # host memory to leave beside a guest, with the speech models already loaded
 MAX_TOKENS = 96
-SILENCE = 0.5                    # seconds of quiet that end a turn
+SILENCE = 0.3                    # seconds of quiet that end a turn (0.5 until 2026-12-26)
 SYSTEM = "당신은 음성 비서입니다. 한국어로 한두 문장으로 짧게, 말하듯이 답하세요. 목록, 기호, 이모지는 쓰지 마세요."
 CONFIGS = {
     # name: (guest GB, vCPUs, volume, kernel arguments, model name in the request)
@@ -39,11 +39,13 @@ CONFIGS = {
 }
 VARIANTS = {
     # name: (seconds of quiet that end a turn, first phrase: break at a space after N characters, at a comma after M)
-    "base": (SILENCE, FIRST_WRAP, COMMA_MIN),
-    "short": (SILENCE, 6, 2),     # first phrase at the first comma or after about two words
-    "quiet": (0.3, FIRST_WRAP, COMMA_MIN),
-    "both": (0.3, 6, 2),
+    # The names are those of the 2026-12-25 run: "base" was the default then (0.5 s), "quiet" is the default now.
+    "base": (0.5, FIRST_WRAP, COMMA_MIN),
+    "short": (0.5, 6, 2),         # first phrase at the first comma or after about two words (option only)
+    "quiet": (SILENCE, FIRST_WRAP, COMMA_MIN),
+    "both": (SILENCE, 6, 2),
 }
+DEFAULT_VARIANT = "quiet"
 clock = time.perf_counter
 
 
@@ -221,7 +223,7 @@ def chat(text, model, on_piece):
         c.close()
 
 
-def turn(speech, kind, clip, a, model, variant="base"):
+def turn(speech, kind, clip, a, model, variant=DEFAULT_VARIANT):
     silence, first_wrap, comma_min = VARIANTS[variant]
     said, over, heard, early = listen(a, float(clip["speech_end"]), speech.vads[silence])
     r = {"clip": clip["clip"], "speaker": clip["speaker"], "asr": kind, "variant": variant, "early_endpoints": early}
@@ -291,7 +293,7 @@ def main():
     ap.add_argument("--blocks", type=int, default=5)
     ap.add_argument("--configs", default=",".join(CONFIGS))
     ap.add_argument("--asr", default="cpu,gpu")
-    ap.add_argument("--variants", default="base")
+    ap.add_argument("--variants", default=DEFAULT_VARIANT)
     o = ap.parse_args()
     signal.signal(signal.SIGTERM, lambda *_: sys.exit("terminated"))   # so that the guest is stopped too
     work = o.work.resolve()
