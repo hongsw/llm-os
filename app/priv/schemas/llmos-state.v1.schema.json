@@ -42,14 +42,15 @@
       "pattern": "^[0-9a-f]{64}$"
     },
     "auditEntry": {
-      "description": "An entry exactly as GET /v1/llmos/audit serves it (AuditEntry in specs/openapi/llmos.v1.yaml). `kv_compressed` (draft with llmos-pressure v1, docs/memory-pressure.ko.md): the Engine dropped or compressed KV of a running turn under a pressure directive; written before the KV is dropped, and never on a tool turn or a turn awaiting approval.",
+      "description": "An entry exactly as GET /v1/llmos/audit serves it (AuditEntry in specs/openapi/llmos.v1.yaml). `kv_compressed` (draft with llmos-pressure v1, docs/memory-pressure.ko.md): the Engine dropped or compressed KV of a running turn under a pressure directive; written before the KV is dropped, and never on a tool turn or a turn awaiting approval. `setup` (draft, docs/setup-approval.ko.md): where conversations are answered changed (backend, upstream address, upstream key); written before the change, and never with the key itself.",
       "type": "object",
       "required": ["seq", "at", "change"],
       "properties": {
         "seq": { "type": "integer", "minimum": 1 },
         "at": { "type": "integer" },
-        "change": { "enum": ["set", "revert", "external_verdict", "boot", "kv_compressed"] },
-        "kv": { "$ref": "#/$defs/kvCompressed" }
+        "change": { "enum": ["set", "revert", "external_verdict", "boot", "kv_compressed", "setup"] },
+        "kv": { "$ref": "#/$defs/kvCompressed" },
+        "setup": { "$ref": "#/$defs/setupChange" }
       },
       "if": {
         "properties": { "change": { "const": "kv_compressed" } }
@@ -59,7 +60,82 @@
       },
       "else": {
         "not": { "required": ["kv"] }
-      }
+      },
+      "allOf": [
+        {
+          "if": {
+            "properties": { "change": { "const": "setup" } }
+          },
+          "then": {
+            "required": ["setup"]
+          },
+          "else": {
+            "not": { "required": ["setup"] }
+          }
+        },
+        {
+          "if": {
+            "required": ["setup"],
+            "properties": {
+              "setup": {
+                "required": ["authorized_by"],
+                "properties": { "authorized_by": { "const": "admin" } }
+              }
+            }
+          },
+          "then": {
+            "required": ["admin"]
+          }
+        }
+      ]
+    },
+    "setupChange": {
+      "description": "What a `setup` entry records (AuditEntry.setup in specs/openapi/llmos.v1.yaml).",
+      "type": "object",
+      "required": ["before", "after", "key_replaced", "authorized_by"],
+      "properties": {
+        "before": { "$ref": "#/$defs/destination" },
+        "after": { "$ref": "#/$defs/destination" },
+        "key_replaced": {
+          "description": "The change brought a new upstream key, also when one was set before.",
+          "type": "boolean"
+        },
+        "authorized_by": { "enum": ["first_setup", "console", "admin", "local", "boot_config"] }
+      },
+      "if": {
+        "properties": { "authorized_by": { "const": "local" } }
+      },
+      "then": {
+        "properties": {
+          "after": { "properties": { "backend": { "const": "builtin" } } }
+        }
+      },
+      "additionalProperties": false
+    },
+    "destination": {
+      "description": "Where conversations are answered. The key is only ever `set` or `unset`: no value, no part of it, no hash of it.",
+      "type": "object",
+      "required": ["backend", "api_key"],
+      "properties": {
+        "backend": { "enum": ["builtin", "gateway"] },
+        "upstream": {
+          "description": "The upstream's base URL, without user name, password, query or fragment.",
+          "type": "string",
+          "pattern": "^https?://[^/?#@\\s]+(/[^?#\\s]*)?$"
+        },
+        "api_key": { "enum": ["set", "unset"] }
+      },
+      "if": {
+        "properties": { "backend": { "const": "gateway" } }
+      },
+      "then": {
+        "required": ["upstream"]
+      },
+      "else": {
+        "not": { "required": ["upstream"] },
+        "properties": { "api_key": { "const": "unset" } }
+      },
+      "additionalProperties": false
     },
     "kvCompressed": {
       "description": "What a `kv_compressed` entry records (AuditEntry.kv in specs/openapi/llmos.v1.yaml).",
