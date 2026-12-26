@@ -1,7 +1,9 @@
 #!/bin/sh
 # Model-checks Approval.tla (docs/formal/approval.md), Task.tla (the task
-# instruction draft, docs/task-judge.ko.md) and Pressure.tla (the memory
-# pressure draft, docs/memory-pressure.ko.md) with TLC.
+# instruction draft, docs/task-judge.ko.md), Pressure.tla (the memory
+# pressure draft, docs/memory-pressure.ko.md) and Setup.tla (the backend
+# choice draft, docs/setup-approval.ko.md; its four naive designs must fail)
+# with TLC.
 #   specs/tla/check.sh          the code now (2 and 3 conversations, one
 #                               reboot), the old behaviours and the token
 #                               checks turned off one at a time, which must
@@ -55,5 +57,10 @@ run OldNoPersist BudgetAcrossReboots Task || status=1
 run Pressure ok Pressure || status=1
 run OldCheckAtReceipt NoCompressOnToolTurn Pressure || status=1
 run OldSilentCompress EveryCompressionAudited Pressure || status=1
+run Setup ok Setup || status=1
+run OldSetupNoToken Authorized Setup || status=1
+run OldSetupAuditLater NeverAheadOfAudit Setup || status=1
+run OldSetupKeepKey KeyStaysHome Setup || status=1
+run OldSetupKeyFirst KeyStaysHome Setup || status=1
 if [ "${1:-}" = --full ]; then run ApprovalFull ok || status=1; fi
 exit $status
