@@ -13,7 +13,7 @@
 
 구성: Bandit + Plug(`LlmOs.Router`) → `LlmOs.Engine`(GenServer, 요청 큐, 한 번에 하나 생성) → Rust NIF. 채팅 템플릿은 ChatML(`LlmOs.ChatTemplate`)이고 사용자 입력에 든 `<|im_start|>`, `<|im_end|>`는 걸러 낸다. HTTP 연결이 끊기면 요청 프로세스가 죽고 엔진이 생성을 취소한다. 서버는 상태가 없다. 클라이언트가 매번 전체 `messages`를 보내고, 엔진이 직전 프롬프트와 공통인 앞부분의 KV 캐시를 재사용하므로 턴이 늘어도 새로 처리하는 것은 추가된 토큰뿐이다.
 
-기본값에서는 인증이 없다. `llmos.api_key=...` 또는 데이터 볼륨의 `/data/llmos/api_key`(한 줄, cmdline 값 우선)를 설정하면 모든 `/v1/*`에 `Authorization: Bearer ...`가 필요하다. 키는 저장소나 로그에 넣지 않는다. TLS는 이 이미지의 범위 밖이다. 외부에 열 때는 TLS 종료와 rate limit을 하는 Caddy/nginx 같은 reverse proxy 뒤에 두고, proxy가 API key를 보관하도록 한다.
+기본값에서는 인증이 없다. `llmos.api_key=...` 또는 데이터 볼륨의 `/data/llmos/api_key`(한 줄, cmdline 값 우선)를 설정하면 모든 `/v1/*`에 `Authorization: Bearer ...`가 필요하다. `llmos.api_key_auto=1`이면 키를 받지 못한 기계가 스스로 만들어 자기 화면에만 보여 준다([first-boot-key](../first-boot-key.ko.md)). 키는 저장소나 로그에 넣지 않는다. TLS는 이 이미지의 범위 밖이다. 외부에 열 때는 TLS 종료와 rate limit을 하는 Caddy/nginx 같은 reverse proxy 뒤에 두고, proxy가 API key를 보관하도록 한다.
 
 ## 측정: Qwen2.5-7B-Instruct Q4_K_M, Asterinas, 게스트 10 GB, 6 vCPU
 

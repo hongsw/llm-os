@@ -1087,10 +1087,8 @@ defmodule LlmOs.Router do
 
   # ---------------------------------------------------------------- helpers
 
-  # `llmos.api_key=` wins over a file on the data volume.  The image ships
-  # without either, so local QEMU use remains open by default.  A one-line
-  # `/data/llmos/api_key` file is convenient when the cmdline is visible in
-  # QEMU logs or process listings.
+  # Which key, and whether there is one: LlmOs.ApiKey. The image ships without
+  # any, so local QEMU use remains open by default.
   # The screen's Unix socket (LlmOs.Display.Local) is not the network.
   defp api_key(%{private: %{llmos_local: true}} = conn, _opts), do: conn
 
@@ -1099,26 +1097,34 @@ defmodule LlmOs.Router do
       String.starts_with?(conn.request_path, "/v1/") or
         String.starts_with?(conn.request_path, "/apps/")
 
-    case {guarded?, configured_api_key()} do
-      {true, key} when is_binary(key) ->
-        if bearer_key?(Plug.Conn.get_req_header(conn, "authorization"), key) do
-          conn
-        else
-          conn
-          |> put_resp_header("www-authenticate", "Bearer")
-          |> error(401, "missing or invalid bearer token", "authentication_error")
-          |> halt()
-        end
+    required = if guarded?, do: LlmOs.ApiKey.required(), else: :open
+    refused = put_resp_header(conn, "www-authenticate", "Bearer")
 
-      _ ->
+    case required do
+      {:key, key} ->
+        if bearer_key?(Plug.Conn.get_req_header(conn, "authorization"), key),
+          do: conn,
+          else:
+            refused
+            |> error(401, "missing or invalid bearer token", "authentication_error")
+            |> halt()
+
+      :unavailable ->
+        refused
+        |> error(
+          401,
+          "this machine could not make its API key; see its own screen",
+          "authentication_error",
+          "api_key_unavailable"
+        )
+        |> halt()
+
+      :open ->
         conn
     end
   end
 
   defp local?(conn), do: conn.private[:llmos_local] == true
-
-  defp configured_api_key,
-    do: secret("llmos.api_key", "llmos.api_key_file", "/data/llmos/api_key")
 
   # A secret from the command line, else from a one-line file.
   defp secret(param, file_param, default_path) do

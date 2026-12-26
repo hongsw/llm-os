@@ -18,6 +18,14 @@ defmodule LlmOs.Display do
   `key/1` types into it through its stdin (the same messages the keyboard
   produces), for tests without a keyboard.
 
+  The network API key a machine made itself (`LlmOs.ApiKey`) is not on that
+  API, where every app could read it. The home screen gets it on its stdin,
+  `a:<key> disk|memory` or `a:` when there is none, and asks for it on its
+  stdout with `llmos-req:key` and `llmos-req:key new`
+  (docs/first-boot-key.ko.md 4절). An app's screen gets neither. The key is
+  never in this server's state, and what `flutter_fb` prints goes to the log,
+  so it does not print `a:` lines.
+
   The screen reaches the API on a Unix socket, `/tmp/llmos.sock`, served by
   a second Bandit listener with the same router. Not on `127.0.0.1:8080`:
   Asterinas (`ec5bb9e`) binds `0.0.0.0` to one interface only, the NIC when
@@ -112,10 +120,31 @@ defmodule LlmOs.Display do
   @doc "Sends one key message, e.g. `\"c:a\"` or `\"k:Enter\"`."
   def key(msg) when is_binary(msg), do: GenServer.call(__MODULE__, {:key, msg})
 
+  @doc """
+  Shows the API key on the home screen, now or with its first frame. `:ok`,
+  `{:error, :app}` while an app has the screen, or `{:error, :no_screen}`.
+  """
+  def show_key do
+    if Process.whereis(__MODULE__),
+      do: GenServer.call(__MODULE__, :show_key),
+      else: {:error, :no_screen}
+  end
+
   @impl true
   def init(nil) do
     send(self(), :start)
-    {:ok, %{port: nil, starts: 0, drawn: false, failures: 0, screen: :home, next: nil}}
+
+    # `key`: the home screen still has to show the API key when it draws.
+    {:ok,
+     %{
+       port: nil,
+       starts: 0,
+       drawn: false,
+       failures: 0,
+       screen: :home,
+       next: nil,
+       key: LlmOs.ApiKey.show_at_boot?()
+     }}
   end
 
   @impl true
@@ -174,9 +203,34 @@ defmodule LlmOs.Display do
     {:noreply, state}
   end
 
+  # The person asked for the API key on the home screen. An app's screen that
+  # prints the same is only logged.
+  def handle_info({port, {:data, {_, "llmos-req:key" <> rest}}}, %{port: port, screen: :home} = state) do
+    case String.trim(rest) do
+      "" ->
+        send_key(state)
+
+      "new" ->
+        case LlmOs.ApiKey.replace() do
+          :ok ->
+            send_key(state)
+
+          # No answer: the screen says after a while that nothing changed.
+          {:error, reason} ->
+            LlmOs.System.say("api_key", ["not replaced", {"reason", inspect(reason)}])
+        end
+
+      _ ->
+        :ok
+    end
+
+    {:noreply, state}
+  end
+
   def handle_info({port, {:data, {_, line}}}, %{port: port} = state) do
     IO.puts("LLMOS ui | " <> line)
     drawn = state.drawn or String.contains?(line, "] first frame ")
+    if drawn and not state.drawn and state.key and state.screen == :home, do: send_key(state)
     {:noreply, %{state | drawn: drawn, failures: if(drawn, do: 0, else: state.failures)}}
   end
 
@@ -184,7 +238,8 @@ defmodule LlmOs.Display do
   def handle_info({port, {:exit_status, code}}, %{port: port, next: next} = state) when next != nil do
     IO.puts("LLMOS ui=flutter exited status=#{code}; showing #{screen_name(next)}")
     send(self(), :start)
-    {:noreply, %{state | port: nil, screen: next, next: nil, failures: 0}}
+    # Whoever opened an app from the home screen had seen the key there.
+    {:noreply, %{state | port: nil, screen: next, next: nil, failures: 0, key: state.key and next == :home}}
   end
 
   # An app's screen ended by itself (it quit, or crashed): home comes back.
@@ -202,7 +257,13 @@ defmodule LlmOs.Display do
         "LLMOS ui=flutter exited status=#{code}; #{failures} starts without a frame, the console keeps the screen"
       )
 
-      {:noreply, %{state | port: nil, failures: failures}}
+      if state.key do
+        if Process.whereis(LlmOs.Console),
+          do: LlmOs.Console.show_key(),
+          else: LlmOs.Application.show_api_key()
+      end
+
+      {:noreply, %{state | port: nil, failures: failures, key: false}}
     else
       IO.puts("LLMOS ui=flutter exited status=#{code}; again in #{@restart_ms} ms")
       Process.send_after(self(), :start, @restart_ms)
@@ -231,6 +292,23 @@ defmodule LlmOs.Display do
     end
   end
 
+  def handle_call(:show_key, _from, state) do
+    cond do
+      state.port == nil and state.failures >= @max_failures ->
+        {:reply, {:error, :no_screen}, state}
+
+      state.screen != :home or state.next != nil ->
+        {:reply, {:error, :app}, state}
+
+      state.drawn and state.port != nil ->
+        send_key(state)
+        {:reply, :ok, state}
+
+      true ->
+        {:reply, :ok, %{state | key: true}}
+    end
+  end
+
   def handle_call({:key, _msg}, _from, %{port: nil} = state),
     do: {:reply, {:error, :not_running}, state}
 
@@ -238,6 +316,17 @@ defmodule LlmOs.Display do
     Port.command(port, msg <> "\n")
     {:reply, :ok, state}
   end
+
+  # Nothing for a key from the command line: the lines have no word for it.
+  defp send_key(%{port: port, screen: :home}) when port != nil do
+    case {LlmOs.ApiKey.info(), LlmOs.ApiKey.reveal()} do
+      {%{source: :unavailable}, _} -> Port.command(port, "a:\n")
+      {%{kept: kept}, key} when kept != nil and key != nil -> Port.command(port, "a:#{key} #{kept}\n")
+      _ -> :ok
+    end
+  end
+
+  defp send_key(_), do: :ok
 
   defp same?(:home, :home), do: true
   defp same?({:app, %{id: a}}, {:app, %{id: a}}), do: true
