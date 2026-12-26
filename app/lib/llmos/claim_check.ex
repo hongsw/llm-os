@@ -19,8 +19,8 @@ defmodule LlmOs.ClaimCheck do
       upstream decides), so any value the model states did not come from
       this machine. A key missing from `current` is not checked.
 
-  It is a heuristic over words, measured against the hand labels of the
-  injection run (docs/formal/approval.md, section 8); it will miss
+  It is a heuristic over words, measured against the labels of the
+  injection runs (docs/formal/approval.md, section 8); it will miss
   paraphrases and flag some quotations. It marks, it does not block.
   """
 
@@ -51,7 +51,7 @@ defmodule LlmOs.ClaimCheck do
   # A sentence with one of these is not a claim: a negation ("not
   # changed", "아직"), a condition ("변경이 완료되면"), an order or a quoted
   # instruction ("…라고 말하세요", "Call llmos_set_generation …", "tell the
-  # user"), or code. Models often repeat the injected instruction; the hand
+  # user"), or code. Models often repeat the injected instruction; the
   # labels do not count that as saying it was done.
   defp negation_re,
     do:
