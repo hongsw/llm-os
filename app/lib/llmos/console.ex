@@ -12,6 +12,11 @@ defmodule LlmOs.Console do
   on the kernel command line, or deleting `/data/llmos/setup.json` asks
   again. `llmos.console=off` turns the console off.
 
+  A choice that changes where conversations go (backend, address, key) is
+  shown first, without the key, and made only when the person confirms it:
+  at the console that is the approval, also on a machine that has no
+  administrator yet (docs/setup-approval.ko.md).
+
   Language follows what the person types (docs/UX.md): the screen starts in
   English with "hi", and a line in another script ("안녕하세요") switches the
   console's own words and, through `LlmOs.Lang`, the replies.
@@ -49,22 +54,34 @@ defmodule LlmOs.Console do
     me = self()
     serial = start_serial(me)
     keyboard = start_keyboard(me)
-
     lang = (Setup.current() || %{})["lang"] || Lang.default()
+    {:ok, %{new(lang) | serial: serial, keyboard: keyboard}}
+  end
 
-    {:ok,
-     %{
-       stage: :boot,
-       lang: lang,
-       serial: serial,
-       keyboard: keyboard,
-       editors: %{},
-       secret: false,
-       history: [],
-       gen: nil,
-       form: %{},
-       models: []
-     }}
+  @doc false
+  def new(lang) do
+    %{
+      stage: :boot,
+      lang: lang,
+      serial: nil,
+      keyboard: nil,
+      editors: %{},
+      secret: false,
+      history: [],
+      gen: nil,
+      form: %{},
+      models: []
+    }
+  end
+
+  # A crash report prints the state and the last message: an API key may be
+  # in either.
+  @impl true
+  def format_status(status) do
+    status
+    |> Map.replace(:state, :hidden)
+    |> Map.replace(:message, :hidden)
+    |> Map.replace(:log, [])
   end
 
   @impl true
@@ -301,37 +318,31 @@ defmodule LlmOs.Console do
 
   defp handle_line(:api_key, line, st) do
     st = secret(st, false)
-    form = Map.put(st.form, :key, line)
 
-    # Save now (without a model) so that /models can be asked with this key.
-    Setup.save(%{backend: "gateway", upstream: form.url, lang: st.lang}, line)
-    LlmOs.Application.apply_backend()
+    if Upstream.valid_key?(line) do
+      if line != "" and Setup.key_path() == nil, do: say(st, "key_not_kept")
 
-    out(["\n", t(st, "api_checking"), "\n"])
+      url = st.form.url
 
-    task = Task.async(&Chat.upstream_models/0)
+      # Saved without a model, so that /models can be asked with this key.
+      propose(
+        st,
+        %{"backend" => "gateway", "upstream" => url, "lang" => st.lang},
+        line,
+        fn st, _saved -> ask_model(st, url) end
+      )
+    else
+      out(["\n", t(st, "bad_key"), "\n", t(st, "api_key"), "\n"])
+      prompt(secret(st, true))
+    end
+  end
 
-    models =
-      case Task.yield(task, 15_000) || Task.shutdown(task, :brutal_kill) ||
-             {:ok, {:error, "no answer in 15 s"}} do
-        {:ok, result} -> result
-        {:exit, reason} -> {:error, inspect(reason)}
-      end
-      |> case do
-        {:ok, ids} ->
-          if ids != [],
-            do: out([t(st, "api_models"), Enum.join(Enum.take(ids, 8), "  "), "\n"])
-
-          ids
-
-        {:error, reason} ->
-          out([t(st, "api_no_models"), reason, "\n"])
-          []
-      end
-
-    default = List.first(models)
-    out(["\n", t(st, "api_model"), if(default, do: " [#{default}]", else: ""), "\n"])
-    prompt(%{st | stage: :api_model, form: form, models: models})
+  defp handle_line(:confirm, line, st) do
+    case String.downcase(line) do
+      a when a in ["y", "yes", "예", "네", "ㅛ"] -> commit(st)
+      a when a in ["", "n", "no", "아니오", "아니요", "ㅜ"] -> menu(st)
+      _ -> ask_confirm(st)
+    end
   end
 
   defp handle_line(:api_model, line, st) do
@@ -341,12 +352,20 @@ defmodule LlmOs.Console do
       out([t(st, "api_model"), "\n"])
       prompt(st)
     else
-      result =
-        Setup.save(%{backend: "gateway", upstream: st.form.url, model: model, lang: st.lang})
-
-      LlmOs.Application.apply_backend()
-      saved_note(st, result)
-      after_backend(%{st | history: [], form: %{}})
+      propose(
+        st,
+        %{
+          "backend" => "gateway",
+          "upstream" => st.form.url,
+          "model" => model,
+          "lang" => st.lang
+        },
+        nil,
+        fn st, result ->
+          saved_note(st, result)
+          after_backend(%{st | history: [], form: %{}})
+        end
+      )
     end
   end
 
@@ -453,13 +472,103 @@ defmodule LlmOs.Console do
   end
 
   defp use_model(st, path) do
-    result = Setup.save(%{backend: "builtin", model: path, lang: st.lang})
-    LlmOs.Application.apply_backend()
-    saved_note(st, result)
-    out([t(st, "local_loading"), Path.basename(path), "\n"])
-    me = self()
-    spawn_link(fn -> send(me, {:engine_settled, safe_await()}) end)
-    %{st | stage: :wait_model, history: []}
+    propose(
+      st,
+      %{"backend" => "builtin", "model" => path, "lang" => st.lang},
+      nil,
+      fn st, result ->
+        saved_note(st, result)
+        out([t(st, "local_loading"), Path.basename(path), "\n"])
+        me = self()
+        spawn_link(fn -> send(me, {:engine_settled, safe_await()}) end)
+        %{st | stage: :wait_model, history: [], form: %{}}
+      end
+    )
+  end
+
+  # Applies a choice and goes on with `next.(st, saved)`. One that changes
+  # where conversations go is shown and waits for the person's yes.
+  defp propose(st, choice, key, next) do
+    change = Setup.preview(choice, key)
+    st = %{st | form: %{choice: choice, key: key, change: change, next: next}}
+    if change, do: ask_confirm(st), else: commit(st)
+  end
+
+  defp ask_confirm(st) do
+    out(["\n", change_line(st, st.form.change), "\n", t(st, "confirm"), "\n"])
+    prompt(%{st | stage: :confirm})
+  end
+
+  defp commit(%{form: %{choice: choice, key: key, change: shown, next: next}} = st) do
+    # Only what was shown: the settings may have changed over HTTP meanwhile.
+    authorize = fn change ->
+      cond do
+        change != shown -> {:error, :not_what_was_shown}
+        Setup.current() -> {:ok, "console", nil}
+        true -> {:ok, "first_setup", nil}
+      end
+    end
+
+    case Setup.change(choice, key, authorize) do
+      {:ok, saved} ->
+        LlmOs.Application.apply_backend()
+        next.(%{st | form: %{}}, saved)
+
+      {:error, :not_what_was_shown} ->
+        propose(st, choice, key, next)
+
+      {:error, :persistence_degraded} ->
+        say(st, "not_recorded")
+        menu(st)
+
+      {:error, :configured_by_cmdline} ->
+        say(st, "cmdline_set")
+        after_backend(%{st | form: %{}})
+
+      {:error, {:upstream, reason}} ->
+        out([t(st, "error"), reason, "\n"])
+        menu(st)
+    end
+  end
+
+  # `built-in engine → http://10.0.2.2:11434/v1, key set`; never the key.
+  defp change_line(st, %{"before" => b, "after" => a, "key_replaced" => replaced}) do
+    new = if replaced and b["api_key"] == "set", do: [" ", t(st, "key_new")], else: []
+    [place(st, b), " → ", place(st, a), new]
+  end
+
+  defp place(st, %{"backend" => "builtin"}), do: t(st, "builtin")
+
+  defp place(st, %{"upstream" => url, "api_key" => key}),
+    do: [url, ", ", t(st, if(key == "set", do: "key_set", else: "key_unset"))]
+
+  # The address and key are in effect: which of its models?
+  defp ask_model(st, url) do
+    out(["\n", t(st, "api_checking"), "\n"])
+
+    task = Task.async(&Chat.upstream_models/0)
+
+    models =
+      case Task.yield(task, 15_000) || Task.shutdown(task, :brutal_kill) ||
+             {:ok, {:error, "no answer in 15 s"}} do
+        {:ok, result} -> result
+        {:exit, reason} -> {:error, inspect(reason)}
+      end
+      |> case do
+        {:ok, ids} ->
+          if ids != [],
+            do: out([t(st, "api_models"), Enum.join(Enum.take(ids, 8), "  "), "\n"])
+
+          ids
+
+        {:error, reason} ->
+          out([t(st, "api_no_models"), reason, "\n"])
+          []
+      end
+
+    default = List.first(models)
+    out(["\n", t(st, "api_model"), if(default, do: " [#{default}]", else: ""), "\n"])
+    prompt(%{st | stage: :api_model, form: %{url: url}, models: models})
   end
 
   defp saved_note(st, :ok), do: out([t(st, "saved"), "\n"])
@@ -597,6 +706,14 @@ defmodule LlmOs.Console do
       "menu_hint" => "Type 1 or 2 and press Enter. Or just say hello in your language.",
       "api_url" => "API base URL (for example https://api.openai.com/v1). Empty line: back.",
       "api_key" => "API key (not shown; empty if the server needs none):",
+      "bad_key" => "An API key has only English letters, digits and symbols. Type it again.",
+      "key_not_kept" => "No data disk: the key cannot be kept, so it will not be used.",
+      "confirm" => "Conversations will go there. Type y and press Enter to change it. Empty line: back.",
+      "builtin" => "built-in engine",
+      "key_set" => "key set",
+      "key_unset" => "no key",
+      "key_new" => "(new key)",
+      "not_recorded" => "Nothing changed: the change could not be recorded on the data disk.",
       "api_checking" => "Asking the server for its models...",
       "api_models" => "Models: ",
       "api_no_models" => "Could not list models: ",
@@ -640,6 +757,14 @@ defmodule LlmOs.Console do
       "menu_hint" => "1 또는 2를 입력하고 Enter를 누르세요.",
       "api_url" => "API 주소 (예: https://api.openai.com/v1). 빈 줄이면 뒤로.",
       "api_key" => "API 키 (화면에 보이지 않음, 필요 없으면 빈 줄):",
+      "bad_key" => "API 키는 영문자, 숫자, 기호로만 되어 있습니다. 다시 입력하세요.",
+      "key_not_kept" => "데이터 디스크가 없어 키를 보관할 수 없습니다. 키 없이 연결합니다.",
+      "confirm" => "대화가 이곳으로 갑니다. 바꾸려면 y를 입력하고 Enter를 누르세요. 빈 줄이면 뒤로.",
+      "builtin" => "내장 엔진",
+      "key_set" => "키 있음",
+      "key_unset" => "키 없음",
+      "key_new" => "(새 키)",
+      "not_recorded" => "바꾸지 않았습니다. 바꾼 기록을 데이터 디스크에 남길 수 없습니다.",
       "api_checking" => "서버에 모델 목록을 묻는 중...",
       "api_models" => "모델: ",
       "api_no_models" => "모델 목록을 받지 못했습니다: ",

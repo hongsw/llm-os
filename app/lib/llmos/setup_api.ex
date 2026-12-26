@@ -18,18 +18,22 @@ defmodule LlmOs.SetupApi do
         Every form takes an optional "tz" (one of `timezones[].id`).
         200 {"saved": bool, "applies": "now", "current": {...}}
         400 bad field, or an api_key with no data volume to keep it in
-        403 asked over the network without the admin token
+        403 no admin token where one is needed (below)
         409 the kernel command line chooses the backend (not for the tz-only form)
+        503 the change could not be written to the audit log; nothing changed
 
   The API key never comes back. A change applies at once
   (`LlmOs.Application.apply_backend/0`); `saved` is false when there is no
   data volume and the choice lasts for this boot only.
 
-  Changing the upstream URL and key is allowed from the screen's Unix socket
-  (`LlmOs.Display.Local`), or over the network with the admin token in
-  `x-llmos-admin-token` (a signed token with scope `setup`, or the shared
-  secret during the transition: docs/admin-token.ko.md; none set means
-  network requests get 403), so an open port cannot redirect the machine.
+  Who may (docs/setup-approval.ko.md): over the network everything needs the
+  admin token in `x-llmos-admin-token` (a signed token with scope `setup`, or
+  the shared secret during the transition: docs/admin-token.ko.md). The
+  local listeners (`LlmOs.Display.Local`) need it for a new gateway address
+  or key; going back to the built-in engine, and changes of only the model,
+  the language or the time zone, need none there. Every change of the
+  destination is a `setup` audit entry, written before the change. A key
+  stays only with the address it was entered for.
   """
   import Plug.Conn
 
@@ -71,19 +75,41 @@ defmodule LlmOs.SetupApi do
     with :ok <- allowed(conn, remote_ok),
          :ok <- not_cmdline(),
          {:ok, choice, api_key} <- validate(body),
-         :ok <- key_storable(api_key) do
-      saved =
-        case Setup.save(choice, api_key) do
-          :ok -> true
-          {:error, _} -> false
-        end
-
+         :ok <- key_storable(api_key),
+         {:ok, result} <- Setup.change(choice, api_key, &authorize(conn, remote_ok, &1)) do
       apply_backend()
-      json(conn, 200, %{saved: saved, applies: "now", current: public(Setup.current(), Setup.tz())})
+
+      json(conn, 200, %{
+        saved: result == :ok,
+        applies: "now",
+        current: public(Setup.current(), Setup.tz())
+      })
     else
+      {:error, reason} -> refused(conn, reason)
       {code, msg, type} -> error(conn, code, msg, type)
       {status, msg, type, code} -> json(conn, status, %{error: %{message: msg, type: type, code: code}})
     end
+  end
+
+  # A change of the destination: the token, or, on this machine only, the way
+  # back to the built-in engine.
+  defp authorize(_conn, {:ok, info}, _change), do: {:ok, "admin", info}
+
+  defp authorize(%{private: %{llmos_local: true}}, _, %{"after" => %{"backend" => "builtin"}}),
+    do: {:ok, "local", nil}
+
+  defp authorize(_conn, {:error, status, msg, type, code}, _change),
+    do: {:error, {status, msg, type, code}}
+
+  defp refused(conn, {status, msg, type, code}),
+    do: json(conn, status, %{error: %{message: msg, type: type, code: code}})
+
+  defp refused(conn, :persistence_degraded),
+    do: error(conn, 503, LlmOs.Task.persistence_msg(), "persistence_degraded")
+
+  defp refused(conn, :configured_by_cmdline) do
+    {code, msg, type} = by_cmdline()
+    error(conn, code, msg, type)
   end
 
   @doc false
@@ -92,7 +118,7 @@ defmodule LlmOs.SetupApi do
          {:ok, model} <- opt_string(b, "model"),
          {:ok, lang} <- lang(b["lang"]),
          {:ok, tz} <- tz(b["tz"]),
-         {:ok, key} <- opt_string(b, "api_key") do
+         {:ok, key} <- key(b) do
       {:ok,
        compact(%{
          "backend" => "gateway",
@@ -127,10 +153,11 @@ defmodule LlmOs.SetupApi do
   defp allowed(_conn, {:error, status, msg, type, code}), do: {status, msg, type, code}
 
   defp not_cmdline do
-    if Setup.cmdline_configured?(),
-      do: {409, "the kernel command line chooses the backend", "configured_by_cmdline"},
-      else: :ok
+    if Setup.cmdline_configured?(), do: by_cmdline(), else: :ok
   end
+
+  defp by_cmdline,
+    do: {409, "the kernel command line chooses the backend", "configured_by_cmdline"}
 
   # Without a data volume the key could not be read back (LlmOs.Upstream reads
   # it from the file), so refuse rather than drop it silently.
@@ -147,17 +174,32 @@ defmodule LlmOs.SetupApi do
     :ok
   end
 
+  # The address is shown in the audit log, so it may carry no secret.
   defp url(u) when is_binary(u) do
-    case URI.parse(u) do
-      %URI{scheme: s, host: h} when s in ["http", "https"] and is_binary(h) and h != "" ->
-        {:ok, u}
-
-      _ ->
-        bad("upstream must be an http:// or https:// URL")
+    case LlmOs.Upstream.parse_url(u) do
+      {:ok, _} -> {:ok, u}
+      {:error, _} -> bad_url()
     end
   end
 
-  defp url(_), do: bad("upstream must be an http:// or https:// URL")
+  defp url(_), do: bad_url()
+
+  defp bad_url,
+    do:
+      bad(
+        "upstream must be an http:// or https:// URL without user name, password, query or fragment"
+      )
+
+  # Never quoted in an error.
+  defp key(b) do
+    with {:ok, k} when is_binary(k) <- opt_string(b, "api_key") do
+      trimmed = String.trim(k)
+
+      if LlmOs.Upstream.valid_key?(trimmed) and (trimmed != "" or k == ""),
+        do: {:ok, trimmed},
+        else: bad("api_key must be printable ASCII")
+    end
+  end
 
   defp builtin_model(nil), do: {:ok, nil}
 

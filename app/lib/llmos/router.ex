@@ -16,7 +16,8 @@ defmodule LlmOs.Router do
       POST /v1/llmos/tasks/:id/hand_in  the agent asks the judge to check
       POST /v1/llmos/tasks/:id/external_verdict  an external judge's results; admin token, local too
       GET  /v1/llmos/setup         the backend choice (LlmOs.SetupApi)
-      POST /v1/llmos/setup         change it; local socket or admin token
+      POST /v1/llmos/setup         change it; admin token (not on the local
+                                   socket, unless a new address or key)
       GET  /v1/llmos/apps          the apps on this machine (LlmOs.Apps)
       POST /v1/llmos/apps/:id/open show an app's screen (local only)
       POST /v1/llmos/screen/home   back to the home screen (local only)

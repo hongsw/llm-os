@@ -14,7 +14,7 @@
 | `llmos.upstream=http://10.0.2.2:11434/v1` | 업스트림 base URL. 경로가 없으면 `/v1`을 붙인다. QEMU user 네트워크에서 호스트는 `10.0.2.2` |
 | `llmos.upstream_model=...` | 요청에 `model`이 없을 때 채울 이름. 내장 채팅 페이지는 `model`을 보내지 않으므로 페이지를 쓰려면 필요하다 |
 | `llmos.upstream_api_key=...` | 업스트림 키. 명령줄은 QEMU 프로세스 목록에 보이므로 아래 파일을 권한다 |
-| `llmos.upstream_api_key_file=...` | 기본 `/data/llmos/upstream_api_key`(한 줄). 명령줄 값이 우선 |
+| `llmos.upstream_api_key_file=...` | 기본 `/data/llmos/upstream_api_key`(한 줄). 명령줄 값이 우선. 기본 파일은 저장된 선택이 없거나 저장된 주소가 같을 때만 쓴다([setup-approval](../setup-approval.ko.md) 9절) |
 | `llmos.upstream_timeout_ms=600000` | 업스트림이 아무것도 보내지 않을 때 기다리는 한도 |
 
 키는 이미지에 들어가지 않고 시리얼 로그에는 `upstream_key=set|none`만 찍힌다. 키 파일만 담은 볼륨은 `scripts/mkconfig-volume.sh`로 만든다.

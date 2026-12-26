@@ -255,6 +255,9 @@ def main():
         vm.wait(r"API 키 \(", 30, at)
         key_at = vm.mark()
         vm.serial(KEY + "\n")
+        # Where conversations will go, without the key; made on a yes only.
+        vm.wait(r"내장 엔진 → .*키 있음", 30, key_at)
+        vm.serial("y\n")
         vm.wait(r"모델 이름", 60, key_at)
         vm.serial("\n")
         vm.wait(r"대답하는 쪽", 60, key_at)

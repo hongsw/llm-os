@@ -177,12 +177,12 @@ flowchart TD
     SAVED -->|"없다 (또는 llmos.setup=1)"| FIRST["첫 화면"]
 
     FIRST --> WHO{"어느 화면?"}
-    WHO -->|"Flutter"| FPOST["POST /v1/llmos/setup<br/>Unix 소켓이라 토큰 없이 허가"]
-    WHO -->|"콘솔"| CPICK["1 API: URL, 키, 모델 선택<br/>2 내장: 데이터 디스크의 .gguf"]
+    WHO -->|"Flutter"| FPOST["POST /v1/llmos/setup<br/>내장 엔진이나 이미 저장된 주소는 토큰 없이"]
+    WHO -->|"콘솔"| CPICK["1 API: URL, 키, 확인(y), 모델 선택<br/>2 내장: 데이터 디스크의 .gguf"]
     FPOST --> SAVE
     CPICK --> SAVE
 
-    SAVE["LlmOs.Setup.save<br/>setup.json + upstream_api_key(0600), fsync"]
+    SAVE["LlmOs.Setup.change<br/>감사 줄 먼저, 옛 키 지움, setup.json, upstream_api_key(0600), 각각 fsync"]
     SAVE --> DISK{"데이터 볼륨이 있나?"}
     DISK -->|있다| PERSIST["다음 부팅에도 유지"]
     DISK -->|없다| VOLATILE["이번 부팅에만 적용<br/>(API 키는 파일로만 읽으므로 받지 않음)"]
@@ -195,7 +195,7 @@ flowchart TD
     APPLY -->|gateway| REMOTE["엔진 정지, 요청마다<br/>LlmOs.Upstream이 업스트림으로 전달"]
 ```
 
-네트워크에서 오는 `POST /v1/llmos/setup`은 admin token(`x-llmos-admin-token`, 도구 변경 승인과 같은 것)이 있어야 한다. 열린 포트로 업스트림 주소와 키를 바꾸지 못하게 하기 위해서다.
+네트워크에서 오는 `POST /v1/llmos/setup`은 admin token(`x-llmos-admin-token`, 도구 변경 승인과 같은 것)이 있어야 한다. 열린 포트로 업스트림 주소와 키를 바꾸지 못하게 하기 위해서다. 로컬 소켓에서도 새 주소나 키는 토큰이 필요하다([setup-approval](setup-approval.ko.md)).
 
 - 첫 화면, 저장 형식, `/setup`: [console.md](console.md#first-screen-and-the-saved-choice)
 - 게이트웨이 설정: `LlmOs.Upstream` 모듈 문서, [gates/gate5-gateway.md](gates/gate5-gateway.md)

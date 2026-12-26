@@ -59,17 +59,35 @@ defmodule LlmOs.SetupApiLiveTest do
     {:ok, dir: dir}
   end
 
+  # `llmos.admin_token=` on the command line, for changes that need it.
+  defp admin do
+    old = System.get_env("KERNEL_CMDLINE")
+    System.put_env("KERNEL_CMDLINE", "llmos.admin_token=adm")
+
+    on_exit(fn ->
+      if old, do: System.put_env("KERNEL_CMDLINE", old), else: System.delete_env("KERNEL_CMDLINE")
+    end)
+  end
+
   defp req(method, body \\ nil, local \\ true) do
     c =
       conn(method, "/v1/llmos/setup", body && JSON.encode!(body))
       |> Plug.Conn.put_req_header("content-type", "application/json")
 
     c = if local, do: Plug.Conn.put_private(c, :llmos_local, true), else: c
+
+    c =
+      if System.get_env("KERNEL_CMDLINE") == "llmos.admin_token=adm",
+        do: Plug.Conn.put_req_header(c, "x-llmos-admin-token", "adm"),
+        else: c
+
     c = LlmOs.Router.call(c, [])
     {c.status, JSON.decode!(c.resp_body)}
   end
 
   test "the screen's socket saves a choice through LlmOs.Setup", %{dir: dir} do
+    admin()
+
     assert {200,
             %{"needed" => true, "current" => nil, "configured_by" => nil, "has_api_key" => false}} =
              req(:get)
@@ -94,6 +112,7 @@ defmodule LlmOs.SetupApiLiveTest do
   test "the time zone: listed in GET, saved alone or with a choice, kept across reloads", %{
     dir: dir
   } do
+    admin()
     assert {200, %{"timezones" => zones}} = req(:get)
     assert %{"id" => "Asia/Seoul", "offset_minutes" => 540, "dst" => "none"} =
              Enum.find(zones, &(&1["id"] == "Asia/Seoul"))

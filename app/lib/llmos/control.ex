@@ -145,6 +145,19 @@ defmodule LlmOs.Control do
   def note_kv_compressed(kv) when is_map(kv),
     do: GenServer.call(__MODULE__, {:note, %{"change" => "kv_compressed", "kv" => kv}})
 
+  @doc """
+  Writes the `setup` audit entry of a change of where conversations are
+  answered (docs/setup-approval.ko.md), before `LlmOs.Setup` makes it.
+  `change` is the entry's `setup` object (never the key itself), `admin` the
+  token's record or nil. `{:ok, seq}` or `{:error, :persistence_degraded}`
+  (then nothing is changed).
+  """
+  def note_setup(change, admin \\ nil) when is_map(change),
+    do: GenServer.call(__MODULE__, {:note, setup_fields(change, admin)}, 35_000)
+
+  defp setup_fields(change, nil), do: %{"change" => "setup", "setup" => change}
+  defp setup_fields(change, admin), do: Map.put(setup_fields(change, nil), "admin", admin)
+
   @doc "The entries that changed a setting (`set`, `revert`), as audit predicates read them."
   def change_entry?(%{"change" => c}), do: c in ["set", "revert"]
   def change_entry?(_), do: false
@@ -176,12 +189,50 @@ defmodule LlmOs.Control do
     kept = Enum.take(l.audit, -@max_audit)
     s = %{fresh() | audit: Enum.reverse(kept), seq: l.seq, dropped: max(length(l.audit) - length(kept), 0)}
 
-    if l.mode == :memory do
-      {:ok, s}
+    s = if l.mode == :memory, do: s, else: boot_entry(s, l)
+    {:ok, boot_config(s, l.audit)}
+  end
+
+  @boot_config {__MODULE__, :boot_config_checked}
+
+  # Conversations may go elsewhere than the log's last `setup` entry says: the
+  # kernel command line, or a disk changed while the machine was off
+  # (docs/setup-approval.ko.md 3). Once per boot, before the API listens: this
+  # process starting again is not a boot, and the settings then change only
+  # through `LlmOs.Setup.change/3`.
+  defp boot_config(s, loaded) do
+    if :persistent_term.get(@boot_config, false) do
+      s
     else
-      {:ok, boot_entry(s, l)}
+      :persistent_term.put(@boot_config, true)
+
+      before =
+        Enum.reduce(loaded, LlmOs.Upstream.builtin(), fn
+          %{"change" => "setup", "setup" => %{"after" => a}}, _ -> a
+          _, acc -> acc
+        end)
+
+      case LlmOs.Upstream.destination() do
+        ^before ->
+          s
+
+        now ->
+          note(s, %{
+            "change" => "setup",
+            "setup" => %{
+              "before" => before,
+              "after" => now,
+              "key_replaced" => false,
+              "authorized_by" => "boot_config"
+            }
+          })
+          |> elem(1)
+      end
     end
   end
+
+  @doc false
+  def forget_boot, do: :persistent_term.erase(@boot_config)
 
   # The record of this boot: the setting went back to the defaults.
   defp boot_entry(s, l) do
@@ -259,13 +310,8 @@ defmodule LlmOs.Control do
     do: handle_call({:note, Map.put(fields, "change", "external_verdict")}, from, s)
 
   def handle_call({:note, fields}, _from, s) do
-    seq = s.seq + 1
-    entry = Map.merge(fields, %{"seq" => seq, "at" => System.os_time(:second)})
-
-    case LlmOs.Store.append_audit(entry) do
-      :ok -> {:reply, {:ok, seq}, append(%{s | seq: seq}, entry)}
-      {:error, _} = e -> {:reply, e, s}
-    end
+    {reply, s} = note(s, fields)
+    {:reply, reply, s}
   end
 
   def handle_call(:audit, _from, s),
@@ -328,6 +374,17 @@ defmodule LlmOs.Control do
   end
 
   def handle_call(:reset, _from, _s), do: {:reply, :ok, fresh()}
+
+  # An entry that changes no generation setting. `{{:ok, seq} | {:error, _}, s}`.
+  defp note(s, fields) do
+    seq = s.seq + 1
+    entry = Map.merge(fields, %{"seq" => seq, "at" => System.os_time(:second)})
+
+    case LlmOs.Store.append_audit(entry) do
+      :ok -> {{:ok, seq}, append(%{s | seq: seq}, entry)}
+      {:error, _} = e -> {e, s}
+    end
+  end
 
   # The audit entry of a change, written in the same call as the change.
   defp record(s, change, new, meta) do
