@@ -106,7 +106,7 @@ The first chat response comes 38.4 s after `startvm`. These include GRUB's 5-sec
 
 ## Window captures (2026-12-18)
 
-The two images at the top of [README.md](../README.md) and [README.ko.md](../README.ko.md) are screen captures of the host, taken while one boot ran, with no editing. They show three windows side by side: the VirtualBox window of the VM (started with `VBoxManage startvm --type gui`), Chrome showing the built-in chat page, and a PowerShell window that printed what it read on the host and the times it measured. Every value in those windows comes from the same boot as the image:
+The two images below, at the top of [README.md](../README.md) and [README.ko.md](../README.ko.md) until 2026-12-26, are screen captures of the host, taken while one boot ran, with no editing. They show three windows side by side: the VirtualBox window of the VM (started with `VBoxManage startvm --type gui`), Chrome showing the built-in chat page, and a PowerShell window that printed what it read on the host and the times it measured. Every value in those windows comes from the same boot as the image:
 
 - Host model, CPU and RAM from WMI (`Win32_ComputerSystem`, `Win32_Processor`, `Win32_VideoController`); VirtualBox version from `VBoxManage --version`.
 - Guest vCPUs, RAM, display and PCI passthrough from `VBoxManage showvminfo --machinereadable`; the thread count from the kernel command line in `boot.iso`.
