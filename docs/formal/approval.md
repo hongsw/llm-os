@@ -176,7 +176,7 @@ TLC의 반례(10단계, 요약):
 | 워크플로 | 언제 | 무엇 | 걸린 시간 |
 |---|---|---|---|
 | `.github/workflows/test.yml` | 모든 PR, main 푸시 | `mix deps.get && mix test`. OTP·Elixir는 이미지와 같은 고정 버전(`upstream/elixir_unikernel/Makefile`의 `OTP_TAG`, `ELIXIR_TAG`, 지금 OTP 29.1.1, Elixir 1.20.4) | 약 1분 |
-| `.github/workflows/tla.yml` | `specs/tla/` 변경 | `specs/tla/check.sh`(세 부분을 동시에) | 가장 긴 부분 약 5분 |
+| `.github/workflows/tla.yml` | `specs/tla/` 변경 | `specs/tla/check.sh`(세 부분을 동시에) | 가장 긴 부분 약 6분 |
 
 CI에서 돌지 않는 것과 그 이유:
 
