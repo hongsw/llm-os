@@ -10,7 +10,8 @@ import 'package:llmos_ui/main.dart';
 import 'package:llmos_ui/timezone.dart';
 
 class FakeApi extends Api {
-  FakeApi() : super('http://unused');
+  FakeApi([this.lang = 'en']) : super('http://unused');
+  final String lang;
   Status now = Status(backend: 'builtin', state: 'ready', model: 'm');
   final List<List<String>> sent = [];
 
@@ -21,7 +22,7 @@ class FakeApi extends Api {
   @override
   Future<(String?, List<Zone>)?> timeZones() async => null;
   @override
-  Future<(bool, String?)?> language() async => (true, 'en');
+  Future<(bool, String?)?> language() async => (true, lang);
   @override
   Future<String?> chooseBackend(String backend) async => null;
   @override
@@ -127,4 +128,57 @@ void main() {
     expect(api.sent.last, ['new']);
     await t.pumpWidget(const SizedBox());
   });
+
+  for (final (lang, says, other, question) in [
+    ('en', 'There is no such command here', '여기에 없는 명령', 'what is /usr'),
+    ('ko', '여기에 없는 명령', 'There is no such command here', '/etc/hosts란?'),
+  ]) {
+    testWidgets('a mistyped command is not sent, and can be corrected ($lang)', (t) async {
+      t.view.physicalSize = const Size(800, 600); // the guest's screen: it fits
+      t.view.devicePixelRatio = 1;
+      addTearDown(t.view.reset);
+      final api = FakeApi(lang);
+      await t.pumpWidget(LlmOsApp(api: api));
+      await t.pump();
+      await key(t, 'k:Enter');
+      if (lang == 'ko') await key(t, 'k:HanEng'); // Latin letters, for say()
+      await say(t, 'one');
+      expect(shown(says), findsNothing);
+
+      await say(t, '/kye');
+      expect(shown(says), findsOneWidget);
+      expect(shown(other), findsNothing);
+      expect(shown('/key new ('), findsOneWidget); // what there is
+      expect(shown('/kye'), findsOneWidget); // left on the line
+      await key(t, 'k:Enter'); // no way to send it by insisting
+      expect(api.sent.length, 1);
+
+      await key(t, 'k:Backspace');
+      await key(t, 'k:Backspace');
+      await say(t, 'ey');
+      expect(shown(says), findsNothing);
+      await key(t, 'a:$first disk');
+      expect(shown(first), findsOneWidget);
+      await key(t, 'k:Enter');
+      expect(api.sent.length, 1);
+
+      await say(t, '/setup'); // a command of the text console only
+      expect(shown(says), findsOneWidget);
+      await key(t, 'k:Ctrl+u');
+      await say(t, question);
+      expect(shown(says), findsNothing);
+      expect(api.sent.length, 2);
+      expect(api.sent.last, ['one', 'ok', question]);
+
+      await say(t, '/kye');
+      await key(t, 'k:Escape'); // the first screen, and back
+      expect(shown(says), findsNothing);
+      await key(t, 'k:Enter');
+      expect(shown(says), findsNothing);
+      expect(shown('/kye'), findsOneWidget);
+      expect(api.sent.length, 2);
+      await t.pump(const Duration(seconds: 7));
+      await t.pumpWidget(const SizedBox());
+    });
+  }
 }

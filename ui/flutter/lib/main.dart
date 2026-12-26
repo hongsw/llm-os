@@ -61,6 +61,8 @@ const _strings = {
     'key_new_hint': 'Enter make a new key · Esc keep the old one',
     'key_no_answer': 'This machine does not show a key here: it makes none itself, or the kernel command line sets it.',
     'key_not_new': 'The API key was not changed.',
+    'no_command': 'There is no such command here, so the line was not sent. Commands: /key (API key), '
+        '/key new (new API key)\nTo ask about something like /usr, put a word before it: what is /usr',
     'thinking': '…',
   },
   'ko': {
@@ -100,6 +102,8 @@ const _strings = {
     'key_new_hint': 'Enter 새 키 만들기 · Esc 그대로 두기',
     'key_no_answer': '이 기계는 여기서 키를 보여 주지 않습니다. 스스로 만든 키가 없거나 커널 명령줄이 키를 정했습니다.',
     'key_not_new': 'API 키를 바꾸지 않았습니다.',
+    'no_command': '여기에 없는 명령이라 보내지 않았습니다. 쓸 수 있는 명령: /key (API 키 보기), '
+        '/key new (새 API 키)\n/usr 같은 것을 물으려면 앞에 말을 붙이세요. 예: 경로 /usr 설명해 줘',
     'thinking': '…',
   },
 };
@@ -165,6 +169,8 @@ class _LlmOsAppState extends State<LlmOsApp> {
 
   final List<Msg> msgs = [];
   String line = '';
+  // The line was held back as a mistyped command; said until the next one goes.
+  bool noCommand = false;
   bool hangul = false;
   // Which of the two the next letter is. A chat line that starts with a slash
   // is a command, typed in Latin letters; `hangul` itself stays, for the line
@@ -465,11 +471,13 @@ class _LlmOsAppState extends State<LlmOsApp> {
           _stop();
         } else {
           line += ime.commit();
+          noCommand = false;
           home = true;
         }
       case 'Ctrl+l':
         _stop();
         msgs.clear();
+        noCommand = false;
       case 'Ctrl+u':
         ime.commit();
         line = '';
@@ -481,6 +489,9 @@ class _LlmOsAppState extends State<LlmOsApp> {
   Future<void> _send() async {
     final text = line.trim();
     if (text.isEmpty || reply != null || sending) return;
+    // Not sent, to the model or an external API: the line stays, to be corrected.
+    noCommand = unknownCommand(text);
+    if (noCommand) return _follow();
     line = '';
     // Never part of the conversation: neither the command nor the key it shows.
     final command = keyCommand(text);
@@ -789,12 +800,7 @@ class _LlmOsAppState extends State<LlmOsApp> {
   Widget _chat() {
     final pre = ime.preedit;
     return Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
-      if (note != null)
-        Container(
-          color: const Color(0xFF2A2412),
-          padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 6),
-          child: Text(note!, style: const TextStyle(color: Color(0xFFFFE082), fontSize: 13)),
-        ),
+      if (note != null) _notice(note!),
       Expanded(
         child: ListView.builder(
           controller: scroll,
@@ -803,6 +809,7 @@ class _LlmOsAppState extends State<LlmOsApp> {
           itemBuilder: (_, i) => _bubble(msgs[i]),
         ),
       ),
+      if (noCommand) Padding(padding: const EdgeInsets.only(bottom: 8), child: _notice(t('no_command'))),
       Container(
         margin: const EdgeInsets.fromLTRB(12, 0, 12, 10),
         padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
@@ -822,6 +829,12 @@ class _LlmOsAppState extends State<LlmOsApp> {
       ),
     ]);
   }
+
+  Widget _notice(String text) => Container(
+        color: const Color(0xFF2A2412),
+        padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 6),
+        child: Text(text, style: const TextStyle(color: Color(0xFFFFE082), fontSize: 13)),
+      );
 
   Widget _bubble(Msg m) {
     final mine = m.role == 'user';

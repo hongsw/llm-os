@@ -81,7 +81,7 @@ Answering with: built-in  qwen2.5-0.5b-instruct
 Type and press Enter.  /new new chat  /setup change  /lang language  /tz time zone  Ctrl-C stop
 ```
 
-Answers stream as they are generated, followed by `(N tokens, X tok/s)` (built-in) or `(N pieces in X s)` (API). `Ctrl-C` stops an answer. The conversation is kept until `/new`. The built-in path uses the same engine and chat template as `/v1/chat/completions`; the API path posts `stream: true` to `<url>/chat/completions` and reads the SSE stream.
+Answers stream as they are generated, followed by `(N tokens, X tok/s)` (built-in) or `(N pieces in X s)` (API). `Ctrl-C` stops an answer. The conversation is kept until `/new`. A line that starts with `/` is always a command and is never sent; an unknown one shows the help line. To ask about a path, put a word before it (`what is /etc/hosts`). The built-in path uses the same engine and chat template as `/v1/chat/completions`; the API path posts `stream: true` to `<url>/chat/completions` and reads the SSE stream.
 
 ## The machine's API key
 
