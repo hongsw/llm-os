@@ -292,6 +292,44 @@ defmodule LlmOs.ApiKeyTest do
     assert File.read!(c.kept) == old <> "\n"
   end
 
+  test "a power cut while the key takes its name: another key, shown again; the one left beside it is not used", c do
+    boot()
+    old = ApiKey.reveal()
+    File.rename!(c.kept, c.kept <> ".new")
+    boot()
+    new = ApiKey.reveal()
+    assert new =~ @shape and new != old
+    assert ApiKey.show_at_boot?()
+    assert File.read!(c.kept) == new <> "\n"
+    refute File.exists?(c.kept <> ".new")
+    assert get("/v1/llmos/tools", old).status == 401
+  end
+
+  test "setup.json and the key are saved and forgotten apart", c do
+    boot()
+    key = ApiKey.reveal()
+    setup = Path.join(c.data, "llmos/setup.json")
+    assert LlmOs.Setup.put_tz("Asia/Seoul") == :ok
+    assert File.read!(c.kept) == key <> "\n"
+
+    saved = File.read!(setup)
+    assert ApiKey.replace() == :ok
+    key = ApiKey.reveal()
+    assert File.read!(setup) == saved and File.read!(setup <> ".new") == saved
+    for f <- [setup, setup <> ".new"], do: refute(File.read!(f) =~ key)
+
+    # A setup.json cut short is read from its spare; the key stays as it is.
+    File.write!(setup, "")
+    LlmOs.Setup.reload()
+    boot()
+    assert LlmOs.Setup.tz() == "Asia/Seoul"
+    assert ApiKey.reveal() == key
+
+    LlmOs.Setup.clear()
+    boot()
+    assert ApiKey.reveal() == key
+  end
+
   test "what is written about it passes the schema and never has the key" do
     boot()
     first = ApiKey.reveal()
@@ -388,6 +426,69 @@ defmodule LlmOs.ApiKeyTest do
 
     {_, out} = type(chat, ["/help"])
     assert out =~ "/key new"
+  end
+
+  defmodule Upstream do
+    @moduledoc false
+    def init(test), do: test
+
+    def call(conn, test) do
+      {:ok, body, conn} = Plug.Conn.read_body(conn)
+      send(test, {:upstream, conn.req_headers, body})
+
+      conn
+      |> Plug.Conn.put_resp_content_type("text/event-stream")
+      |> Plug.Conn.send_resp(
+        200,
+        ~s(data: {"choices":[{"index":0,"delta":{"content":"ok"}}]}\n\ndata: [DONE]\n\n)
+      )
+    end
+  end
+
+  # One line at the console, and what the external API is sent for it.
+  defp ask(st, line) do
+    parent = self()
+
+    out =
+      capture_io(fn ->
+        {:noreply, st} = Console.handle_info({:keys, :keyboard, line <> "\r"}, st)
+        assert_receive {:gen_done, _, _} = done, 5_000
+        {:noreply, st} = Console.handle_info(done, st)
+        send(parent, {:st, st})
+      end)
+
+    assert_receive {:st, st}
+    assert_receive {:upstream, headers, body}
+    {st, inspect(headers) <> body, out}
+  end
+
+  test "the key shown between two questions is not sent to the external API" do
+    up =
+      start_supervised!(
+        {Bandit, plug: {Upstream, self()}, ip: {127, 0, 0, 1}, port: 0, startup_log: false}
+      )
+
+    {:ok, {_, port}} = ThousandIsland.listener_info(up)
+    cmdline("llmos.api_key_auto=1 llmos.upstream=http://127.0.0.1:#{port}/v1 llmos.upstream_model=m")
+    boot()
+    old = ApiKey.reveal()
+
+    {st, sent1, out1} = ask(%{Console.new("en") | stage: :chat}, "first")
+    {st, _} = type(st, ["/key", ""])
+    {st, sent2, out2} = ask(st, "second")
+    {st, _} = type(st, ["/key new", "y", ""])
+    new = ApiKey.reveal()
+    assert new != old
+    {st, sent3, out3} = ask(st, "third")
+
+    # The conversation goes on, without a trace of the commands or the keys.
+    assert ["first", "ok", "second", "ok", "third", "ok"] = for(m <- st.history, do: m["content"])
+    assert sent3 =~ "first" and sent3 =~ "second" and sent3 =~ "third"
+
+    for text <- [sent1, sent2, sent3, out1, out2, out3, inspect(st, limit: :infinity)],
+        key <- [old, new],
+        part <- [key, "/key" | String.split(key, "-")],
+        do: refute(text =~ part)
   end
 
   test "/key new with a key from the command line, and /key without auto" do

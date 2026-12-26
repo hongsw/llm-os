@@ -154,9 +154,17 @@ defmodule LlmOs.Control do
   (`llmos-pressure` v1, docs/memory-pressure.ko.md 5절) before the Engine
   drops anything. `kv` is the entry's `kv` object. It changes no setting.
   `{:ok, seq}` or `{:error, :persistence_degraded}` (then nothing is dropped).
+
+  The Engine calls this from its own process, so a Control that is down (it
+  or `LlmOs.Store` crashed and is being started again) is an error here and
+  not an exit: an exit would end the Engine, and with it the loaded model and
+  every request that waits.
   """
-  def note_kv_compressed(kv) when is_map(kv),
-    do: GenServer.call(__MODULE__, {:note, %{"change" => "kv_compressed", "kv" => kv}})
+  def note_kv_compressed(kv) when is_map(kv) do
+    GenServer.call(__MODULE__, {:note, %{"change" => "kv_compressed", "kv" => kv}}, 35_000)
+  catch
+    :exit, _ -> {:error, :persistence_degraded}
+  end
 
   @doc """
   Writes the `setup` audit entry of a change of where conversations are

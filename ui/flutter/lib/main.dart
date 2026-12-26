@@ -154,6 +154,9 @@ class _LlmOsAppState extends State<LlmOsApp> {
   bool hangul = false;
   final HangulComposer ime = HangulComposer();
   StreamSubscription<Delta>? reply;
+  // Who has seen the conversation on the screen: the backend and its address.
+  String? sentTo;
+  bool sending = false;
   final ScrollController scroll = ScrollController();
   Timer? poll;
 
@@ -183,6 +186,17 @@ class _LlmOsAppState extends State<LlmOsApp> {
       final first = status.state == 'offline' && s.state != 'offline';
       status = s;
       apps = a;
+      // Someone else answers from now on (chosen here, on the console or over
+      // HTTP): what was said to the one before is not sent to them. The text
+      // console starts a new chat on a change too (LlmOs.Console).
+      if (s.state != 'offline') {
+        final to = '${s.backend} ${s.upstream ?? ''}';
+        if (sentTo != null && sentTo != to) {
+          _stop();
+          msgs.clear();
+        }
+        sentTo = to;
+      }
       if (first) choice = s.backend == 'gateway' ? 1 : 0;
       if (choice >= 2 + screenApps.length) choice = 0;
     });
@@ -383,15 +397,25 @@ class _LlmOsAppState extends State<LlmOsApp> {
 
   // ------------------------------------------------------------------ chat
 
-  void _send() {
+  Future<void> _send() async {
     final text = line.trim();
-    if (text.isEmpty || reply != null) return;
+    if (text.isEmpty || reply != null || sending) return;
     line = '';
+    // Never part of the conversation: neither the command nor the key it shows.
     final command = keyCommand(text);
     if (command != null) {
       command == KeyCommand.renew ? keyRenew = true : _askKey();
       return;
     }
+    // The answering side may have changed since the last poll.
+    sending = true;
+    await _refresh();
+    sending = false;
+    if (!mounted) return;
+    setState(() => _ask(text));
+  }
+
+  void _ask(String text) {
     msgs.add(Msg('user', text));
     final answer = Msg('assistant', '');
     msgs.add(answer);
