@@ -1,5 +1,6 @@
 # TLC on the approval model (docs/formal/approval.md). Only the model: the
-# Elixir side (mix test) is not in CI yet.
+# Elixir side (mix test) is test.yml. The parts are independent and run side
+# by side; together they are all of `specs/tla/check.sh`.
 name: tla
 on:
   push:
@@ -10,6 +11,10 @@ jobs:
   tlc:
     runs-on: ubuntu-latest
     timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [Approval, Approval3, rest]
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-java@v4
@@ -20,4 +25,4 @@ jobs:
         with:
           path: ~/.cache/llmos/tla
           key: tla2tools-${{ hashFiles('specs/tla/fetch-tla2tools.sh') }}
-      - run: specs/tla/check.sh
+      - run: specs/tla/check.sh ${{ matrix.part }}
