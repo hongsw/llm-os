@@ -12,7 +12,10 @@
 //                the Hangul key, Right Alt or Shift+Space)
 //
 // Lines on stdin are injected the same way ("c:..." / "k:..."), so a parent
-// process (BEAM, a test) can type without a keyboard. The line "q:" makes the
+// process (BEAM, a test) can type without a keyboard. "a:<key> disk|memory"
+// (or "a:") is passed on the same way: the machine's API key for the home
+// screen (docs/first-boot-key.ko.md). It is never printed here: what this
+// program prints ends up in the serial log. The line "q:" makes the
 // embedder shut the engine down and exit 0 (LlmOs.Display uses it to switch
 // between the home screen and an app's screen, docs/apps/README.md).
 //
@@ -466,7 +469,9 @@ static void read_stdin(void) {
   while ((nl = memchr(start, '\n', stdin_buf + stdin_len - start))) {
     *nl = 0;
     if (nl > start && nl[-1] == '\r') nl[-1] = 0;
-    if (strncmp(start, "c:", 2) == 0 || strncmp(start, "k:", 2) == 0) send_key(start);
+    if (strncmp(start, "c:", 2) == 0 || strncmp(start, "k:", 2) == 0 ||
+        strncmp(start, "a:", 2) == 0)
+      send_key(start);
     else if (strcmp(start, "q:") == 0) quit_asked = true;
     start = nl + 1;
   }

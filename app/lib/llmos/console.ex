@@ -17,6 +17,11 @@ defmodule LlmOs.Console do
   at the console that is the approval, also on a machine that has no
   administrator yet (docs/setup-approval.ko.md).
 
+  On a machine that makes its own network API key (`llmos.api_key_auto=1`,
+  docs/first-boot-key.ko.md) the boot that made it starts with the key, on
+  the machine's screen only (`LlmOs.KeyScreen`), until Enter; `/key` shows it
+  again and `/key new` makes another. The serial console never gets the key.
+
   Language follows what the person types (docs/UX.md): the screen starts in
   English with "hi", and a line in another script ("안녕하세요") switches the
   console's own words and, through `LlmOs.Lang`, the replies.
@@ -37,7 +42,7 @@ defmodule LlmOs.Console do
   use GenServer
   require Logger
 
-  alias LlmOs.{Chat, Engine, Lang, Setup, TimeZone, Upstream}
+  alias LlmOs.{ApiKey, Chat, Engine, KeyScreen, Lang, Setup, TimeZone, Upstream}
   alias LlmOs.Console.LineEditor
 
   @keyboard "/dev/tty1"
@@ -46,6 +51,9 @@ defmodule LlmOs.Console do
 
   @doc "Called once the boot lines are out (`LlmOs.Application`)."
   def go, do: send(__MODULE__, :go)
+
+  @doc "Shows the API key as soon as the person is not in the middle of something (`LlmOs.Display`)."
+  def show_key, do: send(__MODULE__, :show_key)
 
   # ------------------------------------------------------------------ state
 
@@ -70,7 +78,8 @@ defmodule LlmOs.Console do
       history: [],
       gen: nil,
       form: %{},
-      models: []
+      models: [],
+      resume: nil
     }
   end
 
@@ -86,18 +95,27 @@ defmodule LlmOs.Console do
 
   @impl true
   def handle_info(:go, %{stage: :boot} = st) do
-    # A model that is still loading would print its ready line into the
-    # middle of the first screen: let it finish first.
-    if Upstream.backend() == :builtin and Process.whereis(Engine) do
-      me = self()
-      spawn_link(fn -> send(me, {:engine_settled, safe_await()}) end)
-      {:noreply, %{st | stage: :wait_engine}}
-    else
-      {:noreply, start_screen(st)}
-    end
+    if LlmOs.ApiKey.show_at_boot?() and not flutter?() and KeyScreen.available?(),
+      do: {:noreply, key_page(st, &begin/1)},
+      else: {:noreply, begin(st)}
   end
 
   def handle_info(:go, st), do: {:noreply, st}
+
+  # The Flutter screen gave up before it could show the key.
+  def handle_info(:show_key, %{stage: stage} = st) do
+    cond do
+      not KeyScreen.available?() or stage == :key ->
+        {:noreply, st}
+
+      st.gen != nil or stage in [:boot, :wait_engine, :wait_model] ->
+        Process.send_after(self(), :show_key, 1_000)
+        {:noreply, st}
+
+      true ->
+        {:noreply, key_page(st, &prompt(%{&1 | stage: stage}))}
+    end
+  end
 
   def handle_info({:engine_settled, _}, %{stage: :wait_engine} = st),
     do: {:noreply, start_screen(st)}
@@ -143,6 +161,18 @@ defmodule LlmOs.Console do
   def handle_info({:gen_done, _, _}, st), do: {:noreply, st}
   def handle_info(_, st), do: {:noreply, st}
 
+  defp begin(st) do
+    # A model that is still loading would print its ready line into the
+    # middle of the first screen: let it finish first.
+    if Upstream.backend() == :builtin and Process.whereis(Engine) do
+      me = self()
+      spawn_link(fn -> send(me, {:engine_settled, safe_await()}) end)
+      %{st | stage: :wait_engine}
+    else
+      start_screen(st)
+    end
+  end
+
   defp safe_await do
     Engine.await_ready()
   catch
@@ -179,7 +209,7 @@ defmodule LlmOs.Console do
   end
 
   defp chat_intro(st) do
-    out(["\n", t(st, "backend"), backend_label(), "\n", tz_label(st), t(st, "chat_help"), "\n"])
+    out(["\n", t(st, "backend"), backend_label(), "\n", tz_label(st), t(st, "chat_help"), "\n", key_help(st)])
     prompt(%{st | stage: :chat})
   end
 
@@ -411,10 +441,35 @@ defmodule LlmOs.Console do
     end
   end
 
+  defp handle_line(:key, _line, st) do
+    KeyScreen.hide()
+    out("\n")
+    st.resume.(%{st | resume: nil})
+  end
+
+  defp handle_line(:key_new, line, st) do
+    st = %{st | stage: :chat}
+
+    if String.downcase(line) in ["y", "yes", "예", "네", "ㅛ"] do
+      case ApiKey.replace() do
+        :ok -> show_key(st)
+        {:error, reason} -> key_refused(st, reason)
+      end
+    else
+      say(st, "key_kept")
+      prompt(st)
+    end
+  end
+
   defp handle_line(:chat, "", st), do: prompt(st)
 
   defp handle_line(:chat, "/" <> cmd, st) do
-    case String.split(cmd) |> List.first() do
+    words = String.split(cmd)
+
+    case List.first(words) do
+      "key" ->
+        key_command(tl(words), ApiKey.info(), st)
+
       c when c in ["setup", "backend"] ->
         if Setup.cmdline_configured?() do
           out([t(st, "cmdline_set"), "\n"])
@@ -431,8 +486,7 @@ defmodule LlmOs.Console do
         prompt(%{st | history: []})
 
       _ ->
-        out([t(st, "chat_help"), "\n"])
-        prompt(st)
+        help(st)
     end
   end
 
@@ -452,6 +506,69 @@ defmodule LlmOs.Console do
 
   # Waiting for something (the engine): typing does nothing yet.
   defp handle_line(_stage, _line, st), do: st
+
+  # `/key` and `/key new` are there only where the machine makes its own key.
+  defp key_command(_, nil, st), do: help(st)
+  defp key_command([], _info, st), do: show_key(st)
+  defp key_command(["new"], %{source: :cmdline}, st), do: key_refused(st, :cmdline)
+
+  defp key_command(["new"], _info, st) do
+    say(st, "key_new_ask")
+    prompt(%{st | stage: :key_new})
+  end
+
+  defp key_command(_, _info, st), do: help(st)
+
+  # On the screen of the machine, whichever of the two draws it.
+  defp show_key(st) do
+    case LlmOs.Display.show_key() do
+      :ok ->
+        say(st, "key_on_ui")
+        prompt(st)
+
+      {:error, :app} ->
+        say(st, "key_app_screen")
+        prompt(st)
+
+      {:error, :no_screen} ->
+        if KeyScreen.available?() do
+          key_page(st, &prompt(%{&1 | stage: :chat}))
+        else
+          say(st, "key_no_screen")
+          prompt(st)
+        end
+    end
+  end
+
+  defp key_refused(st, reason) do
+    say(
+      st,
+      case reason do
+        :cmdline -> "key_cmdline"
+        :persistence_degraded -> "key_not_recorded"
+        :no_randomness -> "key_no_random"
+        _ -> "key_kept"
+      end
+    )
+
+    prompt(st)
+  end
+
+  # The key's own page until Enter, then `resume.(st)`.
+  defp key_page(st, resume) do
+    say(st, "key_on_screen")
+    KeyScreen.show()
+    %{st | stage: :key, resume: resume}
+  end
+
+  defp help(st) do
+    out([t(st, "chat_help"), "\n", key_help(st)])
+    prompt(st)
+  end
+
+  defp key_help(st), do: if(ApiKey.auto?(), do: [t(st, "key_help"), "\n"], else: [])
+
+  defp flutter?, do: Process.whereis(LlmOs.Display) != nil
 
   defp local(st) do
     case Engine.list_models() do
@@ -605,7 +722,10 @@ defmodule LlmOs.Console do
     ed = Map.get(st.editors, source, LineEditor.new())
     {ed, echo, event, rest} = LineEditor.step(ed, bytes, st.secret)
     # While an answer streams, typing is not echoed into it.
-    if st.gen == nil, do: out(echo)
+    # Nor into the page with the API key.
+    if st.gen == nil and st.stage != :key, do: out(echo)
+    # Nor kept: it would come before the next line, unseen.
+    ed = if st.stage == :key, do: %{ed | buf: ""}, else: ed
     st = %{st | editors: Map.put(st.editors, source, ed)}
 
     st =
@@ -625,6 +745,7 @@ defmodule LlmOs.Console do
     st
   end
 
+  defp interrupt(%{stage: :key} = st), do: st
   defp interrupt(st), do: prompt(st)
 
   # While an API key is typed the editors echo "*" (the kernel echoes
@@ -744,6 +865,16 @@ defmodule LlmOs.Console do
       "tz_none" => "Not in this machine's list. Pick a place with the same offset:",
       "tz_set" => "Time zone: ",
       "tz_now" => "Local time: ",
+      "key_on_screen" => "The API key of this machine is on its screen. Press Enter here or there to go on.",
+      "key_on_ui" => "The API key is on this machine's screen.",
+      "key_app_screen" => "An app has the screen. Close it first: only the home screen shows the key.",
+      "key_no_screen" => "This machine has no screen to show the key on, and it is not sent over the serial port.",
+      "key_new_ask" => "Make a new API key? The old one stops working at once, for every device that uses it.\nType y and press Enter to make it. Empty line: back.",
+      "key_kept" => "The API key was not changed.",
+      "key_cmdline" => "The kernel command line sets the API key (llmos.api_key); it cannot be changed here.",
+      "key_not_recorded" => "The API key was not changed: the change could not be recorded on the data disk.",
+      "key_no_random" => "No new key: this machine has nothing to make a random key from.",
+      "key_help" => "/key API key   /key new new API key",
       "new_chat" => "New conversation.",
       "stopped" => "stopped",
       "error" => "Error: "
@@ -792,6 +923,16 @@ defmodule LlmOs.Console do
       "tz_none" => "이 기계의 목록에 없습니다. 같은 오프셋의 곳을 고르세요:",
       "tz_set" => "시간대: ",
       "tz_now" => "현지 시각: ",
+      "key_on_screen" => "이 기계의 API 키를 화면에 띄웠습니다. 여기서나 기계에서 Enter를 누르면 계속합니다.",
+      "key_on_ui" => "이 기계의 화면에 API 키를 띄웠습니다.",
+      "key_app_screen" => "앱이 화면을 쓰고 있습니다. 먼저 앱을 닫으세요. 키는 홈 화면에만 나옵니다.",
+      "key_no_screen" => "이 기계에는 키를 보여 줄 화면이 없습니다. 직렬 포트로는 보내지 않습니다.",
+      "key_new_ask" => "새 API 키를 만들까요? 옛 키는 그것을 쓰던 모든 기기에서 바로 멈춥니다.\n만들려면 y를 입력하고 Enter를 누르세요. 빈 줄이면 뒤로.",
+      "key_kept" => "API 키를 바꾸지 않았습니다.",
+      "key_cmdline" => "커널 명령줄(llmos.api_key)이 API 키를 정하고 있어 여기서는 바꿀 수 없습니다.",
+      "key_not_recorded" => "API 키를 바꾸지 않았습니다. 바꾼 기록을 데이터 디스크에 남길 수 없습니다.",
+      "key_no_random" => "새 키를 만들지 못했습니다. 이 기계에는 무작위 키를 만들 재료가 없습니다.",
+      "key_help" => "/key API 키 보기   /key new 새 API 키",
       "new_chat" => "새 대화를 시작합니다.",
       "stopped" => "중지됨",
       "error" => "오류: "

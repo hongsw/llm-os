@@ -75,6 +75,9 @@ defmodule LlmOs.Native do
   @doc "Blocking read of up to `max` bytes (dirty I/O). `{:ok, binary} | {:error, msg}`."
   def tty_read(_fd, _max), do: :erlang.nif_error(:nif_not_loaded)
 
+  @doc "Writes to a terminal, opened for this one write (dirty I/O). `{:ok, :ok} | {:error, msg}`."
+  def tty_write(_path, _data), do: :erlang.nif_error(:nif_not_loaded)
+
   @doc "`tty_mode/3` as `:ok | {:error, reason}`, also without the NIF."
   def tty_mode_safe(path, canonical, echo) do
     case if(loaded?(), do: tty_mode(path, canonical, echo), else: {:error, "nif not loaded"}) do
@@ -87,5 +90,19 @@ defmodule LlmOs.Native do
   @doc "`tty_open/1`, also without the NIF."
   def tty_open_safe(path),
     do: if(loaded?(), do: tty_open(path), else: {:error, "nif not loaded"})
+
+  @doc """
+  `tty_write/2` as `:ok | {:error, reason}`, also without the NIF. Never
+  raises: a stack trace could show the data.
+  """
+  def tty_write_safe(path, data) do
+    case if(loaded?(), do: tty_write(path, data), else: {:error, "nif not loaded"}) do
+      {:ok, _} -> :ok
+      {:error, reason} -> {:error, reason}
+    end
+  rescue
+    _ -> {:error, "tty_write failed"}
+  end
+
   def llama_count_tokens(_model, _text), do: :erlang.nif_error(:nif_not_loaded)
 end

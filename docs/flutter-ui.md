@@ -104,6 +104,8 @@ Flutter 화면은 **다른 모든 클라이언트와 같은 HTTP API의 클라�
 
 키 메시지(`llmos/key` 채널, UTF-8 문자열): `c:<문자>`(시프트 반영된 글자), `k:<이름>`(`Enter`, `Backspace`, `Delete`, 방향키, `Home`, `End`, `PageUp`, `PageDown`, `Escape`, `Tab`, `HanEng`, `Ctrl+<글자>`). 임베더의 표준 입력으로 같은 형식의 줄을 넣어도 된다(`LlmOs.Display.key/1`).
 
+기계가 스스로 만든 API 키(`llmos.api_key_auto=1`, [first-boot-key](first-boot-key.ko.md) 4절)만은 HTTP가 아니라 표준입출력으로 오간다. 소켓은 앱도 읽을 수 있기 때문이다. BEAM이 홈 화면에 `a:<키> disk|memory`(만들 수 없었으면 `a:`)를 보내고, 채팅에 `/key`나 `/key new`를 치면 화면이 `llmos-req:key`, `llmos-req:key new`를 출력한다. BEAM이 6초 안에 답하지 않으면 화면은 보여 줄 키가 없거나 바뀌지 않았다고 알린다. `a:` 줄은 출력하지 않는다. 출력하면 직렬 로그에 남는다.
+
 ### 측정
 
 | 항목 | debug 엔진(JIT, Google 배포본) | release 엔진(AOT, 소스 빌드) |

@@ -8,6 +8,7 @@ import 'package:flutter/services.dart';
 import 'package:flutter/widgets.dart';
 
 import 'api.dart';
+import 'api_key.dart';
 import 'hangul.dart';
 import 'timezone.dart';
 
@@ -42,6 +43,22 @@ const _strings = {
     'in_use': 'in use on this boot',
     'cannot_switch': 'This boot is set to %s (llmos.backend=). Starting the chat with it.',
     'needs_upstream': 'No gateway address yet: enter it once on the console (/setup). Starting the chat with %s.',
+    'key_title': 'API key of this machine',
+    'key_open': 'Open this address in a browser on the same network and enter the key (with the dashes):',
+    'key_disk': 'Kept on the data disk: it stays the same after a restart.',
+    'key_memory': 'There is no data disk that keeps this key: it changes when the machine is switched off. '
+        'For one that stays, attach a data disk, or give API_KEY= when making the USB image.',
+    'key_again': 'To see it again, type /key in the chat.',
+    'key_none_title': 'This machine has no API key',
+    'key_none': 'It has nothing to make a random key from (no RDRAND in the CPU, no /dev/hwrng), so its network API '
+        'answers nobody. This screen works. To use it over the network, make the USB image again with API_KEY=, '
+        'or put a key into /data/llmos/api_key on the data disk.',
+    'key_hint': 'Enter to go on',
+    'key_new_title': 'Make a new API key?',
+    'key_new': 'The old one stops working at once, for every device that uses it.',
+    'key_new_hint': 'Enter make a new key · Esc keep the old one',
+    'key_no_answer': 'This machine does not show a key here: it makes none itself, or the kernel command line sets it.',
+    'key_not_new': 'The API key was not changed.',
     'thinking': '…',
   },
   'ko': {
@@ -64,6 +81,22 @@ const _strings = {
     'in_use': '이번 부팅에서 사용 중',
     'cannot_switch': '이번 부팅은 %s 로 설정되어 있습니다 (llmos.backend=). 그대로 대화를 시작합니다.',
     'needs_upstream': '게이트웨이 주소가 아직 없습니다. 콘솔의 /setup에서 한 번 입력하세요. %s 로 대화를 시작합니다.',
+    'key_title': '이 기계의 API 키',
+    'key_open': '같은 네트워크의 브라우저에서 이 주소를 열고 키를 넣으세요. - 도 함께 넣습니다.',
+    'key_disk': '데이터 디스크에 두었습니다. 다시 켜도 그대로입니다.',
+    'key_memory': '데이터 디스크가 없어 이 키는 전원을 끄면 바뀝니다. 바뀌지 않게 하려면 데이터 디스크를 붙이거나, '
+        'USB를 만들 때 API_KEY=를 주세요.',
+    'key_again': '다시 보려면 채팅에 /key를 입력하세요.',
+    'key_none_title': '이 기계에는 API 키가 없습니다',
+    'key_none': '무작위 키를 만들 재료가 없어(CPU에 RDRAND가 없고 /dev/hwrng도 없음) 네트워크 API를 닫아 두었습니다. '
+        '이 화면은 그대로 쓸 수 있습니다. 네트워크로 쓰려면 API_KEY=를 주고 USB 이미지를 다시 만들거나, '
+        '데이터 디스크의 /data/llmos/api_key에 키를 넣으세요.',
+    'key_hint': 'Enter를 누르면 계속합니다',
+    'key_new_title': '새 API 키를 만들까요?',
+    'key_new': '옛 키는 그것을 쓰던 모든 기기에서 바로 멈춥니다.',
+    'key_new_hint': 'Enter 새 키 만들기 · Esc 그대로 두기',
+    'key_no_answer': '이 기계는 여기서 키를 보여 주지 않습니다. 스스로 만든 키가 없거나 커널 명령줄이 키를 정했습니다.',
+    'key_not_new': 'API 키를 바꾸지 않았습니다.',
     'thinking': '…',
   },
 };
@@ -101,6 +134,12 @@ class _LlmOsAppState extends State<LlmOsApp> {
   List<Zone> zones = const [];
   String tzQuery = '';
   int tzChoice = 0;
+
+  // The machine's API key, until Enter: over whatever was on the screen.
+  KeyCard? keyCard;
+  bool keyRenew = false; // "make a new one?" is on the screen
+  List<String> addresses = const [];
+  Timer? keyWait;
 
   Zone? get zone => tz == null ? null : zones.where((z) => z.id == tz).firstOrNull;
   List<Zone> get tzMatches => findZones(zones, tzQuery + ime.preedit, DateTime.now().toUtc());
@@ -176,7 +215,49 @@ class _LlmOsAppState extends State<LlmOsApp> {
 
   void _onKey(String m) {
     final kind = m.substring(0, 2), v = m.substring(2);
+    if (kind == 'a:') return _onKeyCard(v);
+    if (keyCard != null || keyRenew) return setState(() => _keyCardKey(kind, v));
     setState(() => picking ? _tzKey(kind, v) : (home ? _homeKey(kind, v) : _chatKey(kind, v)));
+  }
+
+  // ---------------------------------------------------------------- API key
+
+  void _onKeyCard(String v) {
+    final card = KeyCard.parse(v);
+    if (card == null) return;
+    keyWait?.cancel();
+    setState(() {
+      keyCard = card;
+      keyRenew = false;
+      note = null;
+    });
+    pageAddresses().then((a) {
+      if (mounted) setState(() => addresses = a);
+    });
+  }
+
+  void _keyCardKey(String kind, String v) {
+    if (kind != 'k:' || (v != 'Enter' && v != 'Escape')) return;
+    if (keyRenew) {
+      keyRenew = false;
+      if (v == 'Enter') {
+        _askKey(renew: true);
+      } else {
+        note = t('key_not_new');
+      }
+    } else {
+      keyCard = null;
+    }
+  }
+
+  // No answer: no such key on this machine, or it could not be changed.
+  void _askKey({bool renew = false}) {
+    keyWait?.cancel();
+    keyWait = Timer(const Duration(seconds: 6), () {
+      if (mounted) setState(() => note = t(renew ? 'key_not_new' : 'key_no_answer'));
+    });
+    note = null;
+    requestKey(renew: renew);
   }
 
   void _homeKey(String kind, String v) {
@@ -320,6 +401,12 @@ class _LlmOsAppState extends State<LlmOsApp> {
     final text = line.trim();
     if (text.isEmpty || reply != null || sending) return;
     line = '';
+    // Never part of the conversation: neither the command nor the key it shows.
+    final command = keyCommand(text);
+    if (command != null) {
+      command == KeyCommand.renew ? keyRenew = true : _askKey();
+      return;
+    }
     // The answering side may have changed since the last poll.
     sending = true;
     await _refresh();
@@ -367,6 +454,7 @@ class _LlmOsAppState extends State<LlmOsApp> {
   @override
   void dispose() {
     poll?.cancel();
+    keyWait?.cancel();
     _stop();
     super.dispose();
   }
@@ -385,7 +473,7 @@ class _LlmOsAppState extends State<LlmOsApp> {
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
               _bar(),
-              Expanded(child: picking ? _picker() : (home ? _home() : _chat())),
+              Expanded(child: keyCard != null || keyRenew ? _key() : picking ? _picker() : (home ? _home() : _chat())),
               _footer(),
             ],
           ),
@@ -436,7 +524,7 @@ class _LlmOsAppState extends State<LlmOsApp> {
   Widget _footer() => Container(
         color: _panel,
         padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 6),
-        child: Text(picking ? t('tz_hint') : (home ? t('hint_home') : t('hint_chat')),
+        child: Text(keyRenew ? t('key_new_hint') : keyCard != null ? t('key_hint') : picking ? t('tz_hint') : (home ? t('hint_home') : t('hint_chat')),
             style: const TextStyle(color: _dim, fontSize: 13)),
       );
 
@@ -491,6 +579,49 @@ class _LlmOsAppState extends State<LlmOsApp> {
           ],
           if (home && note != null && choice >= 2)
             Text(note!, style: const TextStyle(color: _err, fontSize: 13)),
+        ]),
+      ),
+    );
+  }
+
+  Widget _key() {
+    final key = keyCard?.key;
+    Widget text(String s) => Padding(
+          padding: const EdgeInsets.only(bottom: 14),
+          child: Text(s, style: const TextStyle(fontSize: 16)),
+        );
+    return Center(
+      child: SizedBox(
+        width: 640,
+        child: Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+          Text(t(keyRenew ? 'key_new_title' : key == null ? 'key_none_title' : 'key_title'),
+              style: const TextStyle(fontSize: 26, fontWeight: FontWeight.w700)),
+          const SizedBox(height: 16),
+          if (keyRenew)
+            text(t('key_new'))
+          else if (key == null)
+            text(t('key_none'))
+          else ...[
+            Container(
+              padding: const EdgeInsets.symmetric(vertical: 18),
+              margin: const EdgeInsets.only(bottom: 18),
+              alignment: Alignment.center,
+              decoration: BoxDecoration(
+                color: _panel,
+                border: Border.all(color: _accent, width: 2),
+                borderRadius: BorderRadius.circular(8),
+              ),
+              child: Text(key, style: const TextStyle(fontSize: 34, fontWeight: FontWeight.w700, letterSpacing: 2)),
+            ),
+            text(t('key_open')),
+            for (final a in addresses)
+              Padding(
+                padding: const EdgeInsets.only(bottom: 14),
+                child: Text(a, style: const TextStyle(fontSize: 20, color: _accent)),
+              ),
+            text(t(keyCard!.onDisk ? 'key_disk' : 'key_memory')),
+            Text(t('key_again'), style: const TextStyle(color: _dim, fontSize: 14)),
+          ],
         ]),
       ),
     );

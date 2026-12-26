@@ -179,6 +179,19 @@ defmodule LlmOs.Control do
   defp setup_fields(change, nil), do: %{"change" => "setup", "setup" => change}
   defp setup_fields(change, admin), do: Map.put(setup_fields(change, nil), "admin", admin)
 
+  @doc """
+  Writes the `api_key` audit entry of the network API key this machine made
+  itself (docs/first-boot-key.ko.md 6절): `event` is `created` or `replaced`,
+  `kept` is `disk` or `memory`. Never the key, a part of it or a hash.
+  `{:ok, seq}` or `{:error, :persistence_degraded}`.
+  """
+  def note_api_key(event, kept) when event in ["created", "replaced"] and kept in ["disk", "memory"],
+    do:
+      GenServer.call(
+        __MODULE__,
+        {:note, %{"change" => "api_key", "api_key" => %{"event" => event, "kept" => kept}}}
+      )
+
   @doc "The entries that changed a setting (`set`, `revert`), as audit predicates read them."
   def change_entry?(%{"change" => c}), do: c in ["set", "revert"]
   def change_entry?(_), do: false

@@ -310,7 +310,7 @@ end
 
 defmodule LlmOs.ApiKeySchemaTest do
   # The `api_key` audit entry (llmos-state v1, docs/first-boot-key.ko.md).
-  # Contract only: nothing in lib/ writes it yet.
+  # Written by LlmOs.ApiKey (api_key_test covers the writing).
   use ExUnit.Case, async: true
   alias LlmOs.Schema
 
