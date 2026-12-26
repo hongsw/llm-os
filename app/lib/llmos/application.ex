@@ -36,8 +36,12 @@ defmodule LlmOs.Application do
     apps? = LlmOs.Apps.any?()
     apps = if apps?, do: [LlmOs.Apps], else: []
 
+    # This process outlives the state servers: what they need to tell a crash
+    # of one of them from a boot stays here (LlmOs.State).
+    LlmOs.State.keep()
+
     children =
-      [LlmOs.Store, LlmOs.Control, LlmOs.Task] ++
+      [LlmOs.State] ++
         memlog ++
         pressure ++
         engine ++

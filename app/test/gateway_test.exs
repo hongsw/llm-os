@@ -212,9 +212,7 @@ defmodule LlmOs.GatewayTest do
 
       assert_received {:children, ids}
       refute LlmOs.Engine in ids
-      assert LlmOs.Store in ids
-      assert LlmOs.Control in ids
-      assert LlmOs.Task in ids
+      assert LlmOs.State in ids
 
       assert out =~
                "LLMOS backend      gateway  upstream=http://127.0.0.1:#{up}/v1  model=-  upstream_key=set"

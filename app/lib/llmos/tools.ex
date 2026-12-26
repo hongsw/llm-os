@@ -366,10 +366,15 @@ defmodule LlmOs.Tools do
   @not_recorded "not changed: the audit log cannot be written to the data disk " <>
                   "(GET /v1/llmos/status, persistence), so no change is made until the next boot. Nothing was changed"
 
+  # docs/persistence.ko.md 14: approved through a Control that crashed since.
+  @approval_lost "not changed: a part of the machine restarted after this was approved, so the approval is gone. " <>
+                   "Nothing was changed; ask again"
+
   def apply_change("llmos_set_generation", args, meta) do
     case LlmOs.Control.set(args, Map.put(meta, "tool", "llmos_set_generation")) do
       {:ok, before, after_, seq} -> {:ok, change_result("changed", before, after_), seq}
       {:error, :persistence_degraded} -> {:error, @not_recorded}
+      {:error, :approval_lost} -> {:error, @approval_lost}
     end
   end
 
@@ -383,6 +388,9 @@ defmodule LlmOs.Tools do
 
       {:error, :persistence_degraded} ->
         {:error, @not_recorded}
+
+      {:error, :approval_lost} ->
+        {:error, @approval_lost}
 
       {:error, :stale} ->
         {:error,

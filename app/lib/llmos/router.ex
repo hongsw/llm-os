@@ -807,6 +807,7 @@ defmodule LlmOs.Router do
               |> put_in([:loop, :ctx, :approval], id)
               |> put_in([:loop, :ctx, :task_id], task)
               |> put_in([:loop, :ctx, :admin], admin)
+              |> put_in([:loop, :ctx, :control], entry[:control])
 
             outcome =
               LlmOs.ToolLoop.resume(parked, :approve, LlmOs.Lang.strings(lang)["approval_applied_error"])

@@ -22,7 +22,10 @@ defmodule LlmOs.Store do
   then refuse whatever must be recorded.
 
   Started before `LlmOs.Control` and `LlmOs.Task`, which take what was read
-  back with `take_loaded/0` in their `init`.
+  back with `take_loaded/1` in their `init`. When one of the three crashes
+  and starts again while the machine stays up (`LlmOs.State`,
+  docs/persistence.ko.md 14절), they get what was written up to now, not
+  what was read at boot: `now` follows every audit entry of this boot.
   """
   use GenServer
   require Logger
@@ -37,18 +40,26 @@ defmodule LlmOs.Store do
   def zero, do: @zero
 
   @doc """
-  What was read back at boot, each part handed out once.
+  What there is to go on from.
 
-  `take_loaded(:audit)` (for `LlmOs.Control`): `%{audit: [entry], seq: n,
-  mode, integrity, truncated: [..], tasks: n, approvals_lost: n}`. `seq` is
-  the highest audit seq known (also from task records), so that numbers
-  never repeat.
+  `take_loaded(:audit)` (for `LlmOs.Control`), at boot: `%{boot: true,
+  audit: [entry], seq: n, mode, integrity, truncated: [..], tasks: n,
+  approvals_lost: n}`. `seq` is the highest audit seq known (also from task
+  records), so that numbers never repeat. Once this boot's entry is written
+  (or could not be), `%{boot: false, audit: [entry], seq: n, dropped: n,
+  setting: %{overrides, undo, applied}}`: the machine as the log says it is.
 
-  `take_loaded(:tasks)` (for `LlmOs.Task`): `[{record, ok?}]` in order;
-  `ok?` is false for a task whose record failed the chain check.
+  `take_loaded(:tasks)` (for `LlmOs.Task`): `{after, [{record, ok?}]}`, the
+  records in order; `ok?` is false for a task whose record failed the chain
+  check. `after` is `:boot`, `:control` (Control started again too, so the
+  approvals it held are gone) or `:task` (nothing else did). It stays so
+  until `tasks_ready/0`.
   """
   def take_loaded(part) when part in [:audit, :tasks],
     do: GenServer.call(__MODULE__, {:take_loaded, part})
+
+  @doc "Task has taken over its records (`take_loaded(:tasks)`)."
+  def tasks_ready, do: GenServer.call(__MODULE__, :tasks_ready)
 
   @doc "Appends an audit entry. `:ok` or `{:error, reason}`."
   def append_audit(entry) when is_map(entry),
@@ -71,10 +82,82 @@ defmodule LlmOs.Store do
 
   @impl true
   def init(opts) do
-    case dir(opts) do
-      nil -> {:ok, memory()}
-      d -> {:ok, open_dir(d, opts)}
+    s =
+      case dir(opts) do
+        nil -> memory()
+        d -> open_dir(d, opts)
+      end
+
+    {:ok, resume(s, LlmOs.State.get(:now))}
+  end
+
+  # `now`: this boot so far. `booted`: its boot entry was dealt with.
+  # `tasks_after`: what Task starts after. `degraded`: the reason, if so.
+  # `audit`: the newest entries, newest first.
+  defp first(l) do
+    {kept, dropped} = trim(Enum.reverse(l.audit), 0)
+
+    %{
+      booted: false,
+      tasks_after: :boot,
+      degraded: nil,
+      seq: l.seq,
+      setting: %{overrides: LlmOs.Control.defaults(), undo: [], applied: 0},
+      audit: kept,
+      dropped: dropped
+    }
+  end
+
+  defp resume(s, nil), do: keep(s, first(s.loaded))
+
+  # Store itself crashed. The disk may have one entry more than `now`: the
+  # crash came between the two.
+  defp resume(s, now) do
+    now =
+      s.loaded.audit
+      |> Enum.filter(&(is_integer(&1["seq"]) and &1["seq"] > now.seq))
+      |> Enum.reduce(now, &follow/2)
+
+    s =
+      if s.mode == :memory,
+        do: %{s | latest: LlmOs.State.get(:latest) || %{}, order: LlmOs.State.get(:order) || []},
+        else: s
+
+    s = if now.degraded, do: degrade(%{s | now: now}, now.degraded), else: s
+    keep(s, now)
+  end
+
+  defp keep(s, now) do
+    now = if s.mode == :degraded, do: %{now | degraded: s.reason}, else: now
+    LlmOs.State.put(:now, now)
+    %{s | now: now}
+  end
+
+  # What an audit entry makes of `now` (LogMatchesState in
+  # specs/tla/Approval.tla: the setting is the log of this boot, replayed).
+  defp follow(e, now) do
+    {audit, dropped} = trim([e | now.audit], now.dropped)
+    now = %{now | seq: e["seq"], audit: audit, dropped: dropped}
+    c = now.setting
+
+    case e do
+      %{"change" => "set", "before" => b, "after" => a} ->
+        %{now | setting: %{overrides: a, undo: [b | c.undo], applied: c.applied + 1}}
+
+      %{"change" => "revert", "after" => a} ->
+        %{now | setting: %{overrides: a, undo: Enum.drop(c.undo, 1), applied: c.applied + 1}}
+
+      %{"change" => "boot"} ->
+        %{now | booted: true}
+
+      _ ->
+        now
     end
+  end
+
+  defp trim(audit, dropped) do
+    kept = Enum.take(audit, LlmOs.Control.max_audit())
+    {kept, dropped + length(audit) - length(kept)}
   end
 
   # Tests set the directory and limits through the application environment.
@@ -104,6 +187,7 @@ defmodule LlmOs.Store do
       tasks_size: 0,
       latest: %{},
       order: [],
+      now: nil,
       loaded: %{audit: [], tasks: [], seq: 0, truncated: []}
     }
 
@@ -176,15 +260,23 @@ defmodule LlmOs.Store do
     %{s | mode: :degraded, reason: reason_name(reason)}
   end
 
+  defp reason_name(r) when is_binary(r), do: r
   defp reason_name(r) when is_atom(r), do: Atom.to_string(r)
   defp reason_name(r), do: inspect(r)
 
   @impl true
+  def handle_call({:take_loaded, :audit}, _from, %{now: %{booted: true} = n} = s) do
+    after_ = if n.tasks_after == :boot, do: :boot, else: :control
+    out = %{boot: false, audit: Enum.reverse(n.audit), seq: n.seq, dropped: n.dropped, setting: n.setting}
+    {:reply, out, keep(s, %{n | tasks_after: after_})}
+  end
+
   def handle_call({:take_loaded, :audit}, _from, s) do
     l = s.loaded
     live = for {t, true} <- l.tasks, t["machine"]["phase"] not in ["done", "failed"], do: t["machine"]
 
     out = %{
+      boot: true,
       audit: l.audit,
       seq: l.seq,
       mode: s.mode,
@@ -194,11 +286,24 @@ defmodule LlmOs.Store do
       approvals_lost: Enum.count(live, &(&1["phase"] == "await" or &1["approved"] == true))
     }
 
-    {:reply, out, %{s | loaded: %{l | audit: []}}}
+    # In memory no boot entry is written: this is all there is of the boot.
+    {:reply, out, if(s.mode == :memory, do: keep(s, %{s.now | booted: true}), else: s)}
   end
 
-  def handle_call({:take_loaded, :tasks}, _from, s),
-    do: {:reply, s.loaded.tasks, %{s | loaded: %{s.loaded | tasks: []}}}
+  # At boot, or when Store read the disk again: with the check of each line.
+  def handle_call({:take_loaded, :tasks}, _from, %{loaded: %{tasks: [_ | _] = t}} = s),
+    do: {:reply, {s.now.tasks_after, t}, s}
+
+  # Later: the newest record of each, as written since.
+  def handle_call({:take_loaded, :tasks}, _from, s) do
+    t = for id <- s.order, line = s.latest[id], do: {JSON.decode!(line)["task"], true}
+    {:reply, {s.now.tasks_after, t}, s}
+  end
+
+  def handle_call(:tasks_ready, _from, s) do
+    s = %{s | loaded: %{s.loaded | audit: [], tasks: []}}
+    {:reply, :ok, keep(s, %{s.now | tasks_after: :task})}
+  end
 
   def handle_call(:status, _from, s) do
     {:reply,
@@ -210,6 +315,10 @@ defmodule LlmOs.Store do
        head: s.audit_head
      }, s}
   end
+
+  # The boot entry that could not be written is not written later either.
+  def handle_call({:append, :audit, %{"change" => "boot"}}, _from, %{mode: :degraded} = s),
+    do: {:reply, {:error, :persistence_degraded}, keep(s, %{s.now | booted: true})}
 
   def handle_call({:append, _, _}, _from, %{mode: :degraded} = s),
     do: {:reply, {:error, :persistence_degraded}, s}
@@ -230,27 +339,43 @@ defmodule LlmOs.Store do
     case write_line(s, kind, line) do
       {:ok, s} ->
         s = Map.put(s, head_key, hash)
-        s = if kind == :task, do: remember(s, body["id"], line), else: s
+
+        s =
+          if kind == :task,
+            do: remember(s, body["id"], line),
+            else: keep(s, follow(body, s.now))
 
         case after_write(s, kind) do
           {:ok, s} -> {:reply, :ok, s}
           # The line is on disk; only the rotation failed. Later writes are refused.
-          {:error, r, s} -> {:reply, :ok, degrade(s, r)}
+          {:error, r, s} -> {:reply, :ok, s |> degrade(r) |> then(&keep(&1, &1.now))}
         end
 
       {:error, r} ->
-        {:reply, {:error, :persistence_degraded}, degrade(s, r)}
+        s = degrade(s, r)
+        # The boot entry that could not be written is not written later either.
+        booted = s.now.booted or body["change"] == "boot"
+        {:reply, {:error, :persistence_degraded}, keep(s, %{s.now | booted: booted})}
     end
   end
 
   @impl true
   def handle_cast({:drop_task, id}, s),
-    do: {:noreply, %{s | latest: Map.delete(s.latest, id), order: List.delete(s.order, id)}}
+    do: {:noreply, kept_tasks(%{s | latest: Map.delete(s.latest, id), order: List.delete(s.order, id)})}
 
   defp remember(s, id, line) do
     order = if Map.has_key?(s.latest, id), do: s.order, else: s.order ++ [id]
-    %{s | latest: Map.put(s.latest, id, line), order: order}
+    kept_tasks(%{s | latest: Map.put(s.latest, id, line), order: order})
   end
+
+  # Without a disk the records are nowhere else if Store crashes.
+  defp kept_tasks(%{mode: :memory} = s) do
+    LlmOs.State.put(:latest, s.latest)
+    LlmOs.State.put(:order, s.order)
+    s
+  end
+
+  defp kept_tasks(s), do: s
 
   defp write_line(%{mode: :memory} = s, _kind, _line), do: {:ok, s}
 
