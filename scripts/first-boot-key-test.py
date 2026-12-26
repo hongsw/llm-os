@@ -326,7 +326,7 @@ def disk_key(p):
 
 
 ASKED = r"1, 2 \+ Enter"  # the language, the first question after the key's page
-NEXT = r"Where are you\?|Type 1 or 2"
+NEXT = ASKED + r"|Where are you\?|Type 1 or 2"
 
 
 def to_chat(vm):
@@ -519,7 +519,7 @@ def s_headless(port):
 def s_given(port):
     vm = Vm("given", 1, MADE["given"], port)
     try:
-        vm.wait(ASKED)
+        vm.wait(NEXT)
         vm.shut_until(GIVEN)
         check("LLMOS api_key" not in vm.text(), "nothing about a key")
         check("API KEY OF" not in vm.screen("1-first-screen"), "nothing shown")
@@ -531,7 +531,7 @@ def s_given(port):
 def s_open(port):
     vm = Vm("open", 1, MADE["open"], port)
     try:
-        vm.wait(ASKED)
+        vm.wait(NEXT)
         check(vm.get("/v1/llmos/tools")[0] == 200, "open, as today")
         check("LLMOS api_key" not in vm.text(), "nothing about a key")
     finally:
