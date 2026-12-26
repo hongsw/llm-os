@@ -154,4 +154,25 @@ defmodule LlmOs.LangTimeTest do
     own = [%{"role" => "system", "content" => "be brief"} | @user]
     assert Lang.apply_time(own, own, "", "Asia/Seoul") == own
   end
+
+  test "every label the page asks for is in the string table" do
+    page = File.read!(Path.expand("../priv/index.html", __DIR__))
+
+    keys =
+      for [_, k] <- Regex.scan(~r/(?:data-t(?:-placeholder)?="|\bt\(')([a-z_]+)["']/, page) ++
+                      Regex.scan(~r/'(key_[a-z]+)'/, page),
+          uniq: true,
+          do: k
+
+    assert "key_wrong" in keys and "send" in keys
+    assert keys -- Map.keys(Lang.strings("en")) == []
+  end
+
+  # A named input, or a form that submits, could put the key into a URL.
+  test "the page's key input has no name" do
+    page = File.read!(Path.expand("../priv/index.html", __DIR__))
+    assert [input] = Regex.run(~r/<input id="key"[^>]*>/, page)
+    refute input =~ "name="
+    assert input =~ ~s(type="password")
+  end
 end
