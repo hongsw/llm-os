@@ -89,10 +89,11 @@ TLC는 [tla2tools.jar](https://github.com/tlaplus/tlaplus) v1.8.0(2026-12-16, MI
 ```sh
 specs/tla/check.sh          # Approval, Approval3, OldRevert, OldError, OldClaim, OldNoExpiry, OldNoScope, OldNoTarget, Task 등
 specs/tla/check.sh --full   # + ApprovalFull
+specs/tla/check.sh Approval  # 한 부분만: Approval, Approval3, rest(나머지 전부). CI는 셋을 동시에 돌린다
 JAVA=/opt/homebrew/opt/openjdk/bin/java specs/tla/check.sh   # java 고르기
 ```
 
-Java 11 이상이 필요하다. CI(`.github/workflows/tla.yml`)는 `specs/tla/`가 바뀔 때 `check.sh`를 돈다(Temurin 21, 약 2분 30초). `mix test`는 `.github/workflows/test.yml`이 모든 PR과 main 푸시에서 돈다(9절).
+Java 11 이상이 필요하다. CI(`.github/workflows/tla.yml`)는 `specs/tla/`가 바뀔 때 `check.sh`를 세 부분으로 나눠 동시에 돈다(Temurin 21). `mix test`는 `.github/workflows/test.yml`이 모든 PR과 main 푸시에서 돈다(9절).
 
 측정(12코어 Mac, Homebrew OpenJDK 27, `-workers auto`). 아래 표의 상태 수는 감사 로그 불변식을 넣기 전이다. 넣은 뒤(`claimed`, `flagged` 변수, `AnswerOnly` 행동 추가)는 `Approval` 2,899,968개, `Approval3` 3,538,432개, `ApprovalFull` 28,307,456개, `OldClaim`은 `ClaimsChecked` 위반(수십~수백 상태)이고, `check.sh` 전체가 약 75초, `--full`이 약 6분이다.
 
@@ -175,7 +176,7 @@ TLC의 반례(10단계, 요약):
 | 워크플로 | 언제 | 무엇 | 걸린 시간 |
 |---|---|---|---|
 | `.github/workflows/test.yml` | 모든 PR, main 푸시 | `mix deps.get && mix test`. OTP·Elixir는 이미지와 같은 고정 버전(`upstream/elixir_unikernel/Makefile`의 `OTP_TAG`, `ELIXIR_TAG`, 지금 OTP 29.1.1, Elixir 1.20.4) | 약 1분 |
-| `.github/workflows/tla.yml` | `specs/tla/` 변경 | `specs/tla/check.sh` | 약 2분 30초 |
+| `.github/workflows/tla.yml` | `specs/tla/` 변경 | `specs/tla/check.sh`(세 부분을 동시에) | 가장 긴 부분 약 6분 |
 
 CI에서 돌지 않는 것과 그 이유:
 
