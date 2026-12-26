@@ -291,8 +291,8 @@ end
 
 defmodule LlmOs.SetupSchemaTest do
   # The `setup` audit entry (llmos-state v1, docs/setup-approval.ko.md).
-  # Contract only: nothing in lib/ writes it yet, so the machine's own checker
-  # is held to the same examples as CI's check-jsonschema.
+  # The machine's own checker is held to the same examples as CI's
+  # check-jsonschema; what it writes is checked in setup_approval_test.exs.
   use ExUnit.Case, async: true
   alias LlmOs.Schema
 

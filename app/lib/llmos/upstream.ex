@@ -16,7 +16,10 @@ defmodule LlmOs.Upstream do
 
   Without these, the choice saved from the console's first screen applies
   (`LlmOs.Setup`: URL and model in `/data/llmos/setup.json`, the key in
-  `/data/llmos/upstream_api_key`).
+  `/data/llmos/upstream_api_key`). A saved key goes only to the address it
+  was entered for (docs/setup-approval.ko.md): with `llmos.upstream=` it is
+  used when no backend was saved (a volume with just the key file) or the
+  saved address is the same one.
 
   Mint is plain Elixir over `:gen_tcp`/`:ssl`, so nothing has to be linked into
   `beam.smp`. The connection belongs to the calling process and is read in
@@ -65,6 +68,34 @@ defmodule LlmOs.Upstream do
   def api_key?, do: api_key() != nil
 
   @doc """
+  Where conversations are answered now, as the audit log records it
+  (`destination` in `priv/schemas/llmos-state.v1.schema.json`). A gateway
+  without a usable address sends nothing anywhere and counts as built-in.
+  """
+  def destination do
+    case config() do
+      {:ok, cfg} ->
+        %{
+          "backend" => "gateway",
+          "upstream" => cfg.url,
+          "api_key" => if(api_key?(), do: "set", else: "unset")
+        }
+
+      {:error, _} ->
+        builtin()
+    end
+  end
+
+  @doc false
+  def builtin, do: %{"backend" => "builtin", "api_key" => "unset"}
+
+  @doc """
+  Can this key be sent in a header? Printable ASCII only: the HTTP client
+  refuses anything else, and by then the key would be in its error text.
+  """
+  def valid_key?(key), do: key =~ ~r/\A[\x20-\x7e]*\z/
+
+  @doc """
   Sends one request and folds `fun` over the response as it arrives:
   `{:status, n}`, `{:headers, list}`, then any number of `{:data, binary}`.
   `fun` returns `{:cont, acc}`, or `{:halt, acc}` to drop the connection.
@@ -82,7 +113,7 @@ defmodule LlmOs.Upstream do
            transport_opts: [timeout: @connect_timeout] ++ tls
          ],
          {:ok, conn} <- Mint.HTTP.connect(cfg.scheme, cfg.host, cfg.port, opts) do
-      case Mint.HTTP.request(conn, method, cfg.path <> path, headers(body), body) do
+      case Mint.HTTP.request(conn, method, cfg.path <> path, headers(cfg, body), body) do
         {:ok, conn, ref} ->
           receive_loop(conn, ref, timeout, acc, fun)
 
@@ -137,8 +168,8 @@ defmodule LlmOs.Upstream do
 
   # The client's own Authorization header is for this machine and is never
   # forwarded.
-  defp headers(body) do
-    auth = if key = api_key(), do: [{"authorization", "Bearer " <> key}], else: []
+  defp headers(cfg, body) do
+    auth = if key = key_for(cfg), do: [{"authorization", "Bearer " <> key}], else: []
     type = if body, do: [{"content-type", "application/json"}], else: []
 
     [
@@ -149,14 +180,53 @@ defmodule LlmOs.Upstream do
       type ++ auth
   end
 
-  defp api_key do
-    default_file = LlmOs.Setup.key_path() || "/data/llmos/upstream_api_key"
+  # The settings may have changed since the caller read `cfg`. The key is read
+  # first and the address compared after it: a new key is saved only once the
+  # new address is in effect, so a key never goes to the address before it.
+  defp key_for(%{url: url}) do
+    key = api_key()
+    if key && match?({:ok, %{url: ^url}}, config()), do: key
+  end
 
-    presence(Cmdline.get("llmos.upstream_api_key")) ||
-      case File.read(Cmdline.get("llmos.upstream_api_key_file", default_file)) do
-        {:ok, key} -> key |> String.trim() |> presence()
-        _ -> nil
-      end
+  defp api_key do
+    case fixed_key() do
+      {:fixed, key} -> key
+      :stored -> if stored_key_fits?(), do: read_key(LlmOs.Setup.key_path())
+    end
+  end
+
+  @doc false
+  # `{:fixed, key | nil}` when the key does not come from the file that
+  # `LlmOs.Setup` writes, else `:stored`.
+  def fixed_key do
+    saved = LlmOs.Setup.key_path()
+    file = Cmdline.get("llmos.upstream_api_key_file", saved || "/data/llmos/upstream_api_key")
+
+    cond do
+      key = presence(Cmdline.get("llmos.upstream_api_key")) -> {:fixed, key}
+      file != saved -> {:fixed, read_key(file)}
+      true -> :stored
+    end
+  end
+
+  defp stored_key_fits? do
+    case {Cmdline.get("llmos.upstream"), LlmOs.Setup.current()} do
+      {nil, _} -> true
+      {_, nil} -> true
+      {url, %{"upstream" => saved}} -> same_address?(url, saved)
+      _ -> false
+    end
+  end
+
+  defp same_address?(a, b) do
+    with {:ok, %{url: u}} <- parse_url(a), {:ok, %{url: ^u}} <- parse_url(b), do: true, else: (_ -> false)
+  end
+
+  defp read_key(file) do
+    case File.read(file) do
+      {:ok, key} -> key |> String.trim() |> presence()
+      _ -> nil
+    end
   end
 
   @doc "Validates and normalises an upstream base URL: `{:ok, cfg} | {:error, reason}`."
@@ -188,6 +258,10 @@ defmodule LlmOs.Upstream do
   defp presence(s), do: s
 
   defp describe(%{reason: :timeout}), do: :timeout
+  # Its message would quote the value, which is the key.
+  defp describe(%{reason: {:invalid_header_value, name, _}}),
+    do: "the value for the header #{name} is not printable ASCII"
+
   defp describe(s) when is_binary(s), do: s
   defp describe(e) when is_exception(e), do: Exception.message(e)
 end
