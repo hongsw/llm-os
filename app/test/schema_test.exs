@@ -288,3 +288,22 @@ defmodule LlmOs.PressureSchemaTest do
         do: assert({:error, _} = Schema.validate(s, read(f)), f)
   end
 end
+
+defmodule LlmOs.SetupSchemaTest do
+  # The `setup` audit entry (llmos-state v1, docs/setup-approval.ko.md).
+  # Contract only: nothing in lib/ writes it yet, so the machine's own checker
+  # is held to the same examples as CI's check-jsonschema.
+  use ExUnit.Case, async: true
+  alias LlmOs.Schema
+
+  @state Path.expand("../priv/schemas/llmos-state.v1.schema.json", __DIR__)
+  @dir Path.expand("../../specs/state", __DIR__)
+
+  test "setup examples pass and the invalid ones are refused" do
+    s = Schema.load!(@state)
+    assert [_ | _] = ok = Path.wildcard(Path.join(@dir, "examples/audit-setup-*.json"))
+    assert [_ | _] = bad = Path.wildcard(Path.join(@dir, "invalid/setup-*.json"))
+    for f <- ok, do: assert(Schema.validate(s, JSON.decode!(File.read!(f))) == :ok, f)
+    for f <- bad, do: assert({:error, _} = Schema.validate(s, JSON.decode!(File.read!(f))), f)
+  end
+end

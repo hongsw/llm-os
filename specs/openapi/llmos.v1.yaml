@@ -288,7 +288,8 @@ paths:
           description: |
             Unknown, already decided or expired. A reboot drops every
             waiting change (the parked answer is not on disk), so an id from
-            before the reboot is unknown (docs/persistence.ko.md).
+            before the reboot is unknown (docs/persistence.ko.md). So does
+            a restart of `LlmOs.Control` alone (section 14 there).
           content:
             application/json:
               schema:
@@ -307,7 +308,10 @@ paths:
         On the data disk (`<data>/llmos/state/audit.jsonl`, the format in
         `app/priv/schemas/llmos-state.v1.schema.json`): each entry is on
         disk (fsync) before the change it records takes effect, and a
-        reboot keeps it. Every boot writes a `boot` entry. Without a data
+        reboot keeps it. Every boot writes one `boot` entry; a part of the
+        machine that crashes and starts again while the machine stays up
+        writes none, and the log and its numbers go on (section 14 of
+        docs/persistence.ko.md). Without a data
         disk the log is in memory and a reboot starts empty, as before
         (`persistence.mode` says which). docs/persistence.ko.md.
 
@@ -631,10 +635,25 @@ paths:
       operationId: postSetup
       summary: Change the backend choice
       description: |
-        Allowed from the local socket, or over the network with the admin
-        token in `x-llmos-admin-token` (a signed token needs scope `setup`).
-        Applies at once. The API key never
+        Over the network every form needs the admin token in
+        `x-llmos-admin-token` (a signed token needs scope `setup`). From
+        the local listeners it needs none, except for a change of the
+        destination (next paragraph). Applies at once. The API key never
         comes back. `saved` is false when there is no data volume.
+
+        **Changing where conversations are answered** (draft,
+        docs/setup-approval.ko.md; not implemented yet). The destination is
+        the backend, `upstream` and the upstream key. A request that
+        changes it to a gateway address, or changes the key, needs the
+        admin token on the local listeners too; without one it answers 403
+        and nothing changes. Going back to `builtin`, and a request that
+        leaves the destination as it is (the same `upstream`, no `api_key`;
+        `model`, `lang`, `tz` only), stay free of the token there. The
+        first setup of a machine, which may have no administrator yet, is
+        made at the console, where the person at the keyboard confirms it.
+        Each change of the destination is a `setup` entry of the audit log,
+        written before the change; when it cannot be written, nothing
+        changes (503).
 
         `tz` (optional in every form) is the time zone the person chose on
         the first screen. It only changes what is shown as local time and
@@ -659,12 +678,19 @@ paths:
                       const: gateway
                     upstream:
                       type: string
-                      description: http:// or https:// URL
+                      description: |
+                        http:// or https:// URL, without user name,
+                        password, query or fragment (400): it is shown in
+                        the audit log.
                     model:
                       type: string
                     api_key:
                       type: string
-                      description: Absent keeps the saved key, "" deletes it.
+                      description: |
+                        Absent keeps the saved key while `upstream` stays
+                        the same, "" deletes it. A key is only for the
+                        address it was entered for: a change of `upstream`
+                        or to `builtin` without a new key deletes it.
                     lang:
                       enum: [ko, en]
                     tz:
@@ -714,7 +740,8 @@ paths:
           $ref: "#/components/responses/Unauthorized"
         "403":
           description: |
-            Asked over the network without an admin token that allows it.
+            Asked over the network, or for a change of the destination on
+            a local listener, without an admin token that allows it.
             `error.code` says why (see the `AdminToken` parameter).
           content:
             application/json:
@@ -728,6 +755,8 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/Error"
+        "503":
+          $ref: "#/components/responses/PersistenceDegraded"
   /v1/llmos/apps:
     get:
       tags: [llmos]
@@ -878,7 +907,8 @@ components:
           (`llmos.admin_keys_file=`) or `llmos.admin_key=<kid>:<key>`. The
           machine has no private key. At most 3600 seconds from `iat` to
           `exp`, 60 seconds of clock skew. Scopes: `approve` (approve a
-          change), `setup` (POST /v1/llmos/setup over the network),
+          change), `setup` (POST /v1/llmos/setup over the network, and
+          for a change of the destination on the local listeners),
           `tasks.submit` (POST /v1/llmos/tasks over the network),
           `tasks.verdict` (external verdicts, contract PR #52).
         - **Shared secret** (deprecated, accepted during the transition):
@@ -1259,13 +1289,16 @@ components:
         A change of the machine (`set`, `revert`), the verdict of an
         external judge on a task (`external_verdict`, which changes no
         setting: it decides a task, with the admin token), or a boot
-        (`boot`: the setting went back to the defaults, `before` is what it
+        (`boot`, exactly one for each boot of the machine: the setting went back to the defaults, `before` is what it
         was in the last entry before, `after` the defaults; `restored` says
         what was read back from the disk), or a KV compression
         (`kv_compressed`, draft with `llmos-pressure` v1,
         docs/memory-pressure.ko.md: under memory pressure the engine made
         the model forget part of a running chat turn; `kv` says how much
-        and which turn, so the chat page can show it). Audit predicates of
+        and which turn, so the chat page can show it), or a change of where
+        conversations are answered (`setup`, draft,
+        docs/setup-approval.ko.md: from where to where, and who allowed
+        it, never the key). Audit predicates of
         tasks and claim checks read only `set` and `revert` entries.
       required: [seq, at, change]
       if:
@@ -1289,19 +1322,28 @@ components:
           then:
             required: [kv]
           else:
-            required: [task_id, judge, results, contract_sha256]
+            if:
+              properties:
+                change:
+                  const: setup
+            then:
+              required: [setup]
+            else:
+              required: [task_id, judge, results, contract_sha256]
       properties:
         seq:
           type: integer
           minimum: 1
           description: |
-            From 1, never reused, across reboots while the log is on the
-            data disk (from 1 after every boot without one).
+            From 1, each higher than the one before and never reused:
+            across reboots while the log is on the data disk (from 1 after
+            every boot without one), and within a boot, with or without a
+            disk, also when a part of the machine crashes and starts again.
         at:
           type: integer
           description: Unix time, seconds (the machine's clock).
         change:
-          enum: [set, revert, external_verdict, boot, kv_compressed]
+          enum: [set, revert, external_verdict, boot, kv_compressed, setup]
         before:
           $ref: "#/components/schemas/Overrides"
         after:
@@ -1375,6 +1417,36 @@ components:
               description: The pressure directive this answered.
             level:
               enum: [elevated, critical]
+        setup:
+          type: object
+          description: |
+            `setup`: the destination before and after (llmos-state v1
+            `setupChange`). Written before the change is saved.
+          required: [before, after, key_replaced, authorized_by]
+          properties:
+            before:
+              $ref: "#/components/schemas/Destination"
+            after:
+              $ref: "#/components/schemas/Destination"
+            key_replaced:
+              type: boolean
+              description: |
+                The change brought a new upstream key, also when one was
+                set before (`set` to `set`).
+            authorized_by:
+              enum: [first_setup, console, admin, local, boot_config]
+              description: |
+                `first_setup`: a person at the console, on a machine with
+                no saved choice (it may have no administrator yet).
+                `console`: a person at the console later (`/setup`).
+                `admin`: the admin token; `admin` says which.
+                `local`: a local listener without a token, only back to
+                `builtin`.
+                `boot_config`: found at boot to differ from the last entry
+                (the kernel command line, or the disk changed while the
+                machine was off); the machine cannot know who did it. A
+                key replaced by another key that way is not noticed.
+          additionalProperties: false
         restored:
           type: object
           description: "`boot`: what this boot read back from the data disk."
@@ -1408,7 +1480,8 @@ components:
           type: object
           description: |
             How this entry was authorized: the approval of a `set` or
-            `revert`, or the submission of an `external_verdict`. `signed`
+            `revert`, the submission of an `external_verdict`, or a `setup`
+            with `authorized_by: admin`. `signed`
             names the key and the token (`kid`, `jti`), never the token
             itself; `secret` is the deprecated shared secret. Kept on the
             data disk with the rest of the entry (llmos-state).
@@ -1429,6 +1502,23 @@ components:
           type: [number, "null"]
         max_tokens:
           type: [integer, "null"]
+    Destination:
+      type: object
+      description: |
+        Where conversations are answered. The upstream key is only `set` or
+        `unset`: no value, no part of it, no hash of it.
+      required: [backend, api_key]
+      properties:
+        backend:
+          enum: [builtin, gateway]
+        upstream:
+          type: string
+          description: |
+            `gateway` only: the base URL, without user name, password,
+            query or fragment.
+        api_key:
+          enum: [set, unset]
+      additionalProperties: false
     ClaimCheck:
       type: object
       description: |
@@ -1553,12 +1643,14 @@ components:
         restore:
           type: array
           description: |
-            What a reboot changed in this task, oldest first
-            (docs/persistence.ko.md): `approval_lost` (it was waiting for an
+            What a reboot, or a restart of `LlmOs.Control` or `LlmOs.Task`
+            alone, changed in this task, oldest first
+            (docs/persistence.ko.md, section 14 for the restarts):
+            `approval_lost` (it was waiting for an
             approval, or held one not used yet; the parked answer is gone
             and the task is back in `run`), `change_reconciled` (the audit
             log has a change of this task its record did not have yet; it
-            is counted as the change step), `rechecked` (the reboot came
+            is counted as the change step), `rechecked` (it came
             while the judge was evaluating; it evaluated again),
             `corrupt_record` (its record on disk failed the check; the task
             is `failed` and its verdict, if any, is not trusted).
