@@ -281,15 +281,24 @@ defmodule LlmOs.Setup do
     :persistent_term.put(@key, choice)
 
     with path when is_binary(path) <- path() || {:error, :no_data_volume},
-         :ok <- File.mkdir_p(Path.dirname(path)) do
-      write_synced(path, JSON.encode!(choice))
+         :ok <- File.mkdir_p(Path.dirname(path)),
+         json = JSON.encode!(choice),
+         :ok <- write_synced(spare(path), json) do
+      write_synced(path, json)
     end
   end
+
+  # Writing a file empties it first, so a power cut in the middle leaves it
+  # empty or cut short, and the choice saved before is gone too. The spare is
+  # complete on the disk before the file itself is touched, and `read/0` takes
+  # it when the file is there but broken. Not a rename: ext2 has no journal,
+  # and a rename cut in the middle can leave neither name.
+  defp spare(path), do: path <> ".new"
 
   @doc "Forgets the saved choice and deletes the file (the time zone too)."
   def clear do
     :persistent_term.put(@key, nil)
-    if p = path(), do: File.rm(p)
+    if p = path(), do: Enum.each([spare(p), p], &File.rm/1)
     :ok
   end
 
@@ -346,9 +355,15 @@ defmodule LlmOs.Setup do
     end
   end
 
+  # No file: nothing was chosen (deleting it asks again), whatever the spare
+  # says.
   defp read do
-    with p when is_binary(p) <- path(),
-         {:ok, body} <- File.read(p),
+    p = path()
+    if p && File.exists?(p), do: decode(p) || decode(spare(p))
+  end
+
+  defp decode(file) do
+    with {:ok, body} <- File.read(file),
          {:ok, %{} = m} <- JSON.decode(body),
          true <- Map.has_key?(m, "backend") or Map.has_key?(m, "tz") do
       m
