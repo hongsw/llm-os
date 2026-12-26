@@ -307,3 +307,21 @@ defmodule LlmOs.SetupSchemaTest do
     for f <- bad, do: assert({:error, _} = Schema.validate(s, JSON.decode!(File.read!(f))), f)
   end
 end
+
+defmodule LlmOs.ApiKeySchemaTest do
+  # The `api_key` audit entry (llmos-state v1, docs/first-boot-key.ko.md).
+  # Contract only: nothing in lib/ writes it yet.
+  use ExUnit.Case, async: true
+  alias LlmOs.Schema
+
+  @state Path.expand("../priv/schemas/llmos-state.v1.schema.json", __DIR__)
+  @dir Path.expand("../../specs/state", __DIR__)
+
+  test "api_key examples pass and the invalid ones are refused" do
+    s = Schema.load!(@state)
+    assert [_ | _] = ok = Path.wildcard(Path.join(@dir, "examples/audit-api-key-*.json"))
+    assert [_ | _] = bad = Path.wildcard(Path.join(@dir, "invalid/api-key-*.json"))
+    for f <- ok, do: assert(Schema.validate(s, JSON.decode!(File.read!(f))) == :ok, f)
+    for f <- bad, do: assert({:error, _} = Schema.validate(s, JSON.decode!(File.read!(f))), f)
+  end
+end
