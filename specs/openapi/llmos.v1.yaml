@@ -19,7 +19,10 @@ info:
 
     - the network port `http://<host>:8080` (`llmos.port`). `/v1/*` and
       `/apps/*` need `Authorization: Bearer <llmos.api_key>` when an API key
-      is configured; without one they are open.
+      is configured; without one they are open. Draft
+      (docs/first-boot-key.ko.md): with `llmos.api_key_auto=1` a machine
+      that was given no key makes one before it opens this port, so it is
+      never open.
     - the screen's Unix socket `/tmp/llmos.sock` (`LlmOs.Display.Local`):
       the same routes, marked local, no API key. The Flutter screen
       (`ui/flutter/lib/api.dart`) and apps use it.
@@ -29,7 +32,8 @@ info:
     Some routes behave differently when local (see each operation).
 
     Every error body is `{"error": {"message", "type"}}`. A refused admin
-    token also carries `error.code` (see the `AdminToken` parameter).
+    token also carries `error.code` (see the `AdminToken` parameter), and
+    so does a 401 that no key can satisfy (`api_key_unavailable`).
 
     The OpenAI-compatible routes (`/v1/models`, `/v1/chat/completions`) are
     served by the built-in engine or, in gateway mode, proxied to an upstream
@@ -889,6 +893,15 @@ components:
         `llmos.api_key` (kernel command line) or `/data/llmos/api_key`.
         Guards `/v1/*` and `/apps/*` on the network port when set. Not used
         on the local socket or the apps' loopback listener.
+
+        Draft (docs/first-boot-key.ko.md, not implemented): with
+        `llmos.api_key_auto=1` and neither of the two, the machine makes a
+        random key at boot, four groups of four from
+        `abcdefghijkmnpqrstuvwxyz23456789` joined by `-` (80 bits). The
+        hyphens are part of the key. It is kept in `/data/llmos/api_key`
+        when there is a data disk, else in memory until the next boot. It
+        is shown on the machine's own screen only: no response, audit entry
+        or serial output carries it.
   parameters:
     AdminToken:
       name: x-llmos-admin-token
@@ -949,7 +962,12 @@ components:
           schema:
             $ref: "#/components/schemas/Error"
     Unauthorized:
-      description: An API key is configured and the bearer token is missing or wrong (network port only).
+      description: |
+        An API key is configured and the bearer token is missing or wrong
+        (network port only). `error.code` is `api_key_unavailable` (draft,
+        docs/first-boot-key.ko.md) when the machine had to make its own key
+        and has no source of randomness to make it from: no key is accepted
+        until one is configured.
       headers:
         www-authenticate:
           schema:
@@ -1011,7 +1029,8 @@ components:
               type: string
               description: |
                 Set when an admin token is refused (403); one of the codes
-                listed under the `AdminToken` parameter.
+                listed under the `AdminToken` parameter. Also set on a 401
+                that no key can satisfy (`api_key_unavailable`).
               examples:
                 - admin_key_missing
                 - token_missing
@@ -1021,6 +1040,7 @@ components:
                 - token_scope
                 - secret_disabled
                 - clock_unset
+                - api_key_unavailable
             details:
               type: array
               description: Every reason, when there are several (task submission).
@@ -1298,7 +1318,9 @@ components:
         and which turn, so the chat page can show it), or a change of where
         conversations are answered (`setup`, draft,
         docs/setup-approval.ko.md: from where to where, and who allowed
-        it, never the key). Audit predicates of
+        it, never the key), or a key the machine made for its own network
+        port (`api_key`, draft, docs/first-boot-key.ko.md: that it was made
+        or replaced, never the key). Audit predicates of
         tasks and claim checks read only `set` and `revert` entries.
       required: [seq, at, change]
       if:
@@ -1329,7 +1351,14 @@ components:
             then:
               required: [setup]
             else:
-              required: [task_id, judge, results, contract_sha256]
+              if:
+                properties:
+                  change:
+                    const: api_key
+              then:
+                required: [api_key]
+              else:
+                required: [task_id, judge, results, contract_sha256]
       properties:
         seq:
           type: integer
@@ -1343,7 +1372,7 @@ components:
           type: integer
           description: Unix time, seconds (the machine's clock).
         change:
-          enum: [set, revert, external_verdict, boot, kv_compressed, setup]
+          enum: [set, revert, external_verdict, boot, kv_compressed, setup, api_key]
         before:
           $ref: "#/components/schemas/Overrides"
         after:
@@ -1446,6 +1475,26 @@ components:
                 (the kernel command line, or the disk changed while the
                 machine was off); the machine cannot know who did it. A
                 key replaced by another key that way is not noticed.
+          additionalProperties: false
+        api_key:
+          type: object
+          description: |
+            `api_key`: the machine made a key for its network port
+            (llmos-state v1 `apiKeyMade`). Written before the key takes
+            effect. No value, no part, no hash of it.
+          required: [event, kept]
+          properties:
+            event:
+              enum: [created, replaced]
+              description: |
+                `created`: made at boot, because none was configured.
+                `replaced`: a person at the console asked for a new one
+                (`/key new`); the old key stops working at once.
+            kept:
+              enum: [disk, memory]
+              description: |
+                `memory`: there is no data disk, so the next boot makes
+                another key.
           additionalProperties: false
         restored:
           type: object

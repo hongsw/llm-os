@@ -42,15 +42,16 @@
       "pattern": "^[0-9a-f]{64}$"
     },
     "auditEntry": {
-      "description": "An entry exactly as GET /v1/llmos/audit serves it (AuditEntry in specs/openapi/llmos.v1.yaml). `kv_compressed` (draft with llmos-pressure v1, docs/memory-pressure.ko.md): the Engine dropped or compressed KV of a running turn under a pressure directive; written before the KV is dropped, and never on a tool turn or a turn awaiting approval. `setup` (draft, docs/setup-approval.ko.md): where conversations are answered changed (backend, upstream address, upstream key); written before the change, and never with the key itself.",
+      "description": "An entry exactly as GET /v1/llmos/audit serves it (AuditEntry in specs/openapi/llmos.v1.yaml). `kv_compressed` (draft with llmos-pressure v1, docs/memory-pressure.ko.md): the Engine dropped or compressed KV of a running turn under a pressure directive; written before the KV is dropped, and never on a tool turn or a turn awaiting approval. `setup` (draft, docs/setup-approval.ko.md): where conversations are answered changed (backend, upstream address, upstream key); written before the change, and never with the key itself. `api_key` (draft, docs/first-boot-key.ko.md): the machine made a key for its own network port; written before the key takes effect, and never with the key itself.",
       "type": "object",
       "required": ["seq", "at", "change"],
       "properties": {
         "seq": { "type": "integer", "minimum": 1 },
         "at": { "type": "integer" },
-        "change": { "enum": ["set", "revert", "external_verdict", "boot", "kv_compressed", "setup"] },
+        "change": { "enum": ["set", "revert", "external_verdict", "boot", "kv_compressed", "setup", "api_key"] },
         "kv": { "$ref": "#/$defs/kvCompressed" },
-        "setup": { "$ref": "#/$defs/setupChange" }
+        "setup": { "$ref": "#/$defs/setupChange" },
+        "api_key": { "$ref": "#/$defs/apiKeyMade" }
       },
       "if": {
         "properties": { "change": { "const": "kv_compressed" } }
@@ -75,6 +76,17 @@
         },
         {
           "if": {
+            "properties": { "change": { "const": "api_key" } }
+          },
+          "then": {
+            "required": ["api_key"]
+          },
+          "else": {
+            "not": { "required": ["api_key"] }
+          }
+        },
+        {
+          "if": {
             "required": ["setup"],
             "properties": {
               "setup": {
@@ -88,6 +100,16 @@
           }
         }
       ]
+    },
+    "apiKeyMade": {
+      "description": "What an `api_key` entry records (AuditEntry.api_key in specs/openapi/llmos.v1.yaml): that the machine made a key, and whether it outlives this boot. No value, no part of it, no length, no hash of it.",
+      "type": "object",
+      "required": ["event", "kept"],
+      "properties": {
+        "event": { "enum": ["created", "replaced"] },
+        "kept": { "enum": ["disk", "memory"] }
+      },
+      "additionalProperties": false
     },
     "setupChange": {
       "description": "What a `setup` entry records (AuditEntry.setup in specs/openapi/llmos.v1.yaml).",

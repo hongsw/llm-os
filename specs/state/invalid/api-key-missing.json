@@ -1,0 +1,10 @@
+{
+  "llmos_state": 1,
+  "kind": "audit",
+  "prev": "583f99cba90b0cb596a8f7e0dd12546dcc9f8bf940e476569001b82945bcf337",
+  "entry": {
+    "seq": 2,
+    "at": 1798000500,
+    "change": "api_key"
+  }
+}
