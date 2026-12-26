@@ -2,14 +2,14 @@
 # Model-checks Approval.tla (docs/formal/approval.md), Task.tla (the task
 # instruction draft, docs/task-judge.ko.md), Pressure.tla (the memory
 # pressure draft, docs/memory-pressure.ko.md) and Setup.tla (the backend
-# choice draft, docs/setup-approval.ko.md) with TLC.
+# choice draft, docs/setup-approval.ko.md; its four naive designs must fail)
+# with TLC.
 #   specs/tla/check.sh          the code now (2 and 3 conversations, one
 #                               reboot), the old behaviours and the token
 #                               checks turned off one at a time, which must
 #                               fail, and the task model with its seven naive
 #                               designs, which must fail, and the pressure
-#                               model with its two naive designs, which must fail,
-#                               and the setup model with its four, which must fail
+#                               model with its two naive designs, which must fail
 #   specs/tla/check.sh --full   also 3 conversations with two kinds of claim (~3 min)
 # Needs java (11 or later). JAVA=/path/to/java to pick one.
 set -eu
