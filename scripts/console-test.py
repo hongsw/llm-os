@@ -11,7 +11,7 @@ framebuffer) and drives the text console through both of its inputs:
 and takes QEMU monitor screendumps of the 800x600 framebuffer on the way.
 
 Boot 1 (fresh copy of the data disk): first screen -> "2" on the keyboard
-(local model) -> a question typed on the keyboard -> "안녕하세요" on the serial
+(local model) -> time zone -> a question typed on the keyboard -> "안녕하세요" on the serial
 console (language follows) -> /setup -> "1" (external API) with URL, API key
 and model -> a question to the API. Boot 2 (same disk): straight to the chat
 with the saved API, a question on the keyboard.
@@ -202,7 +202,9 @@ def main():
     for f in os.listdir(OUT):
         if f.endswith((".png", ".ppm", ".log", ".sock")):
             os.remove(os.path.join(OUT, f))
-    env = dict(os.environ, MODEL="", DATA="auto", TIMEOUT="1", THREADS="2", BUILD=BUILD)
+    env = dict(os.environ, MODEL="", DATA="auto", TIMEOUT="1", THREADS="2", BUILD=BUILD,
+               # With the Flutter screen in the image the keyboard would be its, not the console's.
+               EXTRA=(os.environ.get("EXTRA", "") + " llmos.ui=console").strip())
     subprocess.run([os.path.join(ROOT, "scripts/mkusb.sh"), ISO], env=env, check=True, stdout=subprocess.DEVNULL)
     shutil.copyfile(MODEL_IMG, DISK)
 
@@ -228,6 +230,9 @@ def main():
         # Keyboard: 2 = local model.
         at = vm.mark()
         m.type("2\n")
+        # The first choice is followed by the time zone question, once per disk.
+        vm.wait(r"Where are you", 60, at)
+        m.type("Seoul\n")
         vm.wait(r"The model is ready|Answering with", 300, at)
         vm.wait(r"\n> ", 30, at)
         at = vm.mark()
