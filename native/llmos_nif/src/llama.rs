@@ -43,6 +43,7 @@ extern "C" {
     fn llmos_llama_load(path: *const c_char, n_ctx: i32, n_threads: i32, load_mode: i32, err: *mut c_char, err_len: i32) -> *mut c_void;
     fn llmos_llama_free(m: *mut c_void);
     fn llmos_llama_meta(m: *const c_void, key: *const c_char, buf: *mut c_char, buf_len: i32) -> i32;
+    fn llmos_llama_thread_cpus(h: *const c_void, buf: *mut c_char, buf_len: i32) -> i32;
     fn llmos_llama_n_ctx(m: *const c_void) -> i32;
     fn llmos_llama_count_tokens(m: *const c_void, text: *const c_char, len: i32) -> i32;
     #[allow(clippy::too_many_arguments)]
@@ -68,9 +69,10 @@ extern "C" {
 /// them have arrived, so two of them sharing a CPU cost a scheduler time
 /// slice per node (seconds per token). Linux migrates such threads apart;
 /// Asterinas picks a thread's CPU once, when it is spawned (least loaded,
-/// round robin on ties), and never moves it. Spawning this thread and then
-/// the pool workers back to back at load time spreads them over the CPUs; a
-/// thread spawned per request would land on a sleeping worker's CPU.
+/// round robin on ties), and never moves it. So the threads must be apart from
+/// the start and stay the same: this thread creates the pool workers once and
+/// checks where they landed (llama_shim/thread_placement.h); a thread spawned
+/// per request would land on a sleeping worker's CPU.
 enum Job {
     Generate { pid: LocalPid, job: u64, prompt: String, params: GenParams },
 }
@@ -143,7 +145,9 @@ fn llama_load(
 
     let h = loaded_rx.recv().map_err(|_| "model thread died while loading".to_string())?? as *const c_void;
     let arch = meta(h, "general.architecture");
-    let info = vec![
+    let mut cpus = [0u8; 512];
+    let pool_tries = unsafe { llmos_llama_thread_cpus(h, cpus.as_mut_ptr() as *mut c_char, cpus.len() as i32) };
+    let mut info = vec![
         ("engine".to_string(), "llama.cpp".to_string()),
         ("name".to_string(), meta(h, "general.name")),
         ("architecture".to_string(), arch.clone()),
@@ -159,6 +163,10 @@ fn llama_load(
         ("load_mode".to_string(), load_mode.to_string()),
         ("load_total_ms".to_string(), t0.elapsed().as_millis().to_string()),
     ];
+    if pool_tries > 0 {
+        info.push(("thread_cpus".to_string(), err_string(&cpus)));
+        info.push(("thread_pool_tries".to_string(), pool_tries.to_string()));
+    }
     let model = LlamaModel { tx: Mutex::new(tx), handle: h as usize, busy, cancel };
     Ok((ResourceArc::new(model), info))
 }

@@ -198,11 +198,15 @@ defmodule LlmOs.Engine do
 
     Logger.debug("engine: model ready in #{ms} ms (#{meta["name"]}, #{meta["engine"]})")
 
-    LlmOs.System.say("model_ready",
-      uptime: LlmOs.System.uptime(),
-      load_ms: ms,
-      name: meta["name"]
-    )
+    LlmOs.System.say("model_ready", [
+      {:uptime, LlmOs.System.uptime()},
+      {:load_ms, ms},
+      {:name, meta["name"]},
+      # Two inference threads on one CPU stall generation on Asterinas
+      # (native/llama_shim/thread_placement.h). Absent with one thread.
+      meta["thread_cpus"] && {:thread_cpus, meta["thread_cpus"]},
+      meta["thread_pool_tries"] && {:thread_pool_tries, meta["thread_pool_tries"]}
+    ])
 
     state = %{state | status: :ready, model: model, meta: meta}
     for w <- state.waiters, do: GenServer.reply(w, :ready)
