@@ -1,0 +1,908 @@
+{
+ "description": "Time zones the machine knows (docs/timezone.ko.md 5절). Shape: OpenAPI TimeZone. offset_minutes is standard time; dst names one of LlmOs.TimeZone's rules.",
+ "zones": [
+  {
+   "id": "UTC",
+   "offset_minutes": 0,
+   "dst": "none",
+   "names": {
+    "en": [
+     "UTC",
+     "GMT"
+    ],
+    "ko": [
+     "협정 세계시",
+     "세계시"
+    ]
+   }
+  },
+  {
+   "id": "Asia/Seoul",
+   "offset_minutes": 540,
+   "dst": "none",
+   "names": {
+    "en": [
+     "Korea",
+     "South Korea",
+     "Seoul"
+    ],
+    "ko": [
+     "한국",
+     "대한민국",
+     "서울"
+    ]
+   }
+  },
+  {
+   "id": "Asia/Tokyo",
+   "offset_minutes": 540,
+   "dst": "none",
+   "names": {
+    "en": [
+     "Japan",
+     "Tokyo"
+    ],
+    "ko": [
+     "일본",
+     "도쿄"
+    ]
+   }
+  },
+  {
+   "id": "Asia/Shanghai",
+   "offset_minutes": 480,
+   "dst": "none",
+   "names": {
+    "en": [
+     "China",
+     "Beijing",
+     "Shanghai"
+    ],
+    "ko": [
+     "중국",
+     "베이징",
+     "상하이"
+    ]
+   }
+  },
+  {
+   "id": "Asia/Taipei",
+   "offset_minutes": 480,
+   "dst": "none",
+   "names": {
+    "en": [
+     "Taiwan",
+     "Taipei"
+    ],
+    "ko": [
+     "대만",
+     "타이베이"
+    ]
+   }
+  },
+  {
+   "id": "Asia/Hong_Kong",
+   "offset_minutes": 480,
+   "dst": "none",
+   "names": {
+    "en": [
+     "Hong Kong"
+    ],
+    "ko": [
+     "홍콩"
+    ]
+   }
+  },
+  {
+   "id": "Asia/Singapore",
+   "offset_minutes": 480,
+   "dst": "none",
+   "names": {
+    "en": [
+     "Singapore"
+    ],
+    "ko": [
+     "싱가포르"
+    ]
+   }
+  },
+  {
+   "id": "Asia/Manila",
+   "offset_minutes": 480,
+   "dst": "none",
+   "names": {
+    "en": [
+     "Philippines",
+     "Manila"
+    ],
+    "ko": [
+     "필리핀",
+     "마닐라"
+    ]
+   }
+  },
+  {
+   "id": "Asia/Ho_Chi_Minh",
+   "offset_minutes": 420,
+   "dst": "none",
+   "names": {
+    "en": [
+     "Vietnam",
+     "Ho Chi Minh City",
+     "Hanoi"
+    ],
+    "ko": [
+     "베트남",
+     "호찌민",
+     "하노이"
+    ]
+   }
+  },
+  {
+   "id": "Asia/Bangkok",
+   "offset_minutes": 420,
+   "dst": "none",
+   "names": {
+    "en": [
+     "Thailand",
+     "Bangkok"
+    ],
+    "ko": [
+     "태국",
+     "방콕"
+    ]
+   }
+  },
+  {
+   "id": "Asia/Jakarta",
+   "offset_minutes": 420,
+   "dst": "none",
+   "names": {
+    "en": [
+     "Indonesia",
+     "Jakarta"
+    ],
+    "ko": [
+     "인도네시아",
+     "자카르타"
+    ]
+   }
+  },
+  {
+   "id": "Asia/Kolkata",
+   "offset_minutes": 330,
+   "dst": "none",
+   "names": {
+    "en": [
+     "India",
+     "Delhi",
+     "Mumbai",
+     "Kolkata",
+     "Bangalore"
+    ],
+    "ko": [
+     "인도",
+     "델리",
+     "뭄바이",
+     "콜카타"
+    ]
+   }
+  },
+  {
+   "id": "Asia/Kathmandu",
+   "offset_minutes": 345,
+   "dst": "none",
+   "names": {
+    "en": [
+     "Nepal",
+     "Kathmandu"
+    ],
+    "ko": [
+     "네팔",
+     "카트만두"
+    ]
+   }
+  },
+  {
+   "id": "Asia/Dhaka",
+   "offset_minutes": 360,
+   "dst": "none",
+   "names": {
+    "en": [
+     "Bangladesh",
+     "Dhaka"
+    ],
+    "ko": [
+     "방글라데시",
+     "다카"
+    ]
+   }
+  },
+  {
+   "id": "Asia/Karachi",
+   "offset_minutes": 300,
+   "dst": "none",
+   "names": {
+    "en": [
+     "Pakistan",
+     "Karachi"
+    ],
+    "ko": [
+     "파키스탄",
+     "카라치"
+    ]
+   }
+  },
+  {
+   "id": "Asia/Dubai",
+   "offset_minutes": 240,
+   "dst": "none",
+   "names": {
+    "en": [
+     "United Arab Emirates",
+     "UAE",
+     "Dubai"
+    ],
+    "ko": [
+     "아랍에미리트",
+     "두바이"
+    ]
+   }
+  },
+  {
+   "id": "Asia/Riyadh",
+   "offset_minutes": 180,
+   "dst": "none",
+   "names": {
+    "en": [
+     "Saudi Arabia",
+     "Riyadh"
+    ],
+    "ko": [
+     "사우디아라비아",
+     "리야드"
+    ]
+   }
+  },
+  {
+   "id": "Europe/Moscow",
+   "offset_minutes": 180,
+   "dst": "none",
+   "names": {
+    "en": [
+     "Russia",
+     "Moscow"
+    ],
+    "ko": [
+     "러시아",
+     "모스크바"
+    ]
+   }
+  },
+  {
+   "id": "Europe/Istanbul",
+   "offset_minutes": 180,
+   "dst": "none",
+   "names": {
+    "en": [
+     "Turkey",
+     "Turkiye",
+     "Istanbul"
+    ],
+    "ko": [
+     "튀르키예",
+     "터키",
+     "이스탄불"
+    ]
+   }
+  },
+  {
+   "id": "Africa/Nairobi",
+   "offset_minutes": 180,
+   "dst": "none",
+   "names": {
+    "en": [
+     "Kenya",
+     "Nairobi"
+    ],
+    "ko": [
+     "케냐",
+     "나이로비"
+    ]
+   }
+  },
+  {
+   "id": "Africa/Johannesburg",
+   "offset_minutes": 120,
+   "dst": "none",
+   "names": {
+    "en": [
+     "South Africa",
+     "Johannesburg",
+     "Cape Town"
+    ],
+    "ko": [
+     "남아프리카공화국",
+     "남아공",
+     "요하네스버그"
+    ]
+   }
+  },
+  {
+   "id": "Africa/Lagos",
+   "offset_minutes": 60,
+   "dst": "none",
+   "names": {
+    "en": [
+     "Nigeria",
+     "Lagos"
+    ],
+    "ko": [
+     "나이지리아",
+     "라고스"
+    ]
+   }
+  },
+  {
+   "id": "Europe/London",
+   "offset_minutes": 0,
+   "dst": "eu",
+   "names": {
+    "en": [
+     "United Kingdom",
+     "UK",
+     "England",
+     "London"
+    ],
+    "ko": [
+     "영국",
+     "런던"
+    ]
+   }
+  },
+  {
+   "id": "Europe/Dublin",
+   "offset_minutes": 0,
+   "dst": "eu",
+   "names": {
+    "en": [
+     "Ireland",
+     "Dublin"
+    ],
+    "ko": [
+     "아일랜드",
+     "더블린"
+    ]
+   }
+  },
+  {
+   "id": "Europe/Lisbon",
+   "offset_minutes": 0,
+   "dst": "eu",
+   "names": {
+    "en": [
+     "Portugal",
+     "Lisbon"
+    ],
+    "ko": [
+     "포르투갈",
+     "리스본"
+    ]
+   }
+  },
+  {
+   "id": "Europe/Paris",
+   "offset_minutes": 60,
+   "dst": "eu",
+   "names": {
+    "en": [
+     "France",
+     "Paris"
+    ],
+    "ko": [
+     "프랑스",
+     "파리"
+    ]
+   }
+  },
+  {
+   "id": "Europe/Berlin",
+   "offset_minutes": 60,
+   "dst": "eu",
+   "names": {
+    "en": [
+     "Germany",
+     "Berlin",
+     "Munich",
+     "Frankfurt"
+    ],
+    "ko": [
+     "독일",
+     "베를린",
+     "뮌헨",
+     "프랑크푸르트"
+    ]
+   }
+  },
+  {
+   "id": "Europe/Madrid",
+   "offset_minutes": 60,
+   "dst": "eu",
+   "names": {
+    "en": [
+     "Spain",
+     "Madrid",
+     "Barcelona"
+    ],
+    "ko": [
+     "스페인",
+     "마드리드",
+     "바르셀로나"
+    ]
+   }
+  },
+  {
+   "id": "Europe/Rome",
+   "offset_minutes": 60,
+   "dst": "eu",
+   "names": {
+    "en": [
+     "Italy",
+     "Rome",
+     "Milan"
+    ],
+    "ko": [
+     "이탈리아",
+     "로마",
+     "밀라노"
+    ]
+   }
+  },
+  {
+   "id": "Europe/Amsterdam",
+   "offset_minutes": 60,
+   "dst": "eu",
+   "names": {
+    "en": [
+     "Netherlands",
+     "Amsterdam"
+    ],
+    "ko": [
+     "네덜란드",
+     "암스테르담"
+    ]
+   }
+  },
+  {
+   "id": "Europe/Stockholm",
+   "offset_minutes": 60,
+   "dst": "eu",
+   "names": {
+    "en": [
+     "Sweden",
+     "Stockholm"
+    ],
+    "ko": [
+     "스웨덴",
+     "스톡홀름"
+    ]
+   }
+  },
+  {
+   "id": "Europe/Warsaw",
+   "offset_minutes": 60,
+   "dst": "eu",
+   "names": {
+    "en": [
+     "Poland",
+     "Warsaw"
+    ],
+    "ko": [
+     "폴란드",
+     "바르샤바"
+    ]
+   }
+  },
+  {
+   "id": "Europe/Athens",
+   "offset_minutes": 120,
+   "dst": "eu",
+   "names": {
+    "en": [
+     "Greece",
+     "Athens"
+    ],
+    "ko": [
+     "그리스",
+     "아테네"
+    ]
+   }
+  },
+  {
+   "id": "Europe/Helsinki",
+   "offset_minutes": 120,
+   "dst": "eu",
+   "names": {
+    "en": [
+     "Finland",
+     "Helsinki"
+    ],
+    "ko": [
+     "핀란드",
+     "헬싱키"
+    ]
+   }
+  },
+  {
+   "id": "Europe/Kyiv",
+   "offset_minutes": 120,
+   "dst": "eu",
+   "names": {
+    "en": [
+     "Ukraine",
+     "Kyiv",
+     "Kiev"
+    ],
+    "ko": [
+     "우크라이나",
+     "키이우"
+    ]
+   }
+  },
+  {
+   "id": "America/New_York",
+   "offset_minutes": -300,
+   "dst": "us",
+   "names": {
+    "en": [
+     "United States",
+     "USA",
+     "US",
+     "New York",
+     "Washington",
+     "Boston",
+     "Miami",
+     "US Eastern"
+    ],
+    "ko": [
+     "미국",
+     "뉴욕",
+     "워싱턴",
+     "보스턴",
+     "마이애미",
+     "미국 동부"
+    ]
+   }
+  },
+  {
+   "id": "America/Chicago",
+   "offset_minutes": -360,
+   "dst": "us",
+   "names": {
+    "en": [
+     "United States",
+     "USA",
+     "US",
+     "Chicago",
+     "Dallas",
+     "Houston",
+     "US Central"
+    ],
+    "ko": [
+     "미국",
+     "시카고",
+     "댈러스",
+     "휴스턴",
+     "미국 중부"
+    ]
+   }
+  },
+  {
+   "id": "America/Denver",
+   "offset_minutes": -420,
+   "dst": "us",
+   "names": {
+    "en": [
+     "United States",
+     "USA",
+     "US",
+     "Denver",
+     "US Mountain"
+    ],
+    "ko": [
+     "미국",
+     "덴버",
+     "미국 산지"
+    ]
+   }
+  },
+  {
+   "id": "America/Phoenix",
+   "offset_minutes": -420,
+   "dst": "none",
+   "names": {
+    "en": [
+     "United States",
+     "USA",
+     "US",
+     "Arizona",
+     "Phoenix"
+    ],
+    "ko": [
+     "미국",
+     "애리조나",
+     "피닉스"
+    ]
+   }
+  },
+  {
+   "id": "America/Los_Angeles",
+   "offset_minutes": -480,
+   "dst": "us",
+   "names": {
+    "en": [
+     "United States",
+     "USA",
+     "US",
+     "Los Angeles",
+     "San Francisco",
+     "Seattle",
+     "US Pacific"
+    ],
+    "ko": [
+     "미국",
+     "로스앤젤레스",
+     "엘에이",
+     "샌프란시스코",
+     "시애틀",
+     "미국 서부"
+    ]
+   }
+  },
+  {
+   "id": "America/Anchorage",
+   "offset_minutes": -540,
+   "dst": "us",
+   "names": {
+    "en": [
+     "United States",
+     "USA",
+     "US",
+     "Alaska",
+     "Anchorage"
+    ],
+    "ko": [
+     "미국",
+     "알래스카",
+     "앵커리지"
+    ]
+   }
+  },
+  {
+   "id": "Pacific/Honolulu",
+   "offset_minutes": -600,
+   "dst": "none",
+   "names": {
+    "en": [
+     "United States",
+     "USA",
+     "US",
+     "Hawaii",
+     "Honolulu"
+    ],
+    "ko": [
+     "미국",
+     "하와이",
+     "호놀룰루"
+    ]
+   }
+  },
+  {
+   "id": "America/Toronto",
+   "offset_minutes": -300,
+   "dst": "us",
+   "names": {
+    "en": [
+     "Canada",
+     "Toronto",
+     "Montreal",
+     "Ottawa"
+    ],
+    "ko": [
+     "캐나다",
+     "토론토",
+     "몬트리올",
+     "오타와"
+    ]
+   }
+  },
+  {
+   "id": "America/Vancouver",
+   "offset_minutes": -480,
+   "dst": "us",
+   "names": {
+    "en": [
+     "Canada",
+     "Vancouver"
+    ],
+    "ko": [
+     "캐나다",
+     "밴쿠버"
+    ]
+   }
+  },
+  {
+   "id": "America/Mexico_City",
+   "offset_minutes": -360,
+   "dst": "none",
+   "names": {
+    "en": [
+     "Mexico",
+     "Mexico City"
+    ],
+    "ko": [
+     "멕시코",
+     "멕시코시티"
+    ]
+   }
+  },
+  {
+   "id": "America/Bogota",
+   "offset_minutes": -300,
+   "dst": "none",
+   "names": {
+    "en": [
+     "Colombia",
+     "Bogota"
+    ],
+    "ko": [
+     "콜롬비아",
+     "보고타"
+    ]
+   }
+  },
+  {
+   "id": "America/Lima",
+   "offset_minutes": -300,
+   "dst": "none",
+   "names": {
+    "en": [
+     "Peru",
+     "Lima"
+    ],
+    "ko": [
+     "페루",
+     "리마"
+    ]
+   }
+  },
+  {
+   "id": "America/Sao_Paulo",
+   "offset_minutes": -180,
+   "dst": "none",
+   "names": {
+    "en": [
+     "Brazil",
+     "Sao Paulo",
+     "Rio de Janeiro"
+    ],
+    "ko": [
+     "브라질",
+     "상파울루",
+     "리우데자네이루"
+    ]
+   }
+  },
+  {
+   "id": "America/Argentina/Buenos_Aires",
+   "offset_minutes": -180,
+   "dst": "none",
+   "names": {
+    "en": [
+     "Argentina",
+     "Buenos Aires"
+    ],
+    "ko": [
+     "아르헨티나",
+     "부에노스아이레스"
+    ]
+   }
+  },
+  {
+   "id": "Australia/Sydney",
+   "offset_minutes": 600,
+   "dst": "au",
+   "names": {
+    "en": [
+     "Australia",
+     "Sydney",
+     "Canberra"
+    ],
+    "ko": [
+     "호주",
+     "시드니",
+     "캔버라"
+    ]
+   }
+  },
+  {
+   "id": "Australia/Melbourne",
+   "offset_minutes": 600,
+   "dst": "au",
+   "names": {
+    "en": [
+     "Australia",
+     "Melbourne"
+    ],
+    "ko": [
+     "호주",
+     "멜버른"
+    ]
+   }
+  },
+  {
+   "id": "Australia/Brisbane",
+   "offset_minutes": 600,
+   "dst": "none",
+   "names": {
+    "en": [
+     "Australia",
+     "Brisbane",
+     "Queensland"
+    ],
+    "ko": [
+     "호주",
+     "브리즈번",
+     "퀸즐랜드"
+    ]
+   }
+  },
+  {
+   "id": "Australia/Adelaide",
+   "offset_minutes": 570,
+   "dst": "au",
+   "names": {
+    "en": [
+     "Australia",
+     "Adelaide"
+    ],
+    "ko": [
+     "호주",
+     "애들레이드"
+    ]
+   }
+  },
+  {
+   "id": "Australia/Perth",
+   "offset_minutes": 480,
+   "dst": "none",
+   "names": {
+    "en": [
+     "Australia",
+     "Perth"
+    ],
+    "ko": [
+     "호주",
+     "퍼스"
+    ]
+   }
+  },
+  {
+   "id": "Pacific/Auckland",
+   "offset_minutes": 720,
+   "dst": "nz",
+   "names": {
+    "en": [
+     "New Zealand",
+     "Auckland",
+     "Wellington"
+    ],
+    "ko": [
+     "뉴질랜드",
+     "오클랜드",
+     "웰링턴"
+    ]
+   }
+  }
+ ]
+}

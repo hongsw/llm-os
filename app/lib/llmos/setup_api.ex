@@ -6,17 +6,20 @@ defmodule LlmOs.SetupApi do
 
       GET  /v1/llmos/setup
         200 {"needed": bool, "configured_by": "cmdline" | "saved" | null,
-             "current": {"backend", "upstream", "model", "lang"} | null,
-             "has_api_key": bool, "models": ["/data/models/x.gguf", ...]}
+             "current": {"backend", "upstream", "model", "lang", "tz"} | null,
+             "has_api_key": bool, "models": ["/data/models/x.gguf", ...],
+             "timezones": [{"id", "offset_minutes", "dst", "names"}, ...]}
 
       POST /v1/llmos/setup
         {"backend": "gateway", "upstream": "https://host/v1", "model": "name",
          "api_key": "..." (optional; "" deletes it, absent keeps it), "lang": "ko"}
         {"backend": "builtin", "model": "/data/models/x.gguf"}
+        {"tz": "Asia/Seoul"}  (time zone only; the backend choice stays)
+        Every form takes an optional "tz" (one of `timezones[].id`).
         200 {"saved": bool, "applies": "now", "current": {...}}
         400 bad field, or an api_key with no data volume to keep it in
         403 asked over the network without the admin token
-        409 the kernel command line chooses the backend
+        409 the kernel command line chooses the backend (not for the tz-only form)
 
   The API key never comes back. A change applies at once
   (`LlmOs.Application.apply_backend/0`); `saved` is false when there is no
@@ -43,10 +46,25 @@ defmodule LlmOs.SetupApi do
     json(conn, 200, %{
       needed: Setup.needed?(),
       configured_by: configured_by,
-      current: public(Setup.current()),
+      current: current_for_get(),
       has_api_key: has_api_key?(Setup.key_path()),
-      models: models()
+      models: models(),
+      timezones: LlmOs.TimeZone.all()
     })
+  end
+
+  # Time zone only (docs/timezone.ko.md 4절): no backend, so the command line
+  # choosing the backend does not matter.
+  def post(conn, %{"tz" => _} = body, remote_ok) when not is_map_key(body, "backend") do
+    with :ok <- allowed(conn, remote_ok),
+         :ok <- only_tz(body),
+         {:ok, tz} <- tz(body["tz"]) do
+      saved = Setup.put_tz(tz) == :ok
+      json(conn, 200, %{saved: saved, applies: "now", current: in_effect(tz)})
+    else
+      {code, msg, type} -> error(conn, code, msg, type)
+      {status, msg, type, code} -> json(conn, status, %{error: %{message: msg, type: type, code: code}})
+    end
   end
 
   def post(conn, body, remote_ok) do
@@ -61,7 +79,7 @@ defmodule LlmOs.SetupApi do
         end
 
       apply_backend()
-      json(conn, 200, %{saved: saved, applies: "now", current: public(Setup.current())})
+      json(conn, 200, %{saved: saved, applies: "now", current: public(Setup.current(), Setup.tz())})
     else
       {code, msg, type} -> error(conn, code, msg, type)
       {status, msg, type, code} -> json(conn, status, %{error: %{message: msg, type: type, code: code}})
@@ -73,23 +91,29 @@ defmodule LlmOs.SetupApi do
     with {:ok, upstream} <- url(b["upstream"]),
          {:ok, model} <- opt_string(b, "model"),
          {:ok, lang} <- lang(b["lang"]),
+         {:ok, tz} <- tz(b["tz"]),
          {:ok, key} <- opt_string(b, "api_key") do
       {:ok,
        compact(%{
          "backend" => "gateway",
          "upstream" => upstream,
          "model" => model,
-         "lang" => lang
+         "lang" => lang,
+         "tz" => tz
        }), key}
     end
   end
 
   def validate(%{"backend" => "builtin"} = b) do
     with {:ok, model} <- builtin_model(b["model"]),
-         {:ok, lang} <- lang(b["lang"]) do
+         {:ok, lang} <- lang(b["lang"]),
+         {:ok, tz} <- tz(b["tz"]) do
       if Map.has_key?(b, "api_key"),
         do: bad("api_key only applies to the gateway backend"),
-        else: {:ok, compact(%{"backend" => "builtin", "model" => model, "lang" => lang}), nil}
+        else:
+          {:ok,
+           compact(%{"backend" => "builtin", "model" => model, "lang" => lang, "tz" => tz}),
+           nil}
     end
   end
 
@@ -147,6 +171,20 @@ defmodule LlmOs.SetupApi do
   defp lang(l) when l in ["ko", "en"], do: {:ok, l}
   defp lang(_), do: bad(~s(lang must be "ko" or "en"))
 
+  defp tz(nil), do: {:ok, nil}
+
+  defp tz(t) when is_binary(t) do
+    if LlmOs.TimeZone.valid?(t), do: {:ok, t}, else: bad("tz must be one of the ids in timezones")
+  end
+
+  defp tz(_), do: bad("tz must be a string")
+
+  defp only_tz(b) do
+    if Map.has_key?(b, "api_key"),
+      do: bad("api_key only applies to the gateway backend"),
+      else: :ok
+  end
+
   defp opt_string(b, k) do
     case b[k] do
       nil -> {:ok, nil}
@@ -159,8 +197,30 @@ defmodule LlmOs.SetupApi do
 
   defp compact(m), do: for({k, v} <- m, v != nil, into: %{}, do: {k, v})
 
-  defp public(nil), do: nil
-  defp public(%{} = c), do: Map.take(c, ["backend", "upstream", "model", "lang"])
+  defp public(nil, _tz), do: nil
+
+  defp public(%{} = c, tz) do
+    c |> Map.take(["backend", "upstream", "model", "lang"]) |> then(&if(tz, do: Map.put(&1, "tz", tz), else: &1))
+  end
+
+  # When the command line chose the backend and only a time zone is saved,
+  # `current` is the backend running now with that zone, so a screen sees the
+  # zone after a reboot; otherwise the saved choice (null when none).
+  defp current_for_get do
+    case {Setup.current(), Setup.tz()} do
+      {nil, tz} when is_binary(tz) -> if Setup.cmdline_configured?(), do: in_effect(tz)
+      {c, tz} -> public(c, tz)
+    end
+  end
+
+  # The answer to the tz-only form: the saved choice, or, when the command
+  # line chose the backend and nothing is saved, the backend running now
+  # (`SetupCurrent` needs one; a bad llmos.backend= counts as gateway, as in
+  # the router).
+  defp in_effect(tz) do
+    public(Setup.current(), tz) ||
+      %{"backend" => if(LlmOs.Upstream.backend() == :builtin, do: "builtin", else: "gateway"), "tz" => tz}
+  end
 
   defp has_api_key?(p) when is_binary(p) do
     case File.stat(p) do

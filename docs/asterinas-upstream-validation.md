@@ -12,6 +12,18 @@ is a submitted upstream contribution. It enforces the pathname boundary in
 note was written, the PR was open for review and its GitHub check-run summary
 reported 59 completed, successful checks.
 
+## Public upstream issue: #4617 (ext2/ext4 fsync)
+
+[Asterinas issue #4617: ext2/ext4: `fsync` of a newly created file does not persist its parent directory entry](https://github.com/asterinas/asterinas/issues/4617)
+was opened on 2026-12-25 from the draft in
+[asterinas-upstream-ext2-fsync.md](asterinas-upstream-ext2-fsync.md). It is an issue, not a pull
+request, because the llm-os patch `9013` does not apply to upstream `main` (`2a18de4`). On `main`,
+ext2 has moved to `fs_impls/ext4`, and `fsync` already writes the allocation bitmaps
+(`sync_allocation_metadata`). The issue therefore asks only about the part that is still missing on
+`main`: the parent directory entry of a newly created file. The `main` part comes from reading the
+code and was not run. The issue includes the reproduction, the patch tested against `ec5bb9ed`, and
+an untested sketch for `main`.
+
 ## Separate RISC-V FPU validation experiment
 
 The RISC-V FPU work described here is an unsubmitted independent experiment;
