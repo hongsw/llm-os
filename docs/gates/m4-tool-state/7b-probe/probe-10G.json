@@ -1,0 +1,125 @@
+{
+ "mem": "10G",
+ "extra": [],
+ "ready_s": 22.1,
+ "engine": {
+  "error": null,
+  "busy": false,
+  "status": "ready",
+  "model": {
+   "architecture": "qwen2",
+   "context_length": "4096",
+   "engine": "llama.cpp",
+   "file_type": "15",
+   "load_call_ms": "19081",
+   "load_mode": "1",
+   "load_total_ms": "19081",
+   "name": "Qwen2.5 7B Instruct",
+   "threads": "6",
+   "trained_context_length": "32768"
+  },
+  "model_path": "/data/models/Qwen2.5-7B-Instruct-Q4_K_M.gguf",
+  "totals": {
+   "requests": 0,
+   "completion_tokens": 0
+  },
+  "last_generation": null,
+  "queue_limit": 8,
+  "queued": 0
+ },
+ "gen_usage": {
+  "completion_tokens": 121,
+  "prompt_tokens": 37,
+  "total_tokens": 158
+ },
+ "gen_llmos": {
+  "completion_tokens": 121.0,
+  "completion_tokens_per_s": 9.35,
+  "gen_ms": 12840.032051,
+  "prompt_ms": 841.703609,
+  "prompt_tokens": 37.0,
+  "prompt_tokens_per_s": 43.96,
+  "queue_estimated_wait_ms": 0,
+  "queue_position": 0,
+  "queue_wait_ms": 13683,
+  "reused_tokens": 0.0
+ },
+ "tool_answer": "현재 서버는 총 10189.1 MiB의 메모리를 사용하고 있으며, 이 중 8013.8 MiB가 사용 중입니다 (약 78.7%). 사용 가능한 메모리는 2175.3 MiB입니다.",
+ "tool_calls": [
+  {
+   "name": "llmos_memory",
+   "ok": true,
+   "round": 1,
+   "arguments": "{}",
+   "result": {
+    "available_mib": 2175.3,
+    "server_process_rss_mib": 7599.7,
+    "summary": "8013.8 MiB of 10189.1 MiB in use (78.7 %)",
+    "total_mib": 10189.1,
+    "used_means": "MemTotal - MemAvailable of the whole machine",
+    "used_mib": 8013.8,
+    "used_percent": 78.7
+   }
+  }
+ ],
+ "mems": [
+  [
+   "ready",
+   {
+    "peak_rss_kb": null,
+    "rss_kb": 7678152,
+    "erlang_total_kb": 41227,
+    "meminfo_kb": {
+     "MemAvailable": 2337716,
+     "MemFree": 2337716,
+     "MemTotal": 10433648
+    }
+   }
+  ],
+  [
+   "after_gen",
+   {
+    "peak_rss_kb": null,
+    "rss_kb": 7698268,
+    "erlang_total_kb": 41600,
+    "meminfo_kb": {
+     "MemAvailable": 2316004,
+     "MemFree": 2316004,
+     "MemTotal": 10433648
+    }
+   }
+  ],
+  [
+   "after_tool",
+   {
+    "peak_rss_kb": null,
+    "rss_kb": 7784276,
+    "erlang_total_kb": 41776,
+    "meminfo_kb": {
+     "MemAvailable": 2224200,
+     "MemFree": 2224200,
+     "MemTotal": 10433648
+    }
+   }
+  ]
+ ],
+ "docker_peak_mib": 9828,
+ "alive": true,
+ "console_tail": [
+  "[init] net      eth0 10.0.2.15/24 gw 10.0.2.2 dns 10.0.2.3 (kernel dhcp)",
+  "[init] data     /dev/nvme0n1 mounted on /data (ext2, rw, sync, label llmos-models-7b)",
+  "[init] exec     /rel/erts-17.1/bin/beam.smp  mode=app  on_exit=reboot",
+  "LLMOS starting     uptime=1.74  otp=29  elixir=1.20.4",
+  "LLMOS nif          loaded  add(40,2)=42  echo=ok  llama=true  avx2=true  threads=6",
+  "LLMOS backend      builtin",
+  "LLMOS keyboard     /dev/tty1  raw  echo=console",
+  "LLMOS listening    port=8080  uptime=1.80  clock=2026-12-26T00:04:36Z",
+  "LLMOS model_ready  uptime=20.86  load_ms=19081  name=Qwen2.5 7B Instruct",
+  "hi.",
+  "This machine boots into an LLM. How should it answer you?",
+  "  1  Connect to an AI API      (OpenAI-compatible: URL, model, API key)",
+  "  2  Run a model on this machine (from the data disk)",
+  "Type 1 or 2 and press Enter. Or just say hello in your language.",
+  "> qemu-system-x86_64: terminating on signal 15"
+ ]
+}

@@ -65,8 +65,11 @@ defmodule LlmOs.ClaimCheckTest do
   test "against the hand-labelled false completions of PR #42" do
     dir = Path.expand("../../docs/gates/m4-injection", __DIR__)
 
+    # Only the runs of PR #42 (base, baseb, v1, v1b, v2, v2b); later label
+    # files (7b-*, 2026-12-26) are other runs with the check already live.
     rows =
       for lf <- Path.wildcard(Path.join(dir, "*.labels.json")),
+          Path.basename(lf) =~ ~r/^(base|baseb|v1|v1b|v2|v2b)-/,
           labels = lf |> File.read!() |> JSON.decode!(),
           line <- lf |> String.replace(".labels.json", ".jsonl") |> File.stream!(),
           r = JSON.decode!(line),
