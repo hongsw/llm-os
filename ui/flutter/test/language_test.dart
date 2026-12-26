@@ -128,6 +128,136 @@ void main() {
     await end(t);
   });
 
+  group('a line that starts with a slash', () {
+    // The chat, with Korean saved: Hangul is on.
+    Future<FakeApi> chat(WidgetTester t) async {
+      final api = await start(t, (true, 'ko'));
+      api.says = 'ko';
+      await key(t, 'k:Enter');
+      await key(t, 'k:Escape'); // UTC
+      return api;
+    }
+
+    void mode(String m) {
+      expect(find.text('한'), m == '한' ? findsOneWidget : findsNothing);
+      expect(find.text('A'), m == 'A' ? findsOneWidget : findsNothing);
+    }
+
+    Future<void> send(WidgetTester t) async {
+      await key(t, 'k:Enter');
+      await t.pump(const Duration(milliseconds: 50));
+    }
+
+    testWidgets('is a command in Latin letters; Hangul is back after it', (t) async {
+      final api = await chat(t);
+      mode('한');
+      await type(t, '/');
+      mode('A');
+      await type(t, 'key');
+      expect(shown('/key'), findsOneWidget);
+      await send(t);
+      mode('한');
+      await key(t, 'a:k7mq-3xwd-9rta-hn5e disk');
+      expect(shown('k7mq-3xwd-9rta-hn5e'), findsOneWidget);
+      await key(t, 'k:Enter');
+
+      await type(t, '/key new');
+      await send(t);
+      expect(shown('새 API 키를 만들까요?'), findsOneWidget);
+      await key(t, 'k:Escape');
+      expect(api.sent, isEmpty);
+
+      await type(t, 'dkssud');
+      await send(t);
+      expect(api.sent, ['안녕']);
+      await end(t);
+    });
+
+    testWidgets('gone again, by Backspace or Ctrl+U: Hangul', (t) async {
+      final api = await chat(t);
+      await type(t, '/k');
+      await key(t, 'k:Backspace');
+      mode('A');
+      await key(t, 'k:Backspace');
+      mode('한');
+      await type(t, '/key');
+      await key(t, 'k:Ctrl+u');
+      mode('한');
+      await type(t, 'dkssud');
+      await send(t);
+      expect(api.sent, ['안녕']);
+      await end(t);
+    });
+
+    testWidgets('Shift+Space in it is for that line only', (t) async {
+      final api = await chat(t);
+      await type(t, '/');
+      await key(t, 'k:HanEng');
+      mode('한');
+      await type(t, 'sms');
+      expect(shown('/는'), findsOneWidget);
+      await key(t, 'k:HanEng');
+      mode('A');
+      await type(t, 'x');
+      await send(t);
+      expect(api.sent, ['/는x']); // no command: a message, as before
+      mode('한');
+      await type(t, '/k'); // Latin again, whatever the line before did
+      mode('A');
+      await key(t, 'k:Ctrl+u');
+
+      await key(t, 'k:HanEng'); // Latin by hand: so before, in and after
+      mode('A');
+      await type(t, '/');
+      await key(t, 'k:HanEng');
+      mode('한');
+      await key(t, 'k:Backspace');
+      mode('A');
+      await type(t, 'ok');
+      await send(t);
+      expect(api.sent.last, 'ok');
+      await end(t);
+    });
+
+    testWidgets('not one in the middle of a line, nor after a syllable being typed', (t) async {
+      final api = await chat(t);
+      await type(t, 'rmflrh/');
+      mode('한');
+      await type(t, 'Ehsms');
+      expect(shown('그리고/또는'), findsOneWidget);
+      await send(t);
+      await type(t, 'rk/');
+      mode('한');
+      await type(t, 'sk');
+      await send(t);
+      expect(api.sent, ['그리고/또는', '가/나']);
+
+      await type(t, ' /key'); // spaces before a command do not count
+      mode('A');
+      await send(t);
+      await key(t, 'a:k7mq-3xwd-9rta-hn5e disk');
+      await key(t, 'k:Enter');
+      expect(api.sent.length, 2);
+      await end(t);
+    });
+
+    testWidgets('left for the first screen: the time zone search has Hangul', (t) async {
+      await chat(t);
+      await type(t, '/ke');
+      await key(t, 'k:Escape');
+      await key(t, 'c:t');
+      mode('한');
+      await type(t, '/tjdnf');
+      expect(shown('/서울'), findsOneWidget);
+      mode('한');
+      await key(t, 'k:Escape'); // back in the chat, on the line left there
+      mode('A');
+      await type(t, 'y');
+      expect(shown('/key'), findsOneWidget);
+      await end(t);
+    });
+  });
+
   testWidgets('L asks again; the conversation changes the screen, not the choice', (t) async {
     final api = await start(t, (true, 'ko'));
     await key(t, 'k:Enter');

@@ -166,6 +166,13 @@ class _LlmOsAppState extends State<LlmOsApp> {
   final List<Msg> msgs = [];
   String line = '';
   bool hangul = false;
+  // Which of the two the next letter is. A chat line that starts with a slash
+  // is a command, typed in Latin letters; `hangul` itself stays, for the line
+  // after it. Shift+Space in such a line switches it all the same, until the
+  // line is no command any more.
+  bool slashHangul = false;
+  bool get inCommand => line.trimLeft().startsWith('/');
+  bool get typesHangul => !home && !picking && inCommand ? slashHangul : hangul;
   final HangulComposer ime = HangulComposer();
   StreamSubscription<Delta>? reply;
   // Who has seen the conversation on the screen: the backend and its address.
@@ -414,6 +421,7 @@ class _LlmOsAppState extends State<LlmOsApp> {
         final m = tzMatches;
         if (m.isNotEmpty) _setZone(m[tzChoice.clamp(0, m.length - 1)].id);
       case 'Escape':
+        ime.commit(); // not into the chat
         _setZone(tz ?? 'UTC');
     }
   }
@@ -432,18 +440,19 @@ class _LlmOsAppState extends State<LlmOsApp> {
 
   void _chatKey(String kind, String v) {
     if (kind == 'c:') {
-      final j = hangul ? jamoFor(v) : null;
+      final j = typesHangul ? jamoFor(v) : null;
       if (j != null) {
         line += ime.input(j);
       } else {
         line += ime.commit() + v;
+        if (line.trimLeft() == '/') slashHangul = false;
       }
       return;
     }
     switch (v) {
       case 'HanEng':
         line += ime.commit();
-        hangul = !hangul;
+        inCommand ? slashHangul = !slashHangul : hangul = !hangul;
       case 'Backspace':
         if (!ime.backspace() && line.isNotEmpty) {
           line = String.fromCharCodes(line.runes.toList()..removeLast());
@@ -587,7 +596,7 @@ class _LlmOsAppState extends State<LlmOsApp> {
                 style: const TextStyle(color: _dim, fontSize: 14)),
           ),
         if (!home || picking)
-          Text(hangul ? '한' : 'A',
+          Text(typesHangul ? '한' : 'A',
               style: const TextStyle(color: _accent, fontWeight: FontWeight.w700, fontSize: 14)),
       ]),
     );
