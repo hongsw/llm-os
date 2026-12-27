@@ -98,6 +98,8 @@ def main():
     res = []
     for a in ("cpu", "gpu"):
         heard = {r["clip"]: r.get("heard", "") for k in keys if k[1] == a for r in turns[k]}
+        if not heard:
+            continue
         e = {c: edits(letters(truth[c]), letters(h)) for c, h in heard.items()}
         n = sum(len(letters(truth[c])) for c in heard)
         res.append([a.upper(), f"{100 * sum(e.values()) / n:.1f}%", f"{sum(v == 0 for v in e.values())} / {len(e)}"])
