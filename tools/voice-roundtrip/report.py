@@ -13,7 +13,8 @@ STAGES = [("턴 판정", None, "endpoint"), ("ASR", "endpoint", "asr_done"), ("�
           ("첫 구절", "first_token", "first_phrase"), ("TTS", "first_phrase", "first_audio")]
 MARKS = [("턴 판정", "endpoint"), ("ASR 끝", "asr_done"), ("첫 토큰", "first_token"), ("첫 구절", "first_phrase"),
          ("**첫 소리**", "first_audio"), ("첫 답 소리", "answer_audio")]
-NAMES = {"7b": "① 7B", "0.5b": "② 0.5B", "gateway": "③ 게이트웨이"}
+NAMES = {"7b": "① 7B", "0.5b": "② 0.5B", "gateway": "③ 게이트웨이",
+         "0.5b-2cpu": "② 0.5B 2 vCPU 2스레드", "0.5b-2cpu-1t": "② 0.5B 2 vCPU 1스레드"}
 
 
 def pair(values, digits=2):
@@ -82,6 +83,8 @@ def main():
         ["재생 구절이 2개 이상인 턴", *(sum(len(r["spoken"]) > 1 for r in ok[k]) for k in keys)],
         ["말 자르기(턴)", *(sum(r["early_endpoints"] > 0 for r in turns[k]) for k in keys)],
         ["생성 속도(tok/s, 중앙값)", *(f"{percentile([s for r in ok[k] if (s := speed(r))], 50):.0f}" for k in keys)],
+        ["생성 속도(서버가 잰 값, tok/s, 중앙값)", *(f"{percentile([r['llmos']['completion_tokens_per_s'] for r in ok[k] if r.get('llmos')], 50):.0f}"
+                                          if any(r.get("llmos") for r in ok[k]) else "-" for k in keys)],
         ["첫 구절 글자 수(중앙값)", *(f"{percentile([len(r['spoken'][0]['text']) for r in ok[k]], 50):.0f}" for k in keys)],
         ["답 길이(재생 초, 중앙값)", *(f"{percentile([sum(s['seconds'] for s in r['spoken']) for r in ok[k]], 50):.1f}" for k in keys)],
         ["토큰 한도에 걸린 답", *(sum((r.get("usage") or {}).get("completion_tokens", 0) >= 96 for r in ok[k]) for k in keys)],
