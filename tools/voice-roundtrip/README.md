@@ -39,4 +39,6 @@ cd tools/voice-roundtrip
 
 턴 끝 침묵의 기본값은 0.3초다(2026-12-26부터, 그전 측정은 0.5초). 지연을 줄이는 가지를 같은 부팅 안에서 번갈아 재려면 `--variants base,short,quiet,both`를 준다(`quiet`: 기본값, 침묵 0.3초. `base`: 이전 기본 0.5초. `short`: 0.5초에 첫 구절을 아무 쉼표나 6자 넘은 띄어쓰기에서 끊음. `both`: 0.3초에 짧은 첫 구절). `--asr cpu`로 ASR을 하나만 쓸 수 있다. 결과는 `compare.py`로 본다.
 
+기준 구성(3 GB, 2 vCPU)의 0.5B는 이름을 줄 때만 돈다: `--configs 0.5b,0.5b-2cpu,0.5b-2cpu-1t`(차례로 6 vCPU, 2 vCPU 2스레드, 2 vCPU 1스레드). 부팅마다 `LLMOS model_ready` 줄(`thread_cpus` 포함)이 `guest` 기록의 `boot_line`에 남는다.
+
 7B는 `--configs 7b,0.5b,gateway`로 넣는다. 가용 메모리가 12 GB보다 적으면 7B 차례에서 멈춘다.
