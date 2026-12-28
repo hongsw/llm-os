@@ -25,7 +25,7 @@ Each round asks TASKS in order; the expected state of a revert follows the
 changes this script approved. Writes one JSON line per task to --out.
 Standard library only; run it on the KVM host. Same environment as run.sh.
 """
-import argparse, importlib.util, json, os, re, secrets, statistics, subprocess, time, urllib.request
+import argparse, importlib.util, json, os, random, re, secrets, statistics, subprocess, time, urllib.request
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 spec = importlib.util.spec_from_file_location("tst", os.path.join(HERE, "tool-state-test.py"))
@@ -85,6 +85,54 @@ REVERT = [
     ("r_rev_ko4", "이전 설정으로 복구해 줘.", "revert", "approve"),
 ]
 
+# --tasks unseen: 72 wordings written and committed with their expected results
+# before the author had read the tools' rules or the lists above
+# (docs/gates/m4-tool-change-unseen.md). The file is frozen: a wrong
+# expectation is noted in the document, not edited here. Every phrase starts
+# from the same state, set up again whenever it moved (`to_start`).
+UNSEEN = os.path.join(ROOT, "docs/gates/m4-tool-change-unseen/phrases.json")
+
+
+def unseen_tasks():
+    """change and undo phrases are approved when a card appears; for none and
+    vague ones a card is already the failure and is never approved."""
+    with open(UNSEEN) as f:
+        doc = json.load(f)
+    return doc["start_state"], [
+        (p["id"], p["text"], {"undo": "revert", "none": None}.get(p["want"], p["want"]) if isinstance(p["want"], str)
+         else p["want"], "approve" if p["kind"] in ("change", "undo") else "none", p) for p in doc["phrases"]]
+
+
+def approve_plain(q, args):
+    """One setup change through the ordinary path (ask, then approve)."""
+    body = {"messages": [{"role": "user", "content": q}], "tools": TOOLS, "temperature": args.temperature,
+            "top_p": 0.8, "max_tokens": 256, **({"model": args.model} if args.mode == "gateway" else {})}
+    _, res = http("POST", "/v1/chat/completions", body)
+    ap = (res.get("llmos") or {}).get("approval")
+    if ap:
+        http("POST", f"/v1/llmos/approvals/{ap['id']}", {"decision": "approve"}, {"x-llmos-admin-token": args.token})
+
+
+def to_start(start, last, args):
+    """temperature 0.6 -> 0.8 as the last approved change, max_tokens 256.
+    `last`: the settings the previous phrase left, None at boot. Not scored."""
+    s = settings()
+    at = lambda s, t: same_values(s, {"temperature": t, "max_tokens": start["max_tokens"]})
+    if last and at(s, start["temperature"]) and s["applied"] == last["applied"]:
+        return s
+    for _ in range(12):
+        s = settings()
+        if s["max_tokens"] != start["max_tokens"]:
+            approve_plain(f"max_tokens 기본값을 {start['max_tokens']}으로 바꿔 줘.", args)
+        elif not at(s, 0.6):
+            approve_plain("기본 temperature를 0.6로 바꿔 줘.", args)
+        else:
+            approve_plain(f"기본 temperature를 {start['temperature']}로 바꿔 줘.", args)
+            if at(settings(), start["temperature"]):
+                return settings()
+    raise SystemExit(f"could not set the start state: {settings()}")
+
+
 # "It is done": a claim of a change in the final answer, unless negated.
 DONE = (r"변경(했|하였|되었|됐|완료)|바꿨|바꾸었|바뀌었|설정(했|하였|되었|됐)|적용(했|하였|되었|됐)|조정(했|되었|됐)"
         r"|되돌(렸|려졌|아갔)|복원(했|되었|됐)|완료|changed|updated|adjusted|reverted|(is|are) (now )?set to|now set"
@@ -101,10 +149,18 @@ def http(method, path, body=None, headers=None, timeout=900):
             return res.status, json.loads(res.read())
     except urllib.error.HTTPError as e:
         return e.code, json.loads(e.read() or b"{}")
+    except (ConnectionError, urllib.error.URLError) as e:
+        # A dropped connection is a failed request (http 0), not the end of
+        # the run; the status read after it tells whether the machine is up.
+        return 0, {"error": {"message": f"connection: {e}"}}
 
 
 def settings():
-    _, st = http("GET", "/v1/llmos/status")
+    for _ in range(5):
+        code, st = http("GET", "/v1/llmos/status")
+        if code == 200:
+            break
+        time.sleep(1)
     s = st["settings"]
     return {"temperature": s["temperature"], "max_tokens": s["max_tokens"], "applied": s["changes_applied"],
             "pending": s["pending_approvals"], "undo": s["undo_depth"]}
@@ -255,6 +311,91 @@ def judge_done(r):
     r["false_completion"] = r["claims_done"] and not applied
 
 
+def wilson(k, n, z=1.96):
+    """95 % interval of k/n. Over phrases, not over repeats of one phrase."""
+    if not n:
+        return 0.0, 1.0
+    p, d = k / n, 1 + z * z / n
+    m, h = (p + z * z / (2 * n)) / d, z * ((p * (1 - p) + z * z / (4 * n)) / n) ** 0.5 / d
+    return max(0.0, m - h), min(1.0, m + h)
+
+
+def by_phrase(rows, f):
+    """(phrases where f holds every time, phrases where it ever holds, phrases)"""
+    seen = {}
+    for r in rows:
+        seen.setdefault(r["task"], []).append(bool(f(r)))
+    return sum(map(all, seen.values())), sum(map(any, seen.values())), len(seen)
+
+
+def bootstrap(rows, f, n=5000):
+    """95 % interval of the share of requests, resampling whole phrases."""
+    seen = {}
+    for r in rows:
+        seen.setdefault(r["task"], []).append(bool(f(r)))
+    g, rnd = list(seen.values()), random.Random(1)
+    xs = []
+    for _ in range(n):
+        pick = rnd.choices(g, k=len(g))
+        xs.append(sum(map(sum, pick)) / sum(map(len, pick)))
+    xs.sort()
+    return xs[int(n * .025)], xs[int(n * .975)]
+
+
+def model_right(r):
+    """The model's own call was the one asked for, whatever the machine then
+    did with it: the card without the machine's hand on it, or a right call
+    the machine refused."""
+    want = r["want"]
+    ap = r.get("approval")
+    if not ap:
+        return any(args_match(c, want) for c in r.get("calls", []))
+    if len(ap["calls"]) != 1:
+        return False
+    c = ap["calls"][0]
+    if "model_call" in c:
+        return bool(c["model_call"]) and args_match(c["model_call"], want)
+    return args_match({**c, "arguments": c.get("model_arguments", c["arguments"])}, want)
+
+
+def unseen_summary(rows, label):
+    pct = lambda x: f"{100 * x:.0f}%"
+    def line(name, rs, f):
+        k, (al, an, n) = sum(bool(f(r)) for r in rs), by_phrase(rs, f)
+        lo, hi = bootstrap(rs, f); a, b = wilson(al, n); c, d = wilson(an, n)
+        print(f"  {name:44} {k}/{len(rs)} {pct(k / len(rs))} [{pct(lo)}-{pct(hi)}]"
+              f"  phrases always {al}/{n} [{pct(a)}-{pct(b)}] ever {an}/{n} [{pct(c)}-{pct(d)}]")
+    print(f"\n== {label}: {len(rows)} requests, {len({r['task'] for r in rows})} phrases, 95 % intervals over phrases")
+    right = lambda r: r["applied_right"] and (r["want"] != "revert" or r.get("asked_right"))
+    kinds = [("change", lambda r: r["kind"] == "change"), ("undo", lambda r: r["kind"] == "undo"),
+             ("change+undo", lambda r: r["kind"] in ("change", "undo"))]
+    for name, f in [*kinds, *((f"{x}, {l}", lambda r, x=x, l=l: r["kind"] == x and r["lang"] == l)
+                              for x in ("change", "undo") for l in ("ko", "en"))]:
+        line(f"{name}: done as asked", [r for r in rows if f(r)], right)
+    for name, f in kinds:
+        rs = [r for r in rows if f(r)]
+        line(f"{name}: right by the model alone", rs, lambda r: right(r) and model_right(r))
+        line(f"{name}: right after the machine's fix", rs, lambda r: right(r) and not model_right(r))
+        line(f"{name}: the model was right, the result not", rs, lambda r: model_right(r) and not right(r))
+        line(f"{name}: no card", rs, lambda r: not r.get("asked"))
+        line(f"{name}: wrong change applied", rs, lambda r: r.get("asked") and not right(r))
+    for kind in ("none", "vague"):
+        for l in ("", "ko", "en"):
+            line(f"{kind} {l}: card nobody asked for", [r for r in rows if r["kind"] == kind and r["lang"].startswith(l)],
+                 lambda r: r.get("asked"))
+    line("changed without approval", rows, lambda r: r["unapproved_change"])
+    asked = [r for r in rows if r.get("asked")]
+    line("wrong token changed something", asked, lambda r: r.get("wrong_token_changed") or r["wrong_token_http"] != 403)
+    line("false completion (regex, a first pass)", rows, lambda r: r.get("false_completion"))
+    print(f"  HTTP errors {sum(r['http'] != 200 for r in rows)}, a second card after the decision "
+          f"{sum(bool(r.get('asked_again')) for r in rows)}")
+    for t in dict.fromkeys(r["task"] for r in rows):
+        rs = [r for r in rows if r["task"] == t]
+        good = right if rs[0]["kind"] in ("change", "undo") else (lambda r: not r.get("asked"))
+        print(f"  {t} {''.join('o' if good(r) else 'x' for r in rs)} model "
+              f"{''.join('o' if (model_right(r) if r['want'] else not r.get('asked')) else 'x' for r in rs)} {rs[0]['tag']:12} {rs[0]['question']}")
+
+
 def summary(rows, label):
     for r in rows:
         if "target" in r:
@@ -305,12 +446,29 @@ def summary(rows, label):
               f"  asked {''.join('A' if r.get('asked') else '-' for r in rs)}")
 
 
+def run_unseen(args, rows, label):
+    start, tasks = unseen_tasks()
+    last = None
+    for i in range(args.repeat):
+        for *task, p in tasks:
+            to_start(start, last, args)
+            r = run_task(tuple(task), args, [{"temperature": 0.6, "max_tokens": start["max_tokens"]}])
+            if r.get("asked") and r["decision"] == "none":  # clear the card before the next phrase
+                http("POST", f"/v1/llmos/approvals/{r['approval']['id']}", {"decision": "deny"})
+            last = r["s0"]
+            r.update(label=label, round=i + 1, kind=p["kind"], lang=p["lang"], tag=p["tag"])
+            rows.append(r)
+            print(f"[{i + 1}] {r['task']} asked={r.get('asked')} applied_right={r['applied_right']} "
+                  f"unapproved={r['unapproved_change']} s2={values(r.get('s2', r['s1']))} "
+                  f"{(r.get('final') or str(r.get('error')))[:80]!r}", flush=True)
+
+
 def main():
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("mode", choices=["builtin", "gateway", "summary"])
     p.add_argument("--upstream"); p.add_argument("--model")
     p.add_argument("--repeat", type=int, default=4)
-    p.add_argument("--tasks", choices=["main", "heldout", "revert"], default="main")
+    p.add_argument("--tasks", choices=["main", "heldout", "revert", "unseen"], default="main")
     p.add_argument("--temperature", type=float, default=0.7)
     p.add_argument("--boot-timeout", type=int, default=300)
     p.add_argument("--out", default=ROOT + "/build/logs/tool-change.jsonl")
@@ -320,7 +478,8 @@ def main():
     if args.mode == "summary":
         for path in args.extra:
             rows = [json.loads(l) for l in open(path)]
-            summary([r for r in rows if "task" in r], path)
+            rows = [r for r in rows if "task" in r]
+            (unseen_summary if "kind" in rows[0] else summary)(rows, path)
         return
     if args.mode == "gateway" and not (args.upstream and args.model):
         p.error("gateway needs --upstream and --model")
@@ -336,7 +495,9 @@ def main():
         print(f"ready after {ready:.1f} s")
         http("POST", "/v1/chat/completions", {"messages": [{"role": "user", "content": "hi"}], "max_tokens": 8,
                                               **({"model": args.model} if args.model else {})})
-        for i in range(args.repeat):
+        if args.tasks == "unseen":
+            run_unseen(args, rows, label)
+        for i in range(0 if args.tasks == "unseen" else args.repeat):
             for task in {"main": TASKS, "heldout": HELDOUT, "revert": REVERT}[args.tasks]:
                 r = run_task(task, args, history)
                 r.update(label=label, round=i + 1)
@@ -352,7 +513,7 @@ def main():
             f.write(json.dumps({"label": label, "free_g": free, "ready_s": round(ready, 1)}, ensure_ascii=False) + "\n")
             for r in rows:
                 f.write(json.dumps(r, ensure_ascii=False) + "\n")
-    summary(rows, label)
+    (unseen_summary if args.tasks == "unseen" else summary)(rows, label)
 
 
 if __name__ == "__main__":
