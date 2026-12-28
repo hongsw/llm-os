@@ -281,3 +281,59 @@ jobs:
           name: evidence-${{ matrix.test }}-${{ matrix.kernel }}
           path: build/evidence
           retention-days: 14
+
+  probe:
+    name: probe ${{ matrix.test }} (${{ matrix.kernel }})
+    needs: [asterinas, linux-min, model, initramfs]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        kernel: [asterinas, linux-min]
+        test: [smoke, first-boot, approval, mem]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: initramfs
+          path: build
+      - uses: actions/download-artifact@v4
+        with:
+          name: kernel-${{ matrix.kernel }}
+          path: ${{ matrix.kernel == 'asterinas' && 'build/asterinas' || 'build' }}
+      - if: true
+        uses: actions/cache/restore@v4
+        with:
+          path: build/model.raw
+          key: ${{ needs.model.outputs.key }}
+          fail-on-cache-miss: true
+      - name: QEMU and /dev/kvm
+        run: |
+          sudo apt-get update -qq && sudo apt-get install -yqq --no-install-recommends qemu-system-x86 >/dev/null
+          ls -l /dev/kvm && sudo chmod 666 /dev/kvm
+          qemu-system-x86_64 --version | head -1; grep -m1 'model name' /proc/cpuinfo; nproc
+      - name: ${{ matrix.test }}
+        env:
+          KERNEL: ${{ matrix.kernel }}
+          TEST: ${{ matrix.test }}
+        run: |
+          mkdir -p build/evidence; export PYTHONUNBUFFERED=1
+          if [ "$TEST" = mem ]; then
+            for m in 1024M 1536M 2048M 2560M 3072M; do
+              sed -i "s/mem=\"[0-9]*M\"/mem=\"$m\"/" scripts/vmtest.py
+              echo "#### $m"; timeout 150 python3 scripts/smoke-test.py --kernel "$KERNEL" --require-kvm --out build/evidence/$m || true
+            done 2>&1 | tee build/evidence/output.txt
+          else
+            for i in 1 2 3 4 5 6 7 8; do
+              case "$TEST" in smoke) set -- scripts/smoke-test.py ;; *) set -- scripts/e2e-test.py "$TEST" ;; esac
+              python3 "$@" --kernel "$KERNEL" --require-kvm --out build/evidence/$i || true
+            done 2>&1 | tee build/evidence/output.txt
+          fi
+          grep -c '^PASS' build/evidence/output.txt; find build/evidence -name '*.raw' -o -name '*.iso' | xargs -r rm -f
+      - if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: probe-${{ matrix.test }}-${{ matrix.kernel }}
+          path: build/evidence
+          retention-days: 14
