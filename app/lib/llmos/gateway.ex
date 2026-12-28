@@ -73,6 +73,7 @@ defmodule LlmOs.Gateway do
         req
         |> Map.drop(["stream", "stream_options"])
         |> Map.merge(%{"messages" => messages, "tools" => tools})
+        |> offered()
 
       upstream_round(cfg, body)
     end
@@ -86,6 +87,19 @@ defmodule LlmOs.Gateway do
 
     Router.tool_outcome(conn, req, outcome, reply)
   end
+
+  # The loop stops offering a change tool once the person's words did not
+  # ask for its call (`LlmOs.ToolLoop`). OpenAI servers refuse an empty
+  # `tools`, and a `tool_choice` that names a tool not in it.
+  defp offered(%{"tools" => []} = body), do: Map.drop(body, ["tools", "tool_choice"])
+
+  defp offered(%{"tool_choice" => %{"function" => %{"name" => n}}} = body) do
+    if Enum.any?(body["tools"], &match?(%{"function" => %{"name" => ^n}}, &1)),
+      do: body,
+      else: Map.delete(body, "tool_choice")
+  end
+
+  defp offered(body), do: body
 
   defp upstream_round(cfg, body) do
     acc = %{status: nil, buffer: [], size: 0}

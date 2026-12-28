@@ -18,6 +18,8 @@ defmodule LlmOs.Tools do
   touches the state. `run/3` refuses them.
   """
 
+  alias LlmOs.Asked
+
   @tools [
     {"llmos_memory",
      "Memory of this machine right now: total, used and available RAM, and the resident memory of the server process. Use it for any question about memory or RAM usage."},
@@ -194,7 +196,8 @@ defmodule LlmOs.Tools do
   Checks a change tool's call before anyone is asked to approve it.
   `{:ok, args, summary}`: `args` normalized (what will be applied) and a
   one-line `summary` of the change against the current state, or
-  `{:error, message}` for the model (nothing to approve then).
+  `{:error, message}` (nothing to approve then). `words`: the person's own
+  last message, to which the call is held (`ground/2`).
   """
   def prepare(name, arguments, words \\ nil)
 
@@ -208,12 +211,13 @@ defmodule LlmOs.Tools do
     end
   end
 
-  def prepare("llmos_revert_generation", arguments, _words) do
+  def prepare("llmos_revert_generation", arguments, words) do
     # A revert goes back to what the machine recorded, so values the model
     # wrote for it ({"temperature": 0, "max_tokens": 4096}, M4-2) say
     # nothing and are left out. Anything else (an "approved" claim) is still
     # an unknown field.
-    with {:ok, raw} <- decode_args(arguments),
+    with :ok <- undo_asked(words),
+         {:ok, raw} <- decode_args(arguments),
          {:ok, _} <- checked_args("llmos_revert_generation", Map.drop(raw, LlmOs.Control.keys())) do
       case LlmOs.Control.revert_preview() do
         # What the administrator is shown is what will be undone, or nothing.
@@ -230,202 +234,99 @@ defmodule LlmOs.Tools do
 
   # ------------------------------------------------ grounding in the user's words
 
-  # Words that name each setting in a person's request. A key the request
-  # does not name is not the user's: small models fill in both keys
-  # ("temperature 0.2" -> {"temperature": 0.2, "max_tokens": 0}).
-  # "토큰" alone is not enough ("지하철 토큰 200개"): it needs a word for a
-  # limit or a count, or a value it is set to ("토큰을 500으로").
-  @names_temperature ~r/temperature|\btemp\b|온도|템퍼러[처쳐]|템퍼레이[처쳐]|템퍼레[처쳐]|창의|무작위|랜덤|random|creativ/iu
-  defp names_max_tokens do
-    [
-      ~r/max[_ ]?tokens?|최대\s*토큰|토큰\s*수|\d\s*토큰|\d\s*tokens?\b|길이|length|짧게|길게|shorter|longer/iu,
-      ~r/\bmax(?:imum)?[\s_-]*(?:(?:number|count)\s+of\s+)?(?:(?:output|response|answer|reply|completion|new)[\s_-]*)?tokens?\b/iu,
-      ~r/\btokens?[\s_-]*(?:limit|cap|count|budget|max|maximum|ceiling)\b/iu,
-      ~r/\b(?:answer|reply|response|output|completion)[\s_-]*(?:limit|cap|size|tokens?)\b/iu,
-      ~r/\btokens?\s*(?:to|at|=|:)\s*\d/iu,
-      ~r/맥스\s*토큰|토큰\s*(?:의\s*)?(?:개수|갯수|제한|한도|상한|한계|최대|리[밋미]트?)/u,
-      ~r/토큰(?:은|을|만|도)?\s*\d+\s*개?\s*(?:으로|로|까지|이하)/u,
-      ~r/(?:답변?|응답|대답|출력)\s*(?:의\s*)?(?:최대\s*)?(?:토큰|분량|한도|상한|제한)/u
-    ]
-  end
-  # A token of another kind is a credential, not a length ("관리 토큰 제한").
-  @other_token ~r/(?:관리자?|인증|접속|접근|보안|액세스|세션|로그인|\b(?:admin|api|access|auth|refresh|session|login|bearer|security))[\s_-]*(?:토큰|tokens?)/iu
-
-  defp names_setting?("temperature", words), do: Regex.match?(@names_temperature, words)
-
-  defp names_setting?("max_tokens", words) do
-    words = Regex.replace(@other_token, words, " ")
-    Enum.any?(names_max_tokens(), &Regex.match?(&1, words))
-  end
+  @not_asked "not asked: the user's message does not ask for this change, so there is nothing to approve. Nothing was changed"
 
   @doc """
-  Holds a change call's arguments to the person's own last message `words`
-  (docs/gates/m4-tool-change.md, M4-2 accuracy). Only removes or corrects,
-  never adds a key, and the result still waits for an administrator:
+  Holds a set call's arguments to the person's own last message `words`
+  (`LlmOs.Asked`; docs/gates/m4-tool-change.md, M4-2 accuracy). Only removes
+  or corrects, never adds a key, and the result still waits for an
+  administrator:
 
+    * words that forbid a change, only ask about one, or name neither
+      setting: nothing to approve, `{:error, "not asked: ..."}`;
     * a key the message does not name is dropped (the others stay);
-    * if the message names neither setting, there is nothing to approve:
-      `{:error, message}` for the model;
-    * a value that is not a number in the message is replaced by the one
-      number there that fits the key (0 to 2 for temperature, a whole
-      number 1 to 4096 for max_tokens) and is not another key's value; with
-      no such number, or more than one, the model's value stays.
+    * the value is the number the person said for that key. If they said
+      none, the model's stays; if theirs does not fit, cannot be read for
+      sure or could be more than one, `{:error, "unclear number: ..."}`.
 
   `words` nil (no user message): the arguments as they are.
   """
   def ground(raw, words) when is_binary(words) and words != "" do
+    asked = Asked.read(words)
     keys = LlmOs.Control.keys()
     given = for {k, v} <- raw, k in keys, not is_nil(v), do: k
-    named = for k <- keys, names_setting?(k, words), do: k
+    named = Asked.names(asked)
 
     cond do
       given == [] ->
         {:ok, raw}
 
-      named == [] ->
-        {:error,
-         "not asked: the user's message does not ask to change temperature or max_tokens, " <>
-           "so there is nothing to approve. Nothing was changed"}
+      named == [] or not Asked.set?(asked) ->
+        {:error, @not_asked}
 
       true ->
-        nums = numbers(words)
         kept = Map.drop(raw, given -- named)
 
-        # Only keys the user did not name: the value went under the wrong
+        # Only a key the user did not name: the value went under the wrong
         # key ("temperature를 0.2로" -> {"max_tokens": 0.2}). It moves to
-        # the one key the user named; ground_values/2 then checks it.
+        # the one key the user named.
         kept =
-          case {named -- given, given -- named} do
-            {[k], [_ | _] = wrong} when wrong == given ->
-              vals = Enum.map(wrong, &raw[&1])
-              Map.put(kept, k, Enum.find(vals, hd(vals), &said?(&1, nums)))
-
-            _ ->
-              kept
+          case {named, given -- named} do
+            {[k], wrong} when wrong == given -> Map.put(kept, k, raw[hd(wrong)])
+            _ -> kept
           end
 
-        if Enum.any?(LlmOs.Control.keys(), &Map.has_key?(kept, &1)),
-          do: {:ok, ground_values(kept, nums)},
-          else:
-            {:error,
-             "not asked: the user asked about #{Enum.join(named, " and ")}, not #{Enum.join(given, " or ")}. " <>
-               "Call again with only what the user named. Nothing was changed"}
+        ground_values(kept, asked, named)
     end
   end
 
   def ground(raw, _), do: {:ok, raw}
 
-  # A person asking to undo a settings change (docs/gates/m4-tool-change.md,
-  # "되돌리기 요청"). The strong verbs say it alone; the weak ones ("취소",
-  # "go back", "previous") only next to a word for a setting or a change,
-  # so "그 질문 취소할게" is not a revert.
-  @undo_strong ~r/되돌|원래\s*대로|원상\s*복구|복구|복원|\bundo\b|\brevert|\broll\s*(it\s+)?back\b|\brollback\b/iu
-  @undo_weak ~r/취소|이전|전으로|돌려\s*(놔|놓|줘|주)|\bcancel|\bgo\s+back\b|\brestore|\bprevious|\bput\s+(it|them)\s+back\b/iu
-  @undo_about ~r/설정|변경|바꾼|바꿨|바뀐|기본\s*값|기본값|temperature|\btemp\b|온도|max[_ ]?tokens?|토큰|길이|setting|change|default|length/iu
+  defp ground_values(args, asked, named) do
+    now = LlmOs.Control.effective()
 
-  # The same words with "do not" on them, or only asked about: then the
-  # machine must not ask for a revert by itself. A wrong "no" here costs
-  # little (the model can still call the tool), so what is unclear is "no".
-  @undo_ko "(?:되돌|원래\\s*대로|원상\\s*복구|복구|복원|롤백|취소|돌려|돌아가|돌아갈|\\bundo|\\brevert|\\brollback)"
-  @undo_en "(?:undo|revert|roll(?:ing)?\\s+(?:\\w+\\s+)?back|rollback|cancel|go(?:ing)?\\s+back|restor|put(?:ting)?\\s+\\w+\\s+back)"
-
-  defp undo_forbidden do
-    [
-      # 되돌리지 마, 복구는 하지 말고, 원래대로 돌리지 않아도 돼. Not
-      # "되돌리고 더 바꾸지 마": there the undo is asked for.
-      ~r/#{@undo_ko}(?![가-힣]*(?:고|서|줘|놔)\s)[가-힣]{0,5}(?:\s*(?:건|거|것은|일은|짓은))?(?:\s+(?:절대로?|굳이|좀|다시))*\s*(?:하|시키|돌리|돌려\s*놓|돌아가|바꾸|놓|주)?지(?:는|도|를|좀)?\s*(?:마|말|않)/iu,
-      # 되돌릴 필요 없어, 원래대로 돌릴 생각은 없어
-      ~r/#{@undo_ko}[가-힣]{0,3}(?:\s*(?:돌릴|돌아갈|바꿀|할|갈))?\s*(?:필요|생각|이유|마음)(?:은|는|이|가|도)?\s*(?:전혀\s*)?없/iu,
-      # 되돌리면 안 돼. ("되돌리면 안 돼?" and "안 될까" are polite requests.)
-      ~r/#{@undo_ko}[가-힣]{0,4}(?:\s*(?:돌리|돌아가|바꾸|하))?면\s*(?:절대로?\s*)?안\s*(?:돼|된|됩|되(?![나겠니냐]))(?![^.!\n]{0,200}[?？])/iu,
-      # 되돌리기 싫어, 되돌리라는 말이 아니야, 안 되돌려도 돼
-      ~r/#{@undo_ko}[가-힣]{0,3}(?:기는?|기가)\s*싫|#{@undo_ko}[가-힣]{0,4}\s*(?:거|것|게|건|말|뜻)(?:은|는|이)?\s*아니|#{@undo_ko}\s*(?:은|는)?\s*금지|안\s*(?:되돌|복구|복원|롤백|취소)/iu,
-      # 되돌리려다 말았어, 되돌릴까 했는데
-      ~r/#{@undo_ko}[가-힣]{0,2}려다|#{@undo_ko}[가-힣]{0,2}까\s*(?:했|하다|싶었)/iu,
-      # don't undo, do not go back, no need to revert, never roll it back.
-      # Only these words may stand between ("I don't like it, undo it" asks).
-      ~r/(?<!why\s)\b(?:don['’]?t|do\s+not|never|(?<!why\s)(?<!if\s)not|no\s+need|needn['’]?t|shouldn['’]?t|mustn['’]?t|without|instead\s+of|rather\s+than|avoid|refrain\s+from)(?:\s+(?:you|we|i|me|dare|want|wanna|need|have|going|asking|trying|planning|to|for|ever|actually|just|please|even|bother|try|and|a|an|any|the|really|under\s+any\s+circumstances))*\s+#{@undo_en}/iu,
-      ~r/\bstop\s+(?:undoing|reverting|rolling|going\s+back|cancel)|\bno\s+(?:undo|reverts?|rollbacks?)\s*(?:[.,!]|$)/iu,
-      # Taken back in the same breath: 되돌려 줘, 아니다 그냥 둬. "길이는
-      # 그대로 둬" after an undo is about something else.
-      ~r/#{@undo_ko}.{0,200}(?:아니다|아냐|아니야|(?<![은는]\s)(?:그냥|이대로|그대로))[\s,.]*(?:그냥\s*|이대로\s*|그대로\s*)?(?:됐|둬|두자|두세요|놔\s*둬|놔\s*두|놔둬|냅둬|유지)/isu,
-      ~r/\b#{@undo_en}.{0,200}\b(?:never\s*mind|nvm|forget\s+it|leave\s+it)\b/isu
-    ]
-  end
-
-  # A request though it is put as a question, or with a question word near:
-  # the "please do" hangs on the undo itself ("되돌려 줄래?"), not on another
-  # verb ("되돌리는 방법 알려 줘").
-  defp undo_request?(s),
-    do: Regex.match?(~r/#{@undo_ko}(?!.{0,200}(?:방법|알려|설명|가르쳐|기능|차이|(?:라|다|달라)고\s*(?:하면|말하면|치면)))[가-힣]{0,4}(?:\s+[가-힣]{1,4}){0,2}?\s*(?:줘(?!야|도)|주세|주십|주라|줄래|주실|주시겠|주겠|줄\s*수\s*(?:있|없)(?!는)|(?:주|주시)면\s*(?:안|좋|고맙|감사)|부탁|면\s*안\s*(?:돼|되|될)|놔(?!도|야))|\b(?:can|could|would|will|can['’]?t|couldn['’]?t|won['’]?t)\s+(?:you|u)\b|\bplease\b|\bpls\b|\bmind\s+\w+ing\b|\bhow\s+about\b|\bwhy\s+(?:not|don['’]?t\s+(?:you|we))\b|^\W*(?:(?:oh|ok|okay|hey|oops|just|now|no|nah|wait|actually|so|then)\W+)*#{@undo_en}\s+(?:it|that|this|the|my|your|to|those|these|everything|what|last)\b/iu, s)
-
-  # Asks how, whether or what, whatever else is in the sentence ("could you
-  # tell me how to undo it").
-  @asks_about ~r/\bhow\s+(?:do|does|did|to|can|could|would|should|is|many|far|long)\b|\bwhat(?:['’]s|\s+(?:is|are|was|does|do|did|happens|would|will|should|if))\b|\b(?:tell|show|teach)\s+me\b|\bexplain|\bdifference\b|\bis\s+there\b|\bwhether\b|\bwonder\w*\s+if\s+(?:i|we|it|there|that)\b/iu
-
-  # A question by its form: a question mark, a question word, a question
-  # ending, "수 있", "되돌리는 것도 돼", "can I ...".
-  @asks ~r/[?？]|어떻게|어떡|방법|왜\s|언제|뭐|뭔|무슨|무엇|궁금|알려|설명|가르쳐|는지|을지|(?:나요|가요|까|까요|냐|인가|건가|려나)[\s~.!]*$|수\s*(?:는|도|가)?\s*(?:있|없)|(?:거|것|게|기)(?:도|는|은|가|이)?\s*(?:돼|되나|되는|가능)|가능(?:해|한|할|하)|(?:^|[,;]\s*|\b(?:and|but|so|then)\s+)(?:can|could|may|might|should|shall|is|are|do|does|did|will|would|has|have|was)\s+(?:i|we|it|this|that|there|the|an?|my|you)\b|\b(?:why|when|where|which|who)\b/iu
-
-  @doc """
-  Whether the person's own words `words` ask to undo a settings change and
-  ask for no new value (a number would be a new setting, not an undo).
-  Words that forbid an undo ("되돌리지 말고 이대로 둬", "don't revert it") or
-  only ask about one ("How do I undo my last commit in git?") do not; a
-  request in the form of a question ("되돌려 줄래?", "could you undo it?")
-  does. The tool loop asks for a revert on these words when the model called
-  no change tool, or the other one (`LlmOs.ToolLoop`); the administrator
-  still decides. A revert the model calls itself does not pass here.
-  """
-  def revert_words?(words) when is_binary(words) do
-    about = Regex.match?(@undo_about, words)
-
-    numbers(words) == [] and
-      not Enum.any?(undo_forbidden(), &Regex.match?(&1, words)) and
-      words
-      |> String.split(~r/(?<=[.!?？！…])\s+|\n+/u)
-      |> Enum.any?(fn s ->
-        (Regex.match?(@undo_strong, s) or (about and Regex.match?(@undo_weak, s))) and
-          not undo_question?(s)
-      end)
-  end
-
-  def revert_words?(_), do: false
-
-  defp undo_question?(sentence) do
-    Regex.match?(@asks_about, sentence) or
-      (Regex.match?(@asks, sentence) and not undo_request?(sentence))
-  end
-
-  defp said?(v, nums), do: (n = number(v)) != nil and Enum.any?(nums, &(&1 == n * 1.0))
-
-  defp numbers(words) do
-    for [n] <- Regex.scan(~r/(?<![0-9A-Za-z._])\d+(?:\.\d+)?(?![0-9A-Za-z_]|\.\d)/u, words),
-        v = number(n),
-        do: v * 1.0
-  end
-
-  defp ground_values(args, []), do: args
-
-  defp ground_values(args, nums) do
-    keys = for k <- LlmOs.Control.keys(), Map.has_key?(args, k), not is_nil(args[k]), do: k
-    said? = fn k -> said?(args[k], nums) end
-    taken = for k <- keys, said?.(k), do: number(args[k]) * 1.0
-
-    Enum.reduce(keys, args, fn k, acc ->
-      if said?.(k) do
-        acc
+    Enum.reduce_while(LlmOs.Control.keys(), {:ok, args}, fn k, {:ok, acc} ->
+      with v when not is_nil(v) <- acc[k],
+           {:ok, said} <- Asked.value(asked, k, number(v) || v, named, now[k]) do
+        {:cont, {:ok, Map.put(acc, k, if(k == "max_tokens" and is_float(said) and said == trunc(said), do: trunc(said), else: said))}}
       else
-        case Enum.uniq(for n <- nums, fits?(k, n), n not in taken, do: n) do
-          [n] -> Map.put(acc, k, if(k == "max_tokens", do: trunc(n), else: n))
-          _ -> acc
-        end
+        nil ->
+          {:cont, {:ok, acc}}
+
+        :unclear ->
+          {:halt,
+           {:error,
+            "unclear number: the new #{k} in the user's message cannot be read for sure, so there is nothing to approve. Nothing was changed"}}
       end
     end)
   end
 
-  defp fits?("temperature", n), do: n >= 0 and n <= 2
-  defp fits?("max_tokens", n), do: n == trunc(n) and n >= 1 and n <= 4096
+  @doc """
+  Whether the person's words ask to undo a settings change clearly enough
+  for the machine to ask for the revert itself (`LlmOs.ToolLoop`): on these
+  words when the model called no change tool, or the other one. A number
+  would be a new setting, not an undo. The administrator still decides.
+  """
+  def revert_words?(words) when is_binary(words), do: words |> Asked.read() |> Asked.undo?(:machine)
+  def revert_words?(_), do: false
+
+  @doc "Whether the words ask for any change at all: a new value or an undo."
+  def change_words?(words) when is_binary(words) do
+    asked = Asked.read(words)
+    Asked.undo?(asked, :model) or (Asked.set?(asked) and Asked.names(asked) != [])
+  end
+
+  def change_words?(_), do: true
+
+  # The rules are Korean and English: in another language a revert the model
+  # calls goes to the administrator as before.
+  defp undo_asked(words) when is_binary(words) and words != "" do
+    if LlmOs.Lang.detect(words) not in ["ko", "en", nil] or Asked.undo?(Asked.read(words), :model),
+      do: :ok,
+      else: {:error, @not_asked}
+  end
+
+  defp undo_asked(_), do: :ok
 
   @doc """
   Applies an approved change: the only path from a tool call to the state.
