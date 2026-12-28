@@ -200,6 +200,7 @@ memory, vCPU count and command.
 |---|---|
 | [Plan and results log](docs/PLAN.md) (Korean) | Milestones M0–M5 and what each step measured |
 | [Evaluation criteria](docs/EVAL.md) (Korean) | Metrics and pass conditions |
+| [Test strategy](docs/testing.ko.md) (Korean) | Unit, smoke, E2E and by hand: what is checked where, when, and what a failure blocks |
 | [Gates and experiments](docs/gates/) | Boot, NIF, inference, serving, gateway, M4, voice, barge-in |
 | [Contracts](specs/README.md) (Korean) | Every contract, its source file, its check and how to change it |
 | [Architecture](docs/architecture.md), [Layers](docs/LAYERS.md) (Korean) | How the pieces fit |
