@@ -7,13 +7,14 @@ defmodule LlmOs.ApiKey do
 
     1. `llmos.api_key=` on the kernel command line;
     2. `/data/llmos/api_key` (or `llmos.api_key_file=`), if not empty;
-    3. with `llmos.api_key_auto=1`, a key made at random by `settle/0`;
-    4. none of them: the API is open.
+    3. a key made at random by `settle/0`.
 
-  Without `llmos.api_key_auto=1` nothing here is decided ahead: the command
-  line and the file are read for every request, as before.
+  Only `llmos.api_key_auto=0` leaves 3 out: a machine with neither of the
+  first two is then open to its whole network, and says so at boot. There
+  nothing is decided ahead: the command line and the file are read for every
+  request.
 
-  With it, `settle/0` decides once per boot, before the network port opens,
+  Otherwise `settle/0` decides once per boot, before the network port opens,
   and from then on the answer is in memory: a part of the machine that
   starts again does not change it, only `replace/0` does (`/key new` at the
   machine). A made key is kept on the data disk when there is one; if not,
@@ -34,7 +35,12 @@ defmodule LlmOs.ApiKey do
   @hwrng_timeout 5_000
 
   @doc "Does this machine make its own key when it was given none?"
-  def auto?, do: Cmdline.get("llmos.api_key_auto") == "1"
+  # Yes, unless the command line says no in so many words. The application
+  # setting is for `mix test`, where most tests have no key.
+  def auto? do
+    default = Application.get_env(:llmos, :api_key_auto, "1")
+    Cmdline.get("llmos.api_key_auto", default) not in ["0", "off"]
+  end
 
   @doc "What a network request must bring: `{:key, key}`, `:open`, or `:unavailable` (refuse all)."
   def required do
@@ -55,7 +61,7 @@ defmodule LlmOs.ApiKey do
   @doc """
   About the settled key, without the key: `%{source, kept, reason}`.
   `source` is `:cmdline`, `:file`, `:made` or `:unavailable`, `kept` is
-  `"disk"`, `"memory"` or nil. Nil on a machine without `llmos.api_key_auto=1`.
+  `"disk"`, `"memory"` or nil. Nil with `llmos.api_key_auto=0`.
   """
   def info do
     if auto?(), do: Map.delete(state() || unavailable(:not_settled), :key)
@@ -87,11 +93,21 @@ defmodule LlmOs.ApiKey do
     :ignore
   end
 
-  @doc "Decides the key of this boot, once. Does nothing without `llmos.api_key_auto=1`."
+  @doc """
+  Decides the key of this boot, once. With `llmos.api_key_auto=0` it only
+  says so when there is no key at all.
+  """
   def settle do
-    if auto?() and state() == nil do
-      :persistent_term.put(@state, decide())
-      say()
+    cond do
+      not auto?() ->
+        if required() == :open, do: LlmOs.System.say("api_key", describe(:open, false))
+
+      state() == nil ->
+        :persistent_term.put(@state, decide())
+        say()
+
+      true ->
+        :ok
     end
 
     :ok
@@ -181,10 +197,17 @@ defmodule LlmOs.ApiKey do
       if(reason not in [nil, :no_data_volume], do: {"not_on_disk", reason}),
       if(screen?,
         do: "(shown on the screen only)",
-        else: "NO SCREEN to show it on: give the machine a key with API_KEY= (mkusb.sh) or in /data/llmos/api_key"
+        else: "NO SCREEN to show it on: " <> no_screen(kept)
       )
     ]
   end
+
+  def describe(:open, _),
+    do: [
+      "NONE",
+      "WARNING: llmos.api_key_auto=0 leaves the network API open",
+      "everyone who reaches this machine can use it"
+    ]
 
   def describe(%{source: :unavailable, reason: reason}, _),
     do: [
@@ -193,6 +216,12 @@ defmodule LlmOs.ApiKey do
       "the network API is shut",
       "make the image with API_KEY= (mkusb.sh) or put a key in /data/llmos/api_key"
     ]
+
+  defp no_screen("disk"),
+    do: "read it from llmos/api_key on the data disk, or start with llmos.api_key="
+
+  defp no_screen(_),
+    do: "start with llmos.api_key=, or put a key in llmos/api_key on a data disk"
 
   # --------------------------------------------------------------- replace
 

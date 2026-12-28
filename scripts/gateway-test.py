@@ -57,7 +57,7 @@ def stream(base, model, t0):
 
 
 def boot(upstream, model, extra):
-    env = dict(os.environ, MODEL_IMG="", LLMOS_QEMU_NAME=NAME)
+    env = dict(os.environ, NO_KEY="1", MODEL_IMG="", LLMOS_QEMU_NAME=NAME)
     t0 = time.time()
     vm = subprocess.Popen([RUN, "llmos.upstream=" + upstream, "llmos.upstream_model=" + model, *extra],
                           env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)

@@ -21,8 +21,8 @@ Memory, as in kernel-compare.sh: the last "LLMOS mem" line before
 qemu_rss is the peak RSS of the host QEMU process (sampled every 0.2 s).
 
 The firmware must be built with LLMOS_CMDLINE="llmos.selftest=1
-llmos.memlog=500" (nerves/run.sh firmware does). The disk image is opened
-with snapshot=on, so every boot sees the same disk. Environment: MEM (2G),
+llmos.memlog=500 llmos.api_key_auto=0", which nerves/run.sh does not do by
+itself (the last word: this test has no key). The disk image is opened with snapshot=on, so every boot sees the same disk. Environment: MEM (2G),
 SMP (2), HTTP_PORT (18391), MODEL_IMG (build/model.raw). Run on the KVM host.
 """
 import json, os, re, statistics, subprocess, sys, threading, time, urllib.request

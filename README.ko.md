@@ -104,24 +104,26 @@ x86-64 리눅스 호스트, Docker(buildx), `/dev/kvm` 쓰기 권한이 필요�
 git clone --recurse-submodules <이 저장소> && cd llm-os
 make all                        # 이미지 + 커널 2종. 처음 약 20분
 make model model-volume         # Qwen2.5-0.5B (398 MB) -> build/model.raw
-make run                        # Asterinas로 부팅, http://127.0.0.1:18080 (Ctrl-a x 로 종료)
+API_KEY=my-key make run         # Asterinas로 부팅, http://127.0.0.1:18080 (Ctrl-a x 로 종료)
 
 make model-7b model-volume-7b   # Qwen2.5-7B (4.7 GB) -> build/model-7b.raw
 make run-7b                     # 게스트 10 GB, 6 vCPU
 ```
 
 ```sh
-curl -s http://127.0.0.1:18080/v1/chat/completions -H 'content-type: application/json' \
+curl -s http://127.0.0.1:18080/v1/chat/completions -H 'authorization: Bearer my-key' -H 'content-type: application/json' \
   -d '{"messages":[{"role":"user","content":"안녕?"}],"stream":true}'
-python3 scripts/chat-test.py http://127.0.0.1:18080     # 3턴 대화 테스트
+python3 scripts/chat-test.py http://127.0.0.1:18080     # 3턴 대화 테스트. 키를 보내지 않으므로 기계를 NO_KEY=1 make run 으로 띄운다
 ```
+
+네트워크 API는 키를 묻는다. 키를 받지 못한 기계는 스스로 만들어 자기 화면에 보여 준다([first-boot-key](docs/first-boot-key.ko.md)). `make run`에는 화면이 없으므로 `API_KEY=`로 주거나 `NO_KEY=1`로 연다.
 
 ### 게이트웨이 모드
 
 같은 이미지와 API로, 내장 추론 대신 OpenAI 호환 서버(Ollama, vLLM, 외부 API)에 넘긴다. 모델 볼륨이 필요 없고, KVM에서 시작 후 첫 토큰까지 2.80초(중앙값)다. 설정과 업스트림 키 전달 방법은 [게이트 5](docs/gates/gate5-gateway.md).
 
 ```sh
-MODEL_IMG= MEM=1G scripts/run.sh llmos.upstream=http://10.0.2.2:11434/v1 llmos.upstream_model=llama3:latest
+API_KEY=my-key MODEL_IMG= MEM=1G scripts/run.sh llmos.upstream=http://10.0.2.2:11434/v1 llmos.upstream_model=llama3:latest
 ```
 
 ## 구조

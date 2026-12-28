@@ -1196,8 +1196,8 @@ defmodule LlmOs.Router do
 
   # ---------------------------------------------------------------- helpers
 
-  # Which key, and whether there is one: LlmOs.ApiKey. The image ships without
-  # any, so local QEMU use remains open by default.
+  # Which key, and whether there is one: LlmOs.ApiKey. A machine that
+  # was given none makes its own; llmos.api_key_auto=0 leaves it open.
   # The screen's Unix socket (LlmOs.Display.Local) is not the network.
   defp api_key(%{private: %{llmos_local: true}} = conn, _opts), do: conn
 
