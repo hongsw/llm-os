@@ -1,10 +1,5 @@
-// Host check of prompt_tokens.h against a real vocabulary (no weights needed).
-// Not part of the image or of CI, which have no host llama.cpp. Usage, with
-// llama.cpp at the commit in builder/Dockerfile built into $L/build:
-//
-//   c++ -std=c++17 -I$L/include -I$L/ggml/include native/llama_shim/prompt_tokens_test.cpp \
-//     -L$L/build/bin -lllama -lggml -lggml-base -Wl,-rpath,$L/build/bin -o /tmp/prompt_tokens_test
-//   /tmp/prompt_tokens_test qwen2.5-0.5b-instruct-q4_k_m.gguf
+// Host test of prompt_tokens.h against a real vocabulary (no weights needed):
+// scripts/native-test.sh, also in CI (.github/workflows/test.yml).
 #include "prompt_tokens.h"
 
 #include <algorithm>
