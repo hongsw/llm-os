@@ -49,7 +49,8 @@ defmodule LlmOs.SecretsTest do
     names = for line <- String.split(seen, "\n"), [_, n] <- [Regex.run(~r/^(\w+)=/, line)], do: n
 
     # The shell of the test app adds its own three.
-    assert Enum.sort(names -- ~w(PWD SHLVL _ OLDPWD)) ==
+    # The shell adds the first four; the token is there once #108 is.
+    assert Enum.sort(names -- ~w(PWD SHLVL _ OLDPWD LLMOS_APP_TOKEN)) ==
              ~w(HOME LLMOS_API_SOCKET LLMOS_API_URL LLMOS_APP_DATA LLMOS_APP_DIR LLMOS_APP_ID) ++
                ~w(LLMOS_APP_SOCKET OPENAI_API_KEY OPENAI_BASE_URL)
   end
