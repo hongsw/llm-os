@@ -281,6 +281,12 @@ defmodule LlmOs.Lang do
         "This further change also needs an administrator's approval. The change approved before it was made; this one has not been made yet:",
       "claim_unverified" =>
         "[llm-os check] This answer's claim about the settings does not match this machine's audit log (changed by this request: {done}). The settings now: temperature {t}, max_tokens {m}.",
+      "unread_line" =>
+        "[llm-os check] Earlier in this conversation there is something this model could not read: {kinds}.",
+      "unread_image" => "an image",
+      "unread_audio" => "audio",
+      "unread_file" => "a file",
+      "unread_content" => "other content",
       "upstream_default" => "upstream default",
       "none" => "nothing",
       "tools_on" => "Tools",
@@ -322,6 +328,11 @@ defmodule LlmOs.Lang do
       "approval_needed_more" => "이 추가 변경도 관리자 승인이 필요합니다. 앞서 승인한 변경은 적용됐고, 이 변경은 아직 적용되지 않았습니다:",
       "claim_unverified" =>
         "[llm-os 확인] 이 답이 말하는 설정 변경이나 값은 이 기계의 감사 로그와 맞지 않습니다(이 요청으로 바뀐 것: {done}). 지금 설정: temperature {t}, max_tokens {m}.",
+      "unread_line" => "[llm-os 확인] 대화 앞쪽에 이 모델이 읽지 못한 것이 있습니다: {kinds}.",
+      "unread_image" => "이미지",
+      "unread_audio" => "음성",
+      "unread_file" => "파일",
+      "unread_content" => "그 밖의 내용",
       "upstream_default" => "업스트림 기본값",
       "none" => "없음",
       "tools_on" => "도구",

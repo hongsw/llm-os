@@ -302,7 +302,7 @@ defmodule LlmOs.Router do
 
       case readable(req) do
         :ok ->
-          messages = if gateway?(), do: messages, else: LlmOs.ContentParts.note(messages)
+          {conn, messages} = if gateway?(), do: {conn, messages}, else: unread(conn, messages)
           req = if is_list(messages), do: Map.put(req, "messages", messages), else: req
           chat_request(conn, LlmOs.Control.fill(req))
 
@@ -332,6 +332,32 @@ defmodule LlmOs.Router do
   # "try again later" (503) would be the wrong answer to it.
   defp readable(req),
     do: if(gateway?(), do: :ok, else: LlmOs.ContentParts.check(req["messages"]))
+
+  # What the model reads of parts it cannot read, and of the machine's line
+  # about them in earlier answers. The kinds are kept for this answer's line.
+  defp unread(conn, messages) do
+    conn = put_private(conn, :llmos_unread, LlmOs.ContentParts.kinds(messages))
+    {conn, messages |> LlmOs.ContentParts.unline() |> LlmOs.ContentParts.note()}
+  end
+
+  # The `llmos` field about them, with the line only when the answer gets one.
+  defp unread_field(conn, line? \\ false) do
+    case conn.private[:llmos_unread] || [] do
+      [] ->
+        %{}
+
+      kinds when line? ->
+        lang = conn |> get_resp_header("x-llmos-lang") |> List.first() || "en"
+        %{"unread_parts" => %{"kinds" => kinds, "line" => LlmOs.ContentParts.line(kinds, lang)}}
+
+      kinds ->
+        %{"unread_parts" => %{"kinds" => kinds}}
+    end
+  end
+
+  # What the machine adds to the answer's text, "" if nothing.
+  defp unread_text(%{"unread_parts" => %{"line" => line}}), do: LlmOs.ContentParts.gap() <> line
+  defp unread_text(_), do: ""
 
   defp chat_request(conn, req) do
     task = task_id(req)
@@ -560,6 +586,7 @@ defmodule LlmOs.Router do
         view = task && finish_turn(conn, task, derived?, result)
         {result, extra} = check_claims(req, result, lang, if(derived?, do: view))
         extra = if view, do: Map.put(extra, "task", brief(view)), else: extra
+        {result, extra} = add_unread(conn, result, extra)
         reply.(conn, req, result, extra)
 
       {:approval, parked} ->
@@ -619,6 +646,7 @@ defmodule LlmOs.Router do
         req: req,
         reply: reply,
         lang: lang,
+        unread: conn.private[:llmos_unread],
         task: task,
         derived: derived?,
         reads: reads(LlmOs.ToolLoop.executed(parked)),
@@ -662,6 +690,7 @@ defmodule LlmOs.Router do
         }
       }
       |> then(&if(task, do: Map.put(&1, "task", brief(LlmOs.Task.view_of(task))), else: &1))
+      |> Map.merge(unread_field(conn))
     )
   end
 
@@ -776,6 +805,21 @@ defmodule LlmOs.Router do
     end
   end
 
+  # The machine's line that an earlier part was not read, last in the answer:
+  # only after text of the model that ends the turn (not next to `tool_calls`
+  # for the client, not after the machine's own words).
+  defp add_unread(conn, result, extra) do
+    text = result.message["content"]
+
+    line? =
+      Map.get(result, :by) != :machine and result.finish_reason in ["stop", "length"] and
+        is_binary(text) and text != ""
+
+    field = unread_field(conn, line?)
+    result = if line?, do: put_in(result.message["content"], text <> unread_text(field)), else: result
+    {result, Map.merge(extra, field)}
+  end
+
   defp offers_change_tool?(req) do
     case LlmOs.Tools.split(req["tools"]) do
       {:ok, builtin, _} -> Enum.any?(builtin, &LlmOs.Tools.changes_state?/1)
@@ -822,6 +866,7 @@ defmodule LlmOs.Router do
 
       conn =
         conn
+        |> put_private(:llmos_unread, entry[:unread])
         |> put_private(:llmos_task, task)
         |> put_private(:llmos_task_derived, entry[:derived] == true)
         |> put_private(:llmos_reads, entry[:reads] || 0)
@@ -1008,6 +1053,8 @@ defmodule LlmOs.Router do
   defp complete(conn, ref, base) do
     case collect(ref) do
       {:ok, text, reason, stats} ->
+        unread = unread_field(conn, text != "")
+
         json(
           conn,
           200,
@@ -1016,12 +1063,12 @@ defmodule LlmOs.Router do
             choices: [
               %{
                 index: 0,
-                message: %{role: "assistant", content: text},
+                message: %{role: "assistant", content: text <> unread_text(unread)},
                 finish_reason: finish(reason)
               }
             ],
             usage: usage(stats),
-            llmos: stats
+            llmos: Map.merge(stats, unread)
           })
         )
 
@@ -1078,7 +1125,7 @@ defmodule LlmOs.Router do
          ) do
       {:ok, conn} ->
         sock = LlmOs.Disconnect.listen()
-        conn = stream_loop(conn, ref, sock, chunk0, include_usage?)
+        conn = stream_loop(conn, ref, sock, chunk0, include_usage?, false)
         LlmOs.Disconnect.release(sock)
         conn
 
@@ -1087,25 +1134,27 @@ defmodule LlmOs.Router do
     end
   end
 
-  defp stream_loop(conn, ref, sock, chunk0, include_usage?) do
+  # `text?`: the model has said something, so the machine may add its line.
+  defp stream_loop(conn, ref, sock, chunk0, include_usage?, text?) do
     receive do
       {:llmos, ^ref, {:token, t}} ->
-        case sse(
-               conn,
-               Map.put(chunk0, :choices, [%{index: 0, delta: %{content: t}, finish_reason: nil}])
-             ) do
-          {:ok, conn} -> stream_loop(conn, ref, sock, chunk0, include_usage?)
+        case content(conn, chunk0, t) do
+          {:ok, conn} -> stream_loop(conn, ref, sock, chunk0, include_usage?, text? or t != "")
           {:error, _} -> abandon(conn, ref)
         end
 
       {:llmos, ^ref, {:done, reason, stats}} ->
+        unread = unread_field(conn, text?)
+        line = unread_text(unread)
+
         last =
           Map.merge(chunk0, %{
             choices: [%{index: 0, delta: %{}, finish_reason: finish(reason)}],
-            llmos: stats
+            llmos: Map.merge(stats, unread)
           })
 
-        with {:ok, conn} <- sse(conn, last),
+        with {:ok, conn} <- if(line == "", do: {:ok, conn}, else: content(conn, chunk0, line)),
+             {:ok, conn} <- sse(conn, last),
              {:ok, conn} <- maybe_usage(conn, chunk0, stats, include_usage?),
              {:ok, conn} <- Plug.Conn.chunk(conn, "data: [DONE]\n\n") do
           conn
@@ -1114,8 +1163,10 @@ defmodule LlmOs.Router do
         end
 
       {:llmos, ^ref, {:error, msg}} ->
-        _ = sse(conn, %{error: %{message: msg, type: "server_error"}})
-        conn
+        case sse(conn, %{error: %{message: msg, type: "server_error"}}) do
+          {:ok, conn} -> conn
+          {:error, _} -> conn
+        end
 
       # While the request is queued or its prompt is processed there is no
       # write that could fail.
@@ -1126,6 +1177,9 @@ defmodule LlmOs.Router do
       @idle_timeout -> abandon(conn, ref)
     end
   end
+
+  defp content(conn, chunk0, text),
+    do: sse(conn, Map.put(chunk0, :choices, [%{index: 0, delta: %{content: text}, finish_reason: nil}]))
 
   defp maybe_usage(conn, _chunk0, _stats, false), do: {:ok, conn}
 

@@ -1,0 +1,9 @@
+{
+  "type": "grant_changed",
+  "at": 1798416000,
+  "grant": {
+    "app": "hello",
+    "permission": "audio.input",
+    "granted": false
+  }
+}
