@@ -4,7 +4,8 @@
 // (LlmOs.Display), so it gets keys the same way: messages on the "llmos/key"
 // channel ("c:<text>", "k:Enter", "k:Escape", ...). It talks to its own
 // server part, Hello.Router, at /apps/hello/ on the machine's API socket.
-// Esc goes back to the home screen (POST /v1/llmos/screen/home).
+// Every request carries the token llm-os started this screen with
+// (LLMOS_APP_TOKEN). Esc ends the process, and the home screen comes back.
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
@@ -34,9 +35,16 @@ class HelloApi {
 
   final Uri base;
   final HttpClient _http = HttpClient();
+  final String? _token = Platform.environment['LLMOS_APP_TOKEN'];
+
+  Future<HttpClientRequest> _open(String method, String path) async {
+    final req = await _http.openUrl(method, base.resolve(path));
+    if (_token != null) req.headers.set(HttpHeaders.authorizationHeader, 'Bearer $_token');
+    return req;
+  }
 
   Future<Map<String, dynamic>> post(String path, Object body) async {
-    final req = await _http.postUrl(base.resolve(path));
+    final req = await _open('POST', path);
     req.headers.contentType = ContentType.json;
     req.add(utf8.encode(jsonEncode(body)));
     final res = await req.close();
@@ -56,7 +64,7 @@ class HelloApi {
   /// What the app's server part reports about itself (GET /apps/hello/).
   Future<String> about() async {
     try {
-      final req = await _http.getUrl(base.resolve('/apps/hello/'));
+      final req = await _open('GET', '/apps/hello/');
       final res = await req.close();
       final j = jsonDecode(await res.transform(utf8.decoder).join()) as Map;
       final c = (j['checks'] as Map?) ?? const {};
@@ -67,13 +75,8 @@ class HelloApi {
     }
   }
 
-  Future<void> home() async {
-    try {
-      await post('/v1/llmos/screen/home', const {});
-    } catch (_) {
-      exit(0); // the OS shows the home screen when this process ends
-    }
-  }
+  /// The OS shows the home screen when this process ends.
+  void home() => exit(0);
 }
 
 class Turn {

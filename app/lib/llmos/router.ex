@@ -19,8 +19,8 @@ defmodule LlmOs.Router do
       POST /v1/llmos/setup         change it; admin token (not on the local
                                    socket, unless a new address or key)
       GET  /v1/llmos/apps          the apps on this machine (LlmOs.Apps)
-      POST /v1/llmos/apps/:id/open show an app's screen (local only)
-      POST /v1/llmos/screen/home   back to the home screen (local only)
+      POST /v1/llmos/apps/:id/open show an app's screen (home screen only)
+      POST /v1/llmos/screen/home   back to the home screen (the same)
       GET  /v1/llmos/devices       microphones and speakers (LlmOs.Devices)
       GET  /v1/llmos/devices/events  their changes, as they happen
       GET  /v1/llmos/devices/grants  which app may use which kind
@@ -251,8 +251,8 @@ defmodule LlmOs.Router do
     json(conn, 200, %{object: "list", data: LlmOs.Apps.list()})
   end
 
-  # Switching the screen is for what runs on the machine (the home screen, an
-  # app's screen), not for the network.
+  # Switching the screen is for the home screen, not for the network or an
+  # app. An app's screen goes back by ending.
   post "/v1/llmos/apps/:id/open" do
     with true <- local?(conn) || :forbidden,
          %{screen: %{}} = app <- LlmOs.Apps.get(id) || :not_found,
@@ -263,7 +263,7 @@ defmodule LlmOs.Router do
         error(
           conn,
           403,
-          "only the machine's own screens may switch the screen",
+          "only the machine's own home screen may switch the screen",
           "permission_error"
         )
 
@@ -287,7 +287,7 @@ defmodule LlmOs.Router do
         error(
           conn,
           403,
-          "only the machine's own screens may switch the screen",
+          "only the machine's own home screen may switch the screen",
           "permission_error"
         )
 
@@ -884,13 +884,14 @@ defmodule LlmOs.Router do
   defp decision(_), do: {:error, "decision must be \"approve\" or \"deny\""}
 
   # A wrong or missing token leaves the change parked: the administrator can
-  # still approve it. Denying needs no token: it changes nothing.
+  # still approve it. Denying needs no token: it changes nothing. An app
+  # on this machine decides neither (docs/security-layers.ko.md 3.3).
   defp decide(conn, id, decision) do
     # After an approval the tool loop goes on here, for this client.
     LlmOs.Disconnect.track(conn)
 
     with {:ok, _} <- peek(id),
-         {:ok, admin} <- if(decision == :approve, do: admin_ok(conn, "approve", id), else: {:ok, nil}),
+         {:ok, admin} <- if(decision == :approve or LlmOs.Apps.Access.app(conn), do: admin_ok(conn, "approve", id), else: {:ok, nil}),
          {:ok, entry} <- take(id) do
       # The answer to an approval is JSON even if the question was streamed,
       # in the language of the question.
@@ -1234,7 +1235,10 @@ defmodule LlmOs.Router do
 
   # Which key, and whether there is one: LlmOs.ApiKey. The image ships without
   # any, so local QEMU use remains open by default.
-  # The screen's Unix socket (LlmOs.Display.Local) is not the network.
+  # The local listeners are not the network: who asks there is known by its
+  # own token (LlmOs.Display.Local). `llmos_local` alone is the machine itself
+  # (LlmOs.Task.Judge).
+  defp api_key(%{private: %{llmos_caller: _}} = conn, _opts), do: conn
   defp api_key(%{private: %{llmos_local: true}} = conn, _opts), do: conn
 
   defp api_key(conn, _opts) do

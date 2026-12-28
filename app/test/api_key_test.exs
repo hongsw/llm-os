@@ -245,7 +245,13 @@ defmodule LlmOs.ApiKeyTest do
 
     assert get("/").status == 200
     assert get("/healthz").status == 200
-    local = conn(:get, "/v1/llmos/tools") |> Display.Local.call(Display.Local.init([]))
+    home = "Bearer " <> LlmOs.AppToken.issue("home", :screen)
+
+    local =
+      conn(:get, "/v1/llmos/tools")
+      |> Plug.Conn.put_req_header("authorization", home)
+      |> Display.Local.call(Display.Local.init([]))
+
     assert local.status == 200
   end
 

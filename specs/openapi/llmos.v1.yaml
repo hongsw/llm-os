@@ -24,10 +24,20 @@ info:
       that was given no key makes one before it opens this port, so it is
       never open.
     - the screen's Unix socket `/tmp/llmos.sock` (`LlmOs.Display.Local`):
-      the same routes, marked local, no API key. The Flutter screen
+      the same routes, marked local, no `llmos.api_key`. The Flutter screen
       (`ui/flutter/lib/api.dart`) and apps use it.
     - the apps' loopback listener `http://127.0.0.1:8081` (`llmos.app_port`),
       also local, for app clients that cannot speak HTTP over a Unix socket.
+
+    On the two local listeners every request but `GET /healthz` carries
+    `Authorization: Bearer <LLMOS_APP_TOKEN>`, the token llm-os started that
+    process with (`appToken`); without a good one it is 401 with
+    `error.code: app_token`. "Local" below means the home screen, which has
+    such a token too. An app may chat, read (every GET), use and stop its
+    own devices, give up its own permissions, and use its own `/apps/<id>/`;
+    of the others' only those with `expose`. For the rest an app needs the
+    admin token, as a client on the network does, also to deny an approval;
+    what the admin token does not open is 403 `app_not_allowed`.
 
     Some routes behave differently when local (see each operation).
 
@@ -50,6 +60,7 @@ servers:
 security:
   - {}
   - bearer: []
+  - appToken: []
 tags:
   - name: openai
     description: OpenAI-compatible
@@ -362,7 +373,7 @@ paths:
         local socket); a signed token needs scope `approve`, and its `sub`,
         if any, must be this `id`. A wrong or missing token leaves the
         change waiting.
-        `deny` needs no token. The answer is the rest of the chat answer, as
+        `deny` needs no token, but for an app on this machine. The answer is the rest of the chat answer, as
         JSON, in the language of the question; it can ask for another
         approval.
       parameters:
@@ -928,7 +939,7 @@ paths:
     post:
       tags: [llmos]
       operationId: openApp
-      summary: Show an app's screen (local only)
+      summary: Show an app's screen (home screen only)
       parameters:
         - $ref: "#/components/parameters/AppId"
       responses:
@@ -941,7 +952,7 @@ paths:
         "401":
           $ref: "#/components/responses/Unauthorized"
         "403":
-          description: Asked over the network.
+          description: Asked over the network, or by an app (`app_not_allowed`).
           content:
             application/json:
               schema:
@@ -962,7 +973,7 @@ paths:
     post:
       tags: [llmos]
       operationId: screenHome
-      summary: Back to the home screen (local only)
+      summary: Back to the home screen (home screen only; an app's screen ends itself)
       responses:
         "200":
           description: The screen is switching.
@@ -973,7 +984,7 @@ paths:
         "401":
           $ref: "#/components/responses/Unauthorized"
         "403":
-          description: Asked over the network.
+          description: Asked over the network, or by an app (`app_not_allowed`).
           content:
             application/json:
               schema:
@@ -1065,7 +1076,8 @@ paths:
         audit entry `device_grant` is on disk before the permission works.
         A person at the machine's own screen allows it there, without HTTP.
 
-        `granted: false` needs no token, as denying an approval. A use that
+        `granted: false` needs no token, as denying an approval; an app
+        takes back its own only. A use that
         is going on is stopped first, then the entry is written, then this
         is answered: after the answer no more sound reaches the app or the
         speaker. Asking for what is already so changes and records nothing.
@@ -1216,7 +1228,8 @@ paths:
       description: |
         Needs no token, as denying an approval: it can only make the machine
         quieter. The permission stays, so the app may start again; to
-        prevent that, take the permission back. Answered after the sound has
+        prevent that, take the permission back. An app stops its own use
+        only (403 `app_not_allowed`). Answered after the sound has
         stopped, also when nothing was using the device.
       parameters:
         - $ref: "#/components/parameters/DeviceId"
@@ -1229,6 +1242,12 @@ paths:
                 $ref: "../../app/priv/schemas/llmos-device.v1.schema.json#/$defs/device"
         "401":
           $ref: "#/components/responses/Unauthorized"
+        "403":
+          description: Another app is using it, and an app asks.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
         "404":
           $ref: "#/components/responses/Error"
   /apps/{id}/{path}:
@@ -1294,9 +1313,11 @@ components:
       type: http
       scheme: bearer
       description: |
-        `LLMOS_APP_TOKEN`, given to each app when it starts: random, new at
-        every start, in memory only. It says which app is asking. It does
-        not isolate apps (docs/apps/README.md, section 4).
+        `LLMOS_APP_TOKEN`, given to each app, to its screen and to the home
+        screen when they start: random, new at every start, in memory only.
+        Good on the local listeners only. It says who is asking. It does not
+        isolate apps (docs/apps/README.md, section 4). An app has it as
+        `OPENAI_API_KEY` too, so an OpenAI SDK sends it by itself.
   parameters:
     AdminToken:
       name: x-llmos-admin-token

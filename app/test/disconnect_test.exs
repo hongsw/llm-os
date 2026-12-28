@@ -27,6 +27,18 @@ defmodule LlmOs.DisconnectTest do
     end
   end
 
+  defmodule Home do
+    @moduledoc false
+    # The home screen's requests, without a token in each of them here.
+    @behaviour Plug
+    def init(opts), do: LlmOs.Display.Local.init(opts)
+
+    def call(conn, opts) do
+      token = LlmOs.AppToken.issue("home", :screen)
+      conn |> Plug.Conn.put_req_header("authorization", "Bearer " <> token) |> LlmOs.Display.Local.call(opts)
+    end
+  end
+
   @soon 1_000
   @token "disconnect-token"
   @stats %{"prompt_tokens" => 3, "completion_tokens" => 1}
@@ -65,7 +77,7 @@ defmodule LlmOs.DisconnectTest do
   defp connect(:unix) do
     path = Path.join(System.tmp_dir!(), "llmos-#{System.unique_integer([:positive])}.sock")
     on_exit(fn -> File.rm(path) end)
-    serve(LlmOs.Display.Local, ip: {:local, path})
+    serve(__MODULE__.Home, ip: {:local, path})
     dial({:local, path}, 0)
   end
 

@@ -6,6 +6,8 @@ for app <- [:bandit, :mint, :public_key], do: {:ok, _} = Application.ensure_all_
 {:ok, _} = GenServer.start(LlmOs.Control, [], name: LlmOs.Control)
 # Tasks and their verdicts (LlmOs.Task); tests that use them call LlmOs.Task.reset/0.
 {:ok, _} = GenServer.start(LlmOs.Task, [], name: LlmOs.Task)
+# Who asks on the local listeners (LlmOs.Display.Local).
+:ok = LlmOs.AppToken.keep()
 # Sound devices that are not there, and apps that use them (test/devices*_test.exs).
 Code.require_file("support/fake_sound.exs", __DIR__)
 Code.require_file("support/device_apps.exs", __DIR__)
