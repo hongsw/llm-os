@@ -1,0 +1,18 @@
+{
+  "llmos_state": 1,
+  "kind": "audit",
+  "prev": "0000000000000000000000000000000000000000000000000000000000000000",
+  "entry": {
+    "seq": 12,
+    "at": 1798416000,
+    "change": "set",
+    "before": {},
+    "after": {},
+    "device_grant": {
+      "event": "granted",
+      "app": "hello",
+      "permission": "audio.input",
+      "authorized_by": "console"
+    }
+  }
+}

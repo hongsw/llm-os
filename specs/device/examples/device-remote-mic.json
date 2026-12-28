@@ -1,0 +1,7 @@
+{
+  "id": "mic-2",
+  "kind": "audio.input",
+  "name": "Living room PC: headset",
+  "provider": "remote",
+  "in_use_by": null
+}
