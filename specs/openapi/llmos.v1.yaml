@@ -1721,7 +1721,8 @@ components:
           type: object
           description: |
             `device_grant` (draft, not implemented): an app may use a kind
-            of device, or no longer (llmos-state v1 `deviceGrant`).
+            of device or the network, or run without isolation, or no
+            longer (llmos-state v1 `deviceGrant`).
             `authorized_by: none` is a revoke without a token.
           required: [event, app, permission, authorized_by]
           properties:
@@ -1730,7 +1731,7 @@ components:
             app:
               type: string
             permission:
-              enum: [audio.input, audio.output]
+              enum: [audio.input, audio.output, network, unconfined]
             authorized_by:
               enum: [console, admin, none]
           additionalProperties: false
@@ -2275,6 +2276,27 @@ components:
           type: [string, "null"]
         rss_kb:
           type: [integer, "null"]
+        isolation:
+          type: object
+          description: |
+            DRAFT, not implemented (docs/security-layers.ko.md): what keeps
+            this app from the rest of the machine, as set up and tried when
+            it started; never what was only asked for. Absent: not known,
+            to be read as `none`.
+          required: [level, enforced]
+          properties:
+            level:
+              enum: [none, partial, isolated]
+              description: |
+                `isolated`: everything in `enforced` is there, `network`
+                excepted when a person allowed it. `partial`: something is
+                missing, so it is not a boundary. An otp app is `none`.
+            enforced:
+              type: array
+              uniqueItems: true
+              items:
+                enum: [user, files, processes, network, limits, syscalls]
+              description: "`network`: the app has none."
     ScreenSwitched:
       type: object
       required: [ok, screen]

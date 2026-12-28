@@ -144,7 +144,10 @@
       "properties": {
         "event": { "enum": ["granted", "revoked"] },
         "app": { "type": "string", "pattern": "^[a-z][a-z0-9_]{0,31}$" },
-        "permission": { "enum": ["audio.input", "audio.output"] },
+        "permission": {
+          "description": "The same names as llmos-device v1 `grant`. unconfined (run without isolation) is granted only by a person at the machine: docs/security-layers.ko.md.",
+          "enum": ["audio.input", "audio.output", "network", "unconfined"]
+        },
         "authorized_by": {
           "description": "console: a person at the machine. admin: the admin token. none: a revoke without a token (refusing needs no authority, as denying an approval).",
           "enum": ["console", "admin", "none"]
@@ -156,6 +159,16 @@
       "then": {
         "properties": { "authorized_by": { "enum": ["console", "admin"] } }
       },
+      "allOf": [
+        {
+          "if": {
+            "properties": { "event": { "const": "granted" }, "permission": { "const": "unconfined" } }
+          },
+          "then": {
+            "properties": { "authorized_by": { "const": "console" } }
+          }
+        }
+      ],
       "additionalProperties": false
     },
     "setupChange": {
