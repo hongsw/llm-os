@@ -1,13 +1,13 @@
-# 장치 연결 공통 계약 (초안 2026-12-28, 구현 없음)
+# 장치 연결 공통 계약 (초안 2026-12-28, 1단계 구현)
 
-**이 문서에 적은 것은 아직 하나도 구현되지 않았다.** 지금 llm-os에는 마이크도 스피커도 MCP 연결도 없다. 여기서는 장치를 어떤 방식으로 연결하든 **같은 목록, 같은 권한, 같은 승인과 감사 기록**으로 다루기 위한 약속을 정한다. 첫 적용은 소리(마이크·스피커)다.
+**9절의 1단계만 구현했다**: 앱 토큰, 목록·권한·알림·흐름 API, 멈춤, 감사 줄([11절](#11-1단계-구현-2026-12-28)). 소리를 내는 드라이버는 아직 없어서 장치 목록은 비어 있고, 화면 표시(3단계)가 없어 마이크는 열리지 않는다. MCP와 다른 기기는 원칙만 있다. 여기서는 장치를 어떤 방식으로 연결하든 **같은 목록, 같은 권한, 같은 승인과 감사 기록**으로 다루기 위한 약속을 정한다. 첫 적용은 소리(마이크·스피커)다.
 
 주인의 조건은 셋이다. MCP만으로 부족한 연결을 다룰 것. 리눅스와 윈도우의 기존 드라이버를 활용할 것. 그러면서도 연결이 편할 것.
 
 | 무엇 | 원본 |
 |---|---|
 | 장치, 권한, 변화 알림의 모양 | [`llmos-device.v1.schema.json`](../app/priv/schemas/llmos-device.v1.schema.json), 예시 [`specs/device/examples/`](../specs/device/examples/), 거절돼야 하는 것 [`specs/device/invalid/`](../specs/device/invalid/) |
-| HTTP | [`specs/openapi/llmos-devices.draft.yaml`](../specs/openapi/llmos-devices.draft.yaml). 구현 PR에서 `llmos.v1.yaml`로 옮긴다 |
+| HTTP | [`llmos.v1.yaml`](../specs/openapi/llmos.v1.yaml)의 `/v1/llmos/devices…` |
 | 앱이 요청하는 권한 | [`llmos-app.v1.schema.json`](../app/priv/schemas/llmos-app.v1.schema.json)의 선택 필드 `permissions` |
 | 감사 줄 | [`llmos-state.v1.schema.json`](../app/priv/schemas/llmos-state.v1.schema.json)의 `deviceGrant` |
 | 관리 토큰의 범위 | [`llmos-admin-token.v1.schema.json`](../app/priv/schemas/llmos-admin-token.v1.schema.json)의 `devices` |
@@ -213,3 +213,33 @@ flowchart LR
 - 앱 화면이 떠 있을 때 `flutter_fb`가 표시를 덧그리는 방법. 할 수 있을 것으로 본다.
 - [`alsa` 0.3.0](https://hex.pm/packages/alsa)은 `libasound`를 쓰는 바인딩이다. 이미지에는 `dlopen`이 없으므로 그대로 쓰기 어려울 것이다. 실행해 보지 않았다.
 - 라이선스 판단은 법률 자문이 아니다.
+
+## 11. 1단계 구현 (2026-12-28)
+
+| 무엇 | 코드 |
+|---|---|
+| 허락 확인, 열기, 끊기, 알림을 한 프로세스가 순서대로 | [`LlmOs.Devices`](../app/lib/llmos/devices.ex) |
+| 요청 하나가 사용 한 번. 소리를 읽고 쓴다 | [`LlmOs.Devices.Http`](../app/lib/llmos/devices/http.ex) |
+| 허락을 디스크에 남기기([persistence 15절](persistence.ko.md#15-장치-허락-2026-12-28)) | [`LlmOs.Devices.Grants`](../app/lib/llmos/devices/grants.ex) |
+| 마이크를 열기 전의 표시. 지금은 늘 거절 | [`LlmOs.Devices.Indicator`](../app/lib/llmos/devices/indicator.ex) |
+| 드라이버가 지킬 약속 | [`LlmOs.Devices.Driver`](../app/lib/llmos/devices/driver.ex) |
+| 앱 토큰 | [`LlmOs.Apps`](../app/lib/llmos/apps.ex). SHA-256만 메모리에 두고 앱이 끝나면 버린다 |
+
+6절의 규칙은 가짜 장치와 진짜 소켓으로 [`devices_test`](../app/test/devices_test.exs)가 본다. 규칙 5는 여러 요청을 무작위로 겹쳐, 허락이 없는데 열린 장치가 한 순간도 없는지와 감사 줄을 되풀이한 결과가 지금 상태와 같은지 본다.
+
+**끊는 순서.** ① 앱으로 가는 소리를 막는다 ② 드라이버를 닫는다(100 ms 안에 안 닫히면 죽인다) ③ 연결을 맡은 프로세스가 더 쓰지 않는다는 답을 받는다(25 ms. 스피커는 읽기를 끊고 25 ms 더. 그래도 없으면 연결째 죽인다) ④ 응답한다. 감사 줄은 다른 프로세스가 쓰므로 느린 디스크가 멈춤을 늦추지 않는다.
+
+**한도.** 장치 32개, 장치마다 사용 하나, 알림을 듣는 연결 16개(밀린 알림이 256개를 넘으면 끊는다), 허락 요청 본문 4 KB, 오가는 소리 200 ms, 소리가 오지 않는 스피커 30초, 장치 열기 3초.
+
+초안에 없던 것을 더했다:
+
+- 응답 코드: 503 `device_failed`(장치가 열리지 않음), 408(30초 동안 보낸 소리가 없음), 429(알림을 듣는 연결이 너무 많음), HTTP/2로 온 흐름 요청의 400.
+- `stopped`에 `closed`를 더했다. 앱이 끝났는데 그 연결은 아직 열려 있는 경우다.
+- 허락을 감사 로그와 따로 파일 하나에도 둔다. 감사 로그는 한도가 차면 앞을 버리기 때문이다.
+
+알아 둘 것:
+
+- 멈춤 전에 커널의 소켓 버퍼까지 간 마이크 소리는 앱이 그 뒤에 읽을 수 있다. 응답 뒤에 새로 쓰는 것은 없다.
+- 앱이 말하다가 연결만 끊으면, 끊기 전에 보낸 소리는 들릴 수 있다. 앱 프로세스가 끝나면 llm-os가 그것을 알고 남은 소리를 버린다.
+- 같은 id로 다른 앱을 넣으면 옛 허락을 물려받는다(4절: 허락은 앱 id에 붙는다).
+- 앱의 Flutter 화면과 홈 화면(`home`)에는 아직 토큰을 주지 않는다. 콘솔에서 허락하는 길도 3단계다.

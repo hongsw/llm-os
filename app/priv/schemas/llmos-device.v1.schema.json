@@ -2,7 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://github.com/hongsw/llm-os/app/priv/schemas/llmos-device.v1.schema.json",
   "title": "llm-os devices (llmos-device), v1 DRAFT",
-  "description": "DRAFT, not frozen and NOT IMPLEMENTED. What llm-os says about the devices of the machine, whatever driver runs them: one item of the device list (`device`), whether an app may use one kind of device (`grant`), and one change of either (`event`). Served by the draft paths in specs/openapi/llmos-devices.draft.yaml. Only sound for now; a sensor or a light adds a `kind` when it is built. Sound itself is never in these objects, in a tool call or in the audit log. Rules, order of stopping and what the kernels lack: docs/device-connections.ko.md.",
+  "description": "DRAFT, not frozen. What llm-os says about the devices of the machine, whatever driver runs them: one item of the device list (`device`), whether an app may use one kind of device (`grant`), and one change of either (`event`). Served by /v1/llmos/devices (specs/openapi/llmos.v1.yaml). Only sound for now; a sensor or a light adds a `kind` when it is built. Sound itself is never in these objects, in a tool call or in the audit log. Rules, order of stopping and what the kernels lack: docs/device-connections.ko.md.",
   "type": "object",
   "oneOf": [
     { "$ref": "#/$defs/device" },

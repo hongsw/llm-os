@@ -47,6 +47,9 @@ defmodule LlmOs.Disconnect do
   defp socket(%{transport: %{socket: %{socket: s}}}) when is_port(s), do: s
   defp socket(_), do: nil
 
+  @doc "The socket `track/1` found, or nil."
+  def socket, do: Process.get(__MODULE__)
+
   @doc "Starts listening for the close. The socket to match on, or nil."
   def listen do
     sock = Process.get(__MODULE__)

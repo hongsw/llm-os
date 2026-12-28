@@ -24,7 +24,7 @@
       "enum": ["otp", "exec", "screen"]
     },
     "permissions": {
-      "description": "DRAFT, not implemented (docs/device-connections.ko.md): what the app asks to use. For now `audio.input` (microphone) and `audio.output` (speaker). Asking is not getting: a person allows each one once. A name this llm-os does not know is ignored and never granted. Default: none.",
+      "description": "What the app asks to use. For now `audio.input` (microphone) and `audio.output` (speaker). Asking is not getting: a person allows each one once (docs/device-connections.ko.md). A name this llm-os does not know is ignored and never granted. Default: none.",
       "type": ["array", "null"],
       "items": {"type": "string", "pattern": "^[a-z][a-z0-9_.]{0,63}$"}
     },

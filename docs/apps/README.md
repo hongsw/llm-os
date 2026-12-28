@@ -90,12 +90,12 @@ llm-os는 다음 두 곳에서 앱을 찾는다. 같은 id가 둘 다 있으면 
 | `screen.assets` | 화면이 있으면 예 | `flutter build bundle`의 `flutter_assets` |
 | `screen.aot` | 아니오 | release 엔진용 `app.so`. 없으면 debug 엔진 이미지에서만 돈다 |
 | `expose` | 아니오 | `true`면 `/apps/<id>/`를 네트워크 포트(`:8080`)에도 연다. 기본 `false` |
-| `permissions` | 아니오 | **초안, 구현 없음.** 앱이 쓰려는 장치: `audio.input`(마이크), `audio.output`(스피커). 적는 것은 요청이고 사람이 한 번 허락해야 쓴다([device-connections](../device-connections.ko.md)) |
+| `permissions` | 아니오 | 앱이 쓰려는 장치: `audio.input`(마이크), `audio.output`(스피커). 적는 것은 요청이고 사람이 한 번 허락해야 쓴다([device-connections](../device-connections.ko.md)) |
 | `license` | 아니오 | 앱의 라이선스 (SPDX). `GET /v1/llmos/apps`에 보인다 |
 
 경로는 모두 패키지 안의 상대 경로여야 한다(`..`나 절대 경로는 거부).
 
-이 표의 기계용 원본은 JSON Schema [`app/priv/schemas/llmos-app.v1.schema.json`](../../app/priv/schemas/llmos-app.v1.schema.json)이다. `LlmOs.Apps.Manifest`가 모든 매니페스트를 이 스키마로 검사하고, 틀린 필드를 모두 이유와 함께 적어 앱을 띄우지 않는다(예: `exec.args[1] must be a string; otp is missing`). 스키마로 적을 수 없는 두 규칙(id가 디렉터리 이름과 같을 것, 경로가 패키지 밖으로 나가지 않을 것)만 Elixir 코드에 있다. 표에 없는 필드는 허용되고 무시된다. 앱을 빌드할 때 같은 스키마로 미리 검사할 수 있다. 스키마 키워드는 [docs/schemas.md](../schemas.md)의 부분집합만 쓴다.
+이 표의 기계용 원본은 JSON Schema [`app/priv/schemas/llmos-app.v1.schema.json`](../../app/priv/schemas/llmos-app.v1.schema.json)이다. `LlmOs.Apps.Manifest`가 모든 매니페스트를 이 스키마로 검사하고, 틀린 필드를 모두 이유와 함께 적어 앱을 띄우지 않는다(예: `exec.args[1] must be a string; otp is missing`). 스키마로 적을 수 없는 세 규칙(id가 디렉터리 이름과 같을 것, id가 기계의 홈 화면 몫인 `home`이 아닐 것, 경로가 패키지 밖으로 나가지 않을 것)만 Elixir 코드에 있다. 표에 없는 필드는 허용되고 무시된다. 앱을 빌드할 때 같은 스키마로 미리 검사할 수 있다. 스키마 키워드는 [docs/schemas.md](../schemas.md)의 부분집합만 쓴다.
 
 ## 2. 앱의 종류
 
@@ -147,6 +147,7 @@ Go, Rust 같은 다른 언어의 앱은 실행 파일 하나로 낸다.
 | `LLMOS_API_SOCKET` | `/tmp/llmos.sock` | llm-os API (HTTP over Unix 소켓) |
 | `LLMOS_API_URL` | `http://127.0.0.1:8081` | 같은 API, TCP. Unix 소켓을 못 쓰는 클라이언트용 |
 | `OPENAI_BASE_URL` | `http://127.0.0.1:8081/v1` | OpenAI SDK가 읽는 이름 그대로 |
+| `LLMOS_APP_TOKEN` | `llmosapp_…` | 이 앱이 누구인지 알리는 토큰(3.4). 앱마다 다르고 시작할 때마다 새로 만든다. 파일이나 로그에 적지 않는다. **앱의 Flutter 화면에는 아직 주지 않는다** |
 | `OPENAI_API_KEY` | `llm-os-local` | 아무 값. 로컬 리스너는 키를 보지 않지만 SDK가 비어 있으면 거부해서 넣어 둔다 |
 
 `127.0.0.1:8081`(`llmos.app_port`로 바꿈)은 앱이 있을 때만 열리는 루프백 리스너다. 네트워크 포트 `:8080`과 달리 이미지 안에서만 닿는다.
@@ -176,7 +177,16 @@ Go, Rust 같은 다른 언어의 앱은 실행 파일 하나로 낸다.
 
 ### 3.4 음성·화면 공유
 
-**계약 v1에는 없다.** 게스트 커널에 소리 장치 드라이버가 없다([EVAL.md](../EVAL.md)). 음성 왕복 실험([gates/exp1-voice-roundtrip.md](../gates/exp1-voice-roundtrip.md))은 음성 인식·합성을 이미지 밖에서 돌렸다. 마이크와 스피커를 쓰는 방법은 초안만 있고 구현되지 않았다([device-connections](../device-connections.ko.md)). 선택 필드와 새 경로를 더하는 것이라 계약 v1 안에서 할 수 있다.
+**마이크와 스피커의 API는 있고, 기본 이미지에는 소리 드라이버가 없다.** 그래서 지금은 목록이 비어 있다. 음성 왕복 실험([gates/exp1-voice-roundtrip.md](../gates/exp1-voice-roundtrip.md))은 음성 인식·합성을 이미지 밖에서 돌렸다.
+
+앱이 스피커로 말하는 순서는 이렇다. 규칙과 이유는 [device-connections](../device-connections.ko.md), 경로의 원본은 [OpenAPI](../../specs/openapi/llmos.v1.yaml)다.
+
+1. 매니페스트에 `"permissions": ["audio.output"]`을 적는다.
+2. 관리자가 한 번 허락한다: `POST /v1/llmos/devices/grants {"app": "…", "permission": "audio.output", "granted": true}`와 `x-llmos-admin-token`. 홈 화면에서 묻는 것은 다음 단계다.
+3. `GET /v1/llmos/devices`에서 `kind`가 `audio.output`인 장치의 `id`를 고른다. id를 저장해 두지 않는다.
+4. `POST /v1/llmos/devices/{id}/stream`에 `Authorization: Bearer $LLMOS_APP_TOKEN`, `content-type: audio/L16;rate=24000;channels=1`로 소리를 만드는 대로 보낸다(big-endian). 답의 `played_ms`가 실제로 들린 길이다.
+
+마이크는 같은 경로의 `GET`이다. **화면의 사용 중 표시가 생기기 전에는 403 `indicator_unavailable`로 거절된다.** 카메라와 화면 공유는 없다.
 
 ## 4. 권한 경계
 
@@ -191,7 +201,8 @@ Go, Rust 같은 다른 언어의 앱은 실행 파일 하나로 낸다.
 | 앱이 죽을 때 | OTP 앱은 temporary라 VM이 살아 있다. exec 앱은 다시 띄우고, 5번 연달아 죽으면 멈춘다 |
 | **OTP 앱의 격리** | **없다.** 같은 VM이라 어떤 모듈이든 부를 수 있고 llm-os의 상태와 파일(`/data/llmos/upstream_api_key` 포함)에 닿는다 |
 | **exec 앱의 격리** | **프로세스 경계뿐이다.** 같은 사용자(이미지에는 사용자가 하나)로 돌고 파일 시스템 전체를 본다 |
-| **로컬 API의 권한** | 로컬 소켓·루프백은 홈 화면과 같은 권한이다: admin token 없이 `POST /v1/llmos/setup`이 된다. 앱과 홈 화면을 구별하지 않는다 |
+| **로컬 API의 권한** | 로컬 소켓·루프백은 홈 화면과 같은 권한이다: admin token 없이 `POST /v1/llmos/setup`이 된다. 앱과 홈 화면을 구별하지 않는다. 앱 토큰은 지금 마이크·스피커에만 쓴다 |
+| 마이크·스피커 | 허락받은 앱만 API로 쓴다. 토큰으로 앱을 가리므로 다른 앱의 이름으로 요청할 수 없다. 다만 위의 두 줄(격리 없음) 때문에 **믿는 앱의 실수를 막을 뿐이다** |
 | 데이터 볼륨 | 데이터 볼륨에 쓸 수 있는 사람은 앱을 넣을 수 있다. 앱을 끄려면 `llmos.apps=off` |
 
 그래서 계약 v1은 **믿는 앱만 넣는다**는 전제다. 남은 일(아래 7장)의 앱별 토큰과 권한 선언이 이 표의 굵은 줄을 줄인다.
@@ -236,7 +247,7 @@ QEMU(Asterinas, 데이터 볼륨에 hello와 Qwen2.5 0.5B)에서 찍은 화면�
 
 ## 7. 남은 일
 
-1. **앱별 권한.** 앱마다 토큰을 주고(`LLMOS_APP_TOKEN`), 로컬 API가 홈 화면과 앱을 구별해 `setup`·`approvals`를 홈 화면에만 허락한다. 매니페스트에 `permissions`(예: `chat`, `network`, `screen`)를 선언하게 한다.
+1. **앱별 권한.** 앱 토큰(`LLMOS_APP_TOKEN`)은 있고 장치에만 쓴다. 로컬 API가 홈 화면과 앱을 구별해 `setup`·`approvals`를 홈 화면에만 허락한다. 매니페스트에 `permissions`에 다른 이름(예: `chat`, `network`, `screen`)도 선언하게 한다.
 2. **앱 설치·삭제 API.** 지금은 데이터 볼륨에 파일을 넣고 다시 부팅한다.
 3. **exec 앱 격리.** Asterinas의 네임스페이스·사용자 지원을 보고 앱마다 다른 사용자·파일 시스템 뷰를 준다.
-4. **음성 입출력 API**(3.4, [계약 초안](../device-connections.ko.md)), 마우스·터치 입력.
+4. **마이크의 허락 질문과 사용 중 표시**(3.4, [device-connections](../device-connections.ko.md) 9절), 마우스·터치 입력.
