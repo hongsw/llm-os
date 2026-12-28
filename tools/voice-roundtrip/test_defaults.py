@@ -13,7 +13,8 @@ def constants():
     for node in tree.body:
         if isinstance(node, ast.Assign) and len(node.targets) == 1 and isinstance(node.targets[0], ast.Name):
             names[node.targets[0].id] = node.value
-    env = {"FIRST_WRAP": FIRST_WRAP, "COMMA_MIN": COMMA_MIN}
+    env = {"CONFIGS": ast.literal_eval(names["CONFIGS"]), "DEFAULT_CONFIGS": ast.literal_eval(names["DEFAULT_CONFIGS"])}
+    env |= {"FIRST_WRAP": FIRST_WRAP, "COMMA_MIN": COMMA_MIN}
     env["SILENCE"] = ast.literal_eval(names["SILENCE"])
     env["DEFAULT_VARIANT"] = ast.literal_eval(names["DEFAULT_VARIANT"])
     env["VARIANTS"] = eval(compile(ast.Expression(names["VARIANTS"]), "roundtrip.py", "eval"), {}, env)
@@ -30,6 +31,13 @@ class Defaults(unittest.TestCase):
         v = constants()["VARIANTS"]
         self.assertEqual(v["base"], (0.5, FIRST_WRAP, COMMA_MIN))
         self.assertEqual(v["short"][1:], (6, 2))
+
+    def test_the_reference_configuration_is_only_run_when_asked_for(self):
+        c = constants()
+        self.assertEqual(c["DEFAULT_CONFIGS"].split(","), ["7b", "0.5b", "gateway"])
+        self.assertEqual(c["CONFIGS"]["0.5b"], (3, 6, "model.raw", [], None))
+        for name, threads in (("0.5b-2cpu", 2), ("0.5b-2cpu-1t", 1)):
+            self.assertEqual(c["CONFIGS"][name], (3, 2, "model.raw", [f"llmos.threads={threads}"], None))
 
 
 if __name__ == "__main__":

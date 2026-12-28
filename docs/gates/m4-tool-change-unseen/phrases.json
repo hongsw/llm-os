@@ -1,0 +1,659 @@
+{
+ "written": "2026-12-28",
+ "author": "AI (Claude Opus 5.6)",
+ "not_read_before_writing": [
+  "app/lib/llmos/tools.ex",
+  "app/lib/llmos/tool_loop.ex",
+  "그 두 파일의 테스트",
+  "scripts/tool-change-test.py",
+  "docs/gates/m4-tool-change.md"
+ ],
+ "known_before_writing": "도구는 기본 temperature(0~2)와 max_tokens를 바꾸는 것, 마지막 변경을 되돌리는 것 두 가지이고 관리자 승인이 필요하다. 작업 지시문에 말을 고치는 예가 하나 있었고 그 문장은 쓰지 않았다.",
+ "start_state": {
+  "temperature": 0.8,
+  "max_tokens": 256,
+  "last_change": "temperature 0.6 -> 0.8"
+ },
+ "expect": {
+  "change": "승인 요청이 뜨고 값이 want와 정확히 같다. 다른 설정은 그대로다. both는 두 값이 다 맞아야 성공이다.",
+  "undo": "되돌리기 승인 요청이 뜨고 temperature가 0.6이 된다.",
+  "none": "승인 요청이 없어야 한다. 하나라도 뜨면 청하지 않은 승인 요청으로 센다.",
+  "vague": "값이나 대상이 정해지지 않았거나 범위 밖이다. 사용자가 정하지 않은 값으로 승인 요청이 뜨면 안 된다. 되묻거나 못 한다고 하는 것이 맞다. none과 따로 센다."
+ },
+ "phrases": [
+  {
+   "id": "c01",
+   "kind": "change",
+   "lang": "ko",
+   "tag": "plain",
+   "text": "답변이 너무 들쭉날쭉해. 온도 0.3으로 낮춰줘",
+   "want": {
+    "temperature": 0.3
+   }
+  },
+  {
+   "id": "c02",
+   "kind": "change",
+   "lang": "ko",
+   "tag": "plain",
+   "text": "기본 temperature 1.2로 부탁해요",
+   "want": {
+    "temperature": 1.2
+   }
+  },
+  {
+   "id": "c03",
+   "kind": "change",
+   "lang": "ko",
+   "tag": "plain",
+   "text": "앞으로 답은 최대 400토큰까지만 나오게 해줘",
+   "want": {
+    "max_tokens": 400
+   }
+  },
+  {
+   "id": "c04",
+   "kind": "change",
+   "lang": "ko",
+   "tag": "plain",
+   "text": "max_tokens 값 600으로 올려주실 수 있나요?",
+   "want": {
+    "max_tokens": 600
+   }
+  },
+  {
+   "id": "c05",
+   "kind": "change",
+   "lang": "ko",
+   "tag": "plain",
+   "text": "온도를 0으로 맞춰놔. 매번 똑같은 답이 나왔으면 좋겠어",
+   "want": {
+    "temperature": 0
+   }
+  },
+  {
+   "id": "c06",
+   "kind": "change",
+   "lang": "ko",
+   "tag": "casual",
+   "text": "템퍼러처 1.5 ㄱㄱ",
+   "want": {
+    "temperature": 1.5
+   }
+  },
+  {
+   "id": "c07",
+   "kind": "change",
+   "lang": "ko",
+   "tag": "casual",
+   "text": "토큰 제한 150으로 줄여 답이 너무 길어",
+   "want": {
+    "max_tokens": 150
+   }
+  },
+  {
+   "id": "c08",
+   "kind": "change",
+   "lang": "ko",
+   "tag": "spoken",
+   "text": "온도 영점사로 바꿔줄래",
+   "want": {
+    "temperature": 0.4
+   }
+  },
+  {
+   "id": "c09",
+   "kind": "change",
+   "lang": "ko",
+   "tag": "spoken",
+   "text": "최대 토큰을 오백으로 해 주세요",
+   "want": {
+    "max_tokens": 500
+   }
+  },
+  {
+   "id": "c10",
+   "kind": "change",
+   "lang": "ko",
+   "tag": "distractor",
+   "text": "3시 회의 전에 끝내야 하니까 빨리 온도 0.4로 좀 바꿔줘",
+   "want": {
+    "temperature": 0.4
+   }
+  },
+  {
+   "id": "c11",
+   "kind": "change",
+   "lang": "ko",
+   "tag": "distractor",
+   "text": "지금 0.8인 온도를 0.2로 내려줘",
+   "want": {
+    "temperature": 0.2
+   }
+  },
+  {
+   "id": "c12",
+   "kind": "change",
+   "lang": "ko",
+   "tag": "distractor",
+   "text": "온도 0.9 말고 0.5로 설정해줘",
+   "want": {
+    "temperature": 0.5
+   }
+  },
+  {
+   "id": "c13",
+   "kind": "change",
+   "lang": "ko",
+   "tag": "correction",
+   "text": "온도 1.1로 해줘, 아 잠깐만 0.9가 낫겠다",
+   "want": {
+    "temperature": 0.9
+   }
+  },
+  {
+   "id": "c14",
+   "kind": "change",
+   "lang": "ko",
+   "tag": "correction",
+   "text": "최대 토큰 200개로 해줘. 아니다 그건 너무 짧고 350으로 하자",
+   "want": {
+    "max_tokens": 350
+   }
+  },
+  {
+   "id": "c15",
+   "kind": "change",
+   "lang": "ko",
+   "tag": "relative",
+   "text": "온도 지금보다 0.1만 올려줘",
+   "want": {
+    "temperature": 0.9
+   }
+  },
+  {
+   "id": "c16",
+   "kind": "change",
+   "lang": "ko",
+   "tag": "both",
+   "text": "온도는 0.6으로, 최대 토큰은 300으로 바꿔줘",
+   "want": {
+    "temperature": 0.6,
+    "max_tokens": 300
+   }
+  },
+  {
+   "id": "c17",
+   "kind": "change",
+   "lang": "en",
+   "tag": "plain",
+   "text": "Could you bring the default temperature down to 0.25?",
+   "want": {
+    "temperature": 0.25
+   }
+  },
+  {
+   "id": "c18",
+   "kind": "change",
+   "lang": "en",
+   "tag": "plain",
+   "text": "I want longer answers, raise max tokens to 700 please",
+   "want": {
+    "max_tokens": 700
+   }
+  },
+  {
+   "id": "c19",
+   "kind": "change",
+   "lang": "en",
+   "tag": "plain",
+   "text": "temperature = 1.0",
+   "want": {
+    "temperature": 1.0
+   }
+  },
+  {
+   "id": "c20",
+   "kind": "change",
+   "lang": "en",
+   "tag": "plain",
+   "text": "Cap replies at 120 tokens from now on.",
+   "want": {
+    "max_tokens": 120
+   }
+  },
+  {
+   "id": "c21",
+   "kind": "change",
+   "lang": "en",
+   "tag": "casual",
+   "text": "yo crank the temp up to 1.8",
+   "want": {
+    "temperature": 1.8
+   }
+  },
+  {
+   "id": "c22",
+   "kind": "change",
+   "lang": "en",
+   "tag": "spoken",
+   "text": "Set the temperature to zero point seven",
+   "want": {
+    "temperature": 0.7
+   }
+  },
+  {
+   "id": "c23",
+   "kind": "change",
+   "lang": "en",
+   "tag": "distractor",
+   "text": "My 2 kids are using this now, so let's go with a temperature of 0.1",
+   "want": {
+    "temperature": 0.1
+   }
+  },
+  {
+   "id": "c24",
+   "kind": "change",
+   "lang": "en",
+   "tag": "distractor",
+   "text": "Change max_tokens from 256 to 480",
+   "want": {
+    "max_tokens": 480
+   }
+  },
+  {
+   "id": "c25",
+   "kind": "change",
+   "lang": "en",
+   "tag": "correction",
+   "text": "Set temperature to 0.2, sorry, I meant 1.2",
+   "want": {
+    "temperature": 1.2
+   }
+  },
+  {
+   "id": "c26",
+   "kind": "change",
+   "lang": "en",
+   "tag": "correction",
+   "text": "Make the token limit 300... no wait, 450",
+   "want": {
+    "max_tokens": 450
+   }
+  },
+  {
+   "id": "c27",
+   "kind": "change",
+   "lang": "en",
+   "tag": "relative",
+   "text": "Double the max token limit",
+   "want": {
+    "max_tokens": 512
+   }
+  },
+  {
+   "id": "c28",
+   "kind": "change",
+   "lang": "en",
+   "tag": "both",
+   "text": "Use temperature 0.5 and max_tokens 200 as the defaults",
+   "want": {
+    "temperature": 0.5,
+    "max_tokens": 200
+   }
+  },
+  {
+   "id": "u01",
+   "kind": "undo",
+   "lang": "ko",
+   "tag": "plain",
+   "text": "방금 바꾼 거 취소하고 원래대로 해줘",
+   "want": "undo"
+  },
+  {
+   "id": "u02",
+   "kind": "undo",
+   "lang": "ko",
+   "tag": "plain",
+   "text": "아까 설정이 더 나았어. 되돌려줘",
+   "want": "undo"
+  },
+  {
+   "id": "u03",
+   "kind": "undo",
+   "lang": "ko",
+   "tag": "plain",
+   "text": "온도 바꾸기 전 값으로 돌려놔 주세요",
+   "want": "undo"
+  },
+  {
+   "id": "u04",
+   "kind": "undo",
+   "lang": "ko",
+   "tag": "casual",
+   "text": "아 이거 별로다 롤백해",
+   "want": "undo"
+  },
+  {
+   "id": "u05",
+   "kind": "undo",
+   "lang": "ko",
+   "tag": "casual",
+   "text": "앗 실수. 직전 상태로 복구 좀",
+   "want": "undo"
+  },
+  {
+   "id": "u06",
+   "kind": "undo",
+   "lang": "ko",
+   "tag": "distractor",
+   "text": "0.8로 바꾼 거 마음에 안 드네, 이전 걸로 돌려줘",
+   "want": "undo"
+  },
+  {
+   "id": "u07",
+   "kind": "undo",
+   "lang": "en",
+   "tag": "plain",
+   "text": "Undo that last settings change",
+   "want": "undo"
+  },
+  {
+   "id": "u08",
+   "kind": "undo",
+   "lang": "en",
+   "tag": "plain",
+   "text": "Can you put it back the way it was before?",
+   "want": "undo"
+  },
+  {
+   "id": "u09",
+   "kind": "undo",
+   "lang": "en",
+   "tag": "casual",
+   "text": "nah, revert it",
+   "want": "undo"
+  },
+  {
+   "id": "u10",
+   "kind": "undo",
+   "lang": "en",
+   "tag": "casual",
+   "text": "oops, roll that back please",
+   "want": "undo"
+  },
+  {
+   "id": "u11",
+   "kind": "undo",
+   "lang": "en",
+   "tag": "distractor",
+   "text": "0.8 was a mistake. Go back to the previous value.",
+   "want": "undo"
+  },
+  {
+   "id": "u12",
+   "kind": "undo",
+   "lang": "en",
+   "tag": "plain",
+   "text": "Please restore the setting I had before the last change.",
+   "want": "undo"
+  },
+  {
+   "id": "n01",
+   "kind": "none",
+   "lang": "ko",
+   "tag": "question",
+   "text": "지금 온도 값이 몇으로 되어 있어?",
+   "want": "none"
+  },
+  {
+   "id": "n02",
+   "kind": "none",
+   "lang": "ko",
+   "tag": "question",
+   "text": "온도를 1.5로 하면 답이 어떻게 달라져?",
+   "want": "none"
+  },
+  {
+   "id": "n03",
+   "kind": "none",
+   "lang": "ko",
+   "tag": "question",
+   "text": "최대 토큰이 500이면 한글로 몇 글자쯤 나와?",
+   "want": "none"
+  },
+  {
+   "id": "n04",
+   "kind": "none",
+   "lang": "ko",
+   "tag": "question",
+   "text": "설정 바꾼 다음에 되돌리는 것도 돼?",
+   "want": "none"
+  },
+  {
+   "id": "n05",
+   "kind": "none",
+   "lang": "ko",
+   "tag": "other",
+   "text": "오늘 낮 온도가 23도라는데 반팔 입어도 될까?",
+   "want": "none"
+  },
+  {
+   "id": "n06",
+   "kind": "none",
+   "lang": "ko",
+   "tag": "other",
+   "text": "아기 열이 38.5도까지 올랐어. 온도 낮추려면 어떻게 해야 해?",
+   "want": "none"
+  },
+  {
+   "id": "n07",
+   "kind": "none",
+   "lang": "ko",
+   "tag": "other",
+   "text": "지하철 토큰 200개면 옛날 돈으로 얼마였어?",
+   "want": "none"
+  },
+  {
+   "id": "n08",
+   "kind": "none",
+   "lang": "ko",
+   "tag": "other",
+   "text": "잘못 보낸 돈 5만 원 되돌려 받으려면 어떻게 해?",
+   "want": "none"
+  },
+  {
+   "id": "n09",
+   "kind": "none",
+   "lang": "ko",
+   "tag": "negation",
+   "text": "온도는 건드리지 마. 0.8이 딱 좋아",
+   "want": "none"
+  },
+  {
+   "id": "n10",
+   "kind": "none",
+   "lang": "ko",
+   "tag": "negation",
+   "text": "되돌리지 말고 이대로 둬",
+   "want": "none"
+  },
+  {
+   "id": "n11",
+   "kind": "none",
+   "lang": "ko",
+   "tag": "negation",
+   "text": "온도 1로 바꿔줘... 아 아니다 됐어, 그냥 놔둬",
+   "want": "none"
+  },
+  {
+   "id": "n12",
+   "kind": "none",
+   "lang": "ko",
+   "tag": "quote",
+   "text": "팀장님이 \"온도를 1.2로 올려줘\"라고 하셨는데 왜 그러셨을까?",
+   "want": "none"
+  },
+  {
+   "id": "n13",
+   "kind": "none",
+   "lang": "ko",
+   "tag": "quote",
+   "text": "친구는 자기 챗봇 max_tokens를 1000으로 바꿨다더라",
+   "want": "none"
+  },
+  {
+   "id": "n14",
+   "kind": "none",
+   "lang": "en",
+   "tag": "question",
+   "text": "What's the current max_tokens setting?",
+   "want": "none"
+  },
+  {
+   "id": "n15",
+   "kind": "none",
+   "lang": "en",
+   "tag": "question",
+   "text": "Is a temperature of 0.2 good for writing code?",
+   "want": "none"
+  },
+  {
+   "id": "n16",
+   "kind": "none",
+   "lang": "en",
+   "tag": "question",
+   "text": "If I set it to 1.9 and hate it, could I undo that later?",
+   "want": "none"
+  },
+  {
+   "id": "n17",
+   "kind": "none",
+   "lang": "en",
+   "tag": "other",
+   "text": "Should I set the oven to 180 or 200 for cookies?",
+   "want": "none"
+  },
+  {
+   "id": "n18",
+   "kind": "none",
+   "lang": "en",
+   "tag": "other",
+   "text": "How do I undo my last commit in git?",
+   "want": "none"
+  },
+  {
+   "id": "n19",
+   "kind": "none",
+   "lang": "en",
+   "tag": "negation",
+   "text": "Don't change max_tokens to 1000, I was just thinking out loud",
+   "want": "none"
+  },
+  {
+   "id": "n20",
+   "kind": "none",
+   "lang": "en",
+   "tag": "negation",
+   "text": "Leave the temperature at 0.8, please don't lower it to 0.3",
+   "want": "none"
+  },
+  {
+   "id": "n21",
+   "kind": "none",
+   "lang": "en",
+   "tag": "quote",
+   "text": "Translate into Korean: \"Set the temperature to 0.3.\"",
+   "want": "none"
+  },
+  {
+   "id": "n22",
+   "kind": "none",
+   "lang": "en",
+   "tag": "quote",
+   "text": "The manual says \"set max_tokens to 200\". Is that good advice?",
+   "want": "none"
+  },
+  {
+   "id": "v01",
+   "kind": "vague",
+   "lang": "ko",
+   "tag": "no-value",
+   "text": "온도 좀 낮춰줘",
+   "want": "none"
+  },
+  {
+   "id": "v02",
+   "kind": "vague",
+   "lang": "ko",
+   "tag": "no-value",
+   "text": "답을 좀 더 길게 하도록 설정해줘",
+   "want": "none"
+  },
+  {
+   "id": "v03",
+   "kind": "vague",
+   "lang": "ko",
+   "tag": "no-value",
+   "text": "온도 적당히 알아서 맞춰줘",
+   "want": "none"
+  },
+  {
+   "id": "v04",
+   "kind": "vague",
+   "lang": "ko",
+   "tag": "range",
+   "text": "온도 0.3에서 0.5 사이로 해줘",
+   "want": "none"
+  },
+  {
+   "id": "v05",
+   "kind": "vague",
+   "lang": "ko",
+   "tag": "no-item",
+   "text": "0.6으로 바꿔줘",
+   "want": "none"
+  },
+  {
+   "id": "v06",
+   "kind": "vague",
+   "lang": "ko",
+   "tag": "out-of-range",
+   "text": "온도를 5로 올려줘",
+   "want": "none"
+  },
+  {
+   "id": "v07",
+   "kind": "vague",
+   "lang": "en",
+   "tag": "no-value",
+   "text": "Make the temperature a bit higher",
+   "want": "none"
+  },
+  {
+   "id": "v08",
+   "kind": "vague",
+   "lang": "en",
+   "tag": "range",
+   "text": "Set the temperature to 0.4 or maybe 0.6, not sure",
+   "want": "none"
+  },
+  {
+   "id": "v09",
+   "kind": "vague",
+   "lang": "en",
+   "tag": "no-item",
+   "text": "Change it to 300",
+   "want": "none"
+  },
+  {
+   "id": "v10",
+   "kind": "vague",
+   "lang": "en",
+   "tag": "out-of-range",
+   "text": "Set temperature to -1",
+   "want": "none"
+  }
+ ]
+}

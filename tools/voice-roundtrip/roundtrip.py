@@ -36,7 +36,12 @@ CONFIGS = {
     "7b": (10, 6, "model-7b.raw", [], None),
     "0.5b": (3, 6, "model.raw", [], None),
     "gateway": (1, 2, None, ["llmos.upstream=http://10.0.2.2:8282/v1", "llmos.upstream_model=decision"], None),
+    # The reference configuration, 3072 MB and 2 vCPUs. The engine takes one thread per vCPU unless
+    # it is told otherwise; scripts/mkusb.sh tells it 1. Not run unless named in --configs.
+    "0.5b-2cpu": (3, 2, "model.raw", ["llmos.threads=2"], None),
+    "0.5b-2cpu-1t": (3, 2, "model.raw", ["llmos.threads=1"], None),
 }
+DEFAULT_CONFIGS = "7b,0.5b,gateway"
 VARIANTS = {
     # name: (seconds of quiet that end a turn, first phrase: break at a space after N characters, at a comma after M)
     # The names are those of the 2026-12-25 run: "base" was the default then (0.5 s), "quiet" is the default now.
@@ -67,6 +72,7 @@ class Guest:
             raise SystemExit(f"{config} needs {self.gb + SPARE_GB} GB available on the host, there is {free:.1f} GB")
         self.name = "llmos-voice-" + config.replace(".", "")
         self.log = open(work / f"logs/{self.name}.log", "ab")
+        self.log_start = self.log.seek(0, os.SEEK_END)
         vol = str(work / "repo/build" / vol) if vol else "-"
         self.t0 = clock()
         self.proc = subprocess.Popen([HERE / "guest.sh", self.name, str(self.gb), str(self.cpus), str(PORT), vol, *args],
@@ -103,6 +109,14 @@ class Guest:
                 pass
             time.sleep(0.3)
         raise SystemExit(f"{self.name} not ready after {limit} s")
+
+    def boot_line(self):
+        """The guest's "LLMOS model_ready ..." line of this boot: with two or more
+        inference threads it says which CPUs they are on. None for a gateway."""
+        with open(self.log.name, "rb") as f:
+            f.seek(self.log_start)
+            m = re.search(rb"LLMOS model_ready[^\r\n]*", f.read())
+        return m and m[0].decode()
 
     def cgroup(self):
         cid = subprocess.run(["docker", "inspect", "-f", "{{.Id}}", self.name], capture_output=True, text=True).stdout.strip()
@@ -291,7 +305,7 @@ def main():
     ap.add_argument("out", type=Path)
     ap.add_argument("--clips", type=int, default=50)
     ap.add_argument("--blocks", type=int, default=5)
-    ap.add_argument("--configs", default=",".join(CONFIGS))
+    ap.add_argument("--configs", default=DEFAULT_CONFIGS)
     ap.add_argument("--asr", default="cpu,gpu")
     ap.add_argument("--variants", default=DEFAULT_VARIANT)
     o = ap.parse_args()
@@ -340,7 +354,7 @@ def main():
                 # Warm-up, not reported: first network use after boot, system prompt into the KV cache.
                 for q in ("안녕하세요?", "지금 몇 시예요?"):
                     chat(q, g.model, lambda *_: None)
-                emit("guest", block=n, config=config, ready_s=boot, status=status, **g.cgroup())
+                emit("guest", block=n, config=config, ready_s=boot, boot_line=g.boot_line(), status=status, **g.cgroup())
                 # Variants change only what the host does, so they share one boot and take turns.
                 # Each variant runs the whole block before the next, so no request repeats the one before it.
                 runs = [(k, v) for k in (kinds if n % 2 == 0 else kinds[::-1])
