@@ -22,7 +22,8 @@ defmodule LlmOs.Apps do
     * `exec` - the executable runs as its own OS process (started again when
       it exits, up to a limit). It gets its settings in environment variables
       and, to answer under `/apps/<id>/`, listens for HTTP on the Unix socket
-      `LLMOS_APP_SOCKET`. It must exit when its stdin closes.
+      `LLMOS_APP_SOCKET`. It must exit when its stdin closes. The rest of
+      beam.smp's environment is not handed on (`only/1`).
     * `screen` (and any kind with a `screen`) - a Flutter screen the home
       screen lists; `LlmOs.Display` runs it in place of the home screen.
 
@@ -127,6 +128,18 @@ defmodule LlmOs.Apps do
       "OPENAI_BASE_URL" => "http://127.0.0.1:#{app_port()}/v1",
       "OPENAI_API_KEY" => "llm-os-local"
     }
+  end
+
+  @doc """
+  `env` for `Port.open/2` such that the program gets these variables and no
+  others: a port adds to beam.smp's own environment, where the kernel command
+  line is, unless each of the rest is taken away.
+  """
+  def only(env) do
+    given = MapSet.new(env, fn {k, _} -> List.to_string(k) end)
+
+    env ++
+      for {k, _} <- System.get_env(), k not in given, do: {String.to_charlist(k), false}
   end
 
   @doc "Port of the loopback listener for apps (`llmos.app_port`, default 8081)."
@@ -394,7 +407,7 @@ defmodule LlmOs.Apps do
             {:line, 4096},
             args: args,
             cd: app_data(m.id),
-            env: env
+            env: only(env)
           ])
 
         {:ok, port}
