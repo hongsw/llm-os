@@ -55,7 +55,9 @@ release() {
   local need=(llmos-otp-cross llmos-elixir) ctx=()
   if [ -n "${BEAM:-}" ]; then
     [ -s "$BEAM/beam.smp" ] || { echo "BEAM=$BEAM has no beam.smp" >&2; exit 1; }
-    need=(llmos-elixir); ctx=(--build-context "beam=$BEAM")
+    need=(llmos-elixir)
+    # buildx looks up every base image of the Dockerfile, used or not.
+    ctx=(--build-context "beam=$BEAM" --build-arg OTP_CROSS_IMAGE=scratch)
   fi
   docker image inspect "${need[@]}" >/dev/null 2>&1 || images
   rm -rf "$BUILD/out" "$BUILD/rootfs"; mkdir -p "$BUILD"
