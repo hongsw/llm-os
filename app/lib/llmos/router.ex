@@ -298,32 +298,21 @@ defmodule LlmOs.Router do
          {:ok, %{} = req} <- decode(body) do
       # The reply follows the person's language (LlmOs.Lang, docs/UX.md).
       {messages, lang} = language_hint(req)
-      req = if is_list(messages), do: Map.put(req, "messages", messages), else: req
-      req = LlmOs.Control.fill(req)
       conn = put_resp_header(conn, "x-llmos-lang", lang)
-      task = task_id(req)
-      # llmos-pressure: the turn kind is read before `llmos` is taken off.
-      conn = put_private(conn, :llmos_turn_kind, turn_kind(req))
 
-      case if(task, do: LlmOs.Task.begin_chat(task), else: :ok) do
+      case readable(req) do
         :ok ->
-          if not gateway?() and LlmOs.Pressure.refuse_new_sessions?() and
-               LlmOs.Pressure.new_session?(req) do
-            memory_pressure(conn)
-          else
-            req = req |> restrict_tools(task) |> Map.delete("llmos")
-            conn = put_private(conn, :llmos_task, task)
-            if gateway?(), do: LlmOs.Gateway.chat(conn, req), else: builtin_chat(conn, req)
-          end
+          messages = if gateway?(), do: messages, else: LlmOs.ContentParts.note(messages)
+          req = if is_list(messages), do: Map.put(req, "messages", messages), else: req
+          chat_request(conn, LlmOs.Control.fill(req))
 
-        {:error, 404, msg} ->
-          error(conn, 404, msg, "not_found")
+        {:error, msg} ->
+          error(conn, 400, msg, "invalid_request_error")
 
-        {:error, 503, msg} ->
-          error(conn, 503, msg, "persistence_degraded")
-
-        {:error, status, msg} ->
-          error(conn, status, msg, "task_state")
+        {:error, msg, param, code} ->
+          json(conn, 400, %{
+            error: %{message: msg, type: "invalid_request_error", param: param, code: code}
+          })
       end
     else
       {:ok, _not_a_map} ->
@@ -336,6 +325,39 @@ defmodule LlmOs.Router do
 
   match _ do
     error(conn, 404, "no such route", "not_found")
+  end
+
+  # The built-in engine reads text only. Before everything else about the
+  # request: no task round starts for one that can never be answered, and
+  # "try again later" (503) would be the wrong answer to it.
+  defp readable(req),
+    do: if(gateway?(), do: :ok, else: LlmOs.ContentParts.check(req["messages"]))
+
+  defp chat_request(conn, req) do
+    task = task_id(req)
+    # llmos-pressure: the turn kind is read before `llmos` is taken off.
+    conn = put_private(conn, :llmos_turn_kind, turn_kind(req))
+
+    case if(task, do: LlmOs.Task.begin_chat(task), else: :ok) do
+      :ok ->
+        if not gateway?() and LlmOs.Pressure.refuse_new_sessions?() and
+             LlmOs.Pressure.new_session?(req) do
+          memory_pressure(conn)
+        else
+          req = req |> restrict_tools(task) |> Map.delete("llmos")
+          conn = put_private(conn, :llmos_task, task)
+          if gateway?(), do: LlmOs.Gateway.chat(conn, req), else: builtin_chat(conn, req)
+        end
+
+      {:error, 404, msg} ->
+        error(conn, 404, msg, "not_found")
+
+      {:error, 503, msg} ->
+        error(conn, 503, msg, "persistence_degraded")
+
+      {:error, status, msg} ->
+        error(conn, status, msg, "task_state")
+    end
   end
 
   # At `critical` a chat request that would start a new conversation is
