@@ -169,8 +169,7 @@ paths:
           rule, since only the last one is the current turn; put them in
           one message to get the 400.
 
-        The machine's line about them (draft, not implemented yet: until
-        then the answer does not say that notes were put in). Whenever an
+        The machine's line about them. Whenever an
         earlier message has such a part, the machine itself ends the
         answer with one line that says so, whatever the model said and
         whatever the question was about:
@@ -1815,7 +1814,7 @@ components:
     UnreadParts:
       type: object
       description: |
-        Draft, not implemented yet. Earlier messages of the request have
+        Earlier messages of the request have
         content parts the built-in engine could not read (see
         `POST /v1/chat/completions`). Absent when there are none, and in
         gateway mode.
