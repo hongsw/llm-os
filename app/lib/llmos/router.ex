@@ -435,6 +435,8 @@ defmodule LlmOs.Router do
   end
 
   defp builtin_chat(conn, req) do
+    LlmOs.Disconnect.track(conn)
+
     with {:ok, mode} <- tool_mode(req),
          {:ok, prompt} <- LlmOs.ChatTemplate.render(req["messages"], mode_tools(mode)),
          {:ok, opts} <- gen_opts(req) do
@@ -487,7 +489,7 @@ defmodule LlmOs.Router do
       with {:ok, prompt} <- LlmOs.ChatTemplate.render(messages, tools) do
         case LlmOs.Engine.generate(prompt, opts) do
           {:ok, ref, _queue} ->
-            case collect(ref, []) do
+            case collect(ref) do
               {:ok, text, reason, stats} ->
                 {content, calls} = LlmOs.ChatTemplate.parse_tool_calls(text)
 
@@ -782,6 +784,9 @@ defmodule LlmOs.Router do
   # A wrong or missing token leaves the change parked: the administrator can
   # still approve it. Denying needs no token: it changes nothing.
   defp decide(conn, id, decision) do
+    # After an approval the tool loop goes on here, for this client.
+    LlmOs.Disconnect.track(conn)
+
     with {:ok, _} <- peek(id),
          {:ok, admin} <- if(decision == :approve, do: admin_ok(conn, "approve", id), else: {:ok, nil}),
          {:ok, entry} <- take(id) do
@@ -979,7 +984,7 @@ defmodule LlmOs.Router do
   end
 
   defp complete(conn, ref, base) do
-    case collect(ref, []) do
+    case collect(ref) do
       {:ok, text, reason, stats} ->
         json(
           conn,
@@ -1003,16 +1008,29 @@ defmodule LlmOs.Router do
     end
   end
 
-  defp collect(ref, acc) do
+  defp collect(ref) do
+    sock = LlmOs.Disconnect.listen()
+    result = collect(ref, sock, [])
+    LlmOs.Disconnect.release(sock)
+    result
+  end
+
+  defp collect(ref, sock, acc) do
     receive do
       {:llmos, ^ref, {:token, t}} ->
-        collect(ref, [t | acc])
+        collect(ref, sock, [t | acc])
 
       {:llmos, ^ref, {:done, reason, stats}} ->
         {:ok, acc |> Enum.reverse() |> IO.iodata_to_binary(), reason, stats}
 
       {:llmos, ^ref, {:error, msg}} ->
         {:error, msg}
+
+      # Nobody reads this error: it ends the request, or the tool loop.
+      {:tcp_closed, ^sock} ->
+        LlmOs.Disconnect.gone(sock)
+        LlmOs.Engine.cancel(ref)
+        {:error, "the client closed the connection"}
     after
       @idle_timeout ->
         LlmOs.Engine.cancel(ref)
@@ -1036,19 +1054,25 @@ defmodule LlmOs.Router do
              %{index: 0, delta: %{role: "assistant", content: ""}, finish_reason: nil}
            ])
          ) do
-      {:ok, conn} -> stream_loop(conn, ref, chunk0, include_usage?)
-      {:error, _} -> abandon(conn, ref)
+      {:ok, conn} ->
+        sock = LlmOs.Disconnect.listen()
+        conn = stream_loop(conn, ref, sock, chunk0, include_usage?)
+        LlmOs.Disconnect.release(sock)
+        conn
+
+      {:error, _} ->
+        abandon(conn, ref)
     end
   end
 
-  defp stream_loop(conn, ref, chunk0, include_usage?) do
+  defp stream_loop(conn, ref, sock, chunk0, include_usage?) do
     receive do
       {:llmos, ^ref, {:token, t}} ->
         case sse(
                conn,
                Map.put(chunk0, :choices, [%{index: 0, delta: %{content: t}, finish_reason: nil}])
              ) do
-          {:ok, conn} -> stream_loop(conn, ref, chunk0, include_usage?)
+          {:ok, conn} -> stream_loop(conn, ref, sock, chunk0, include_usage?)
           {:error, _} -> abandon(conn, ref)
         end
 
@@ -1070,6 +1094,12 @@ defmodule LlmOs.Router do
       {:llmos, ^ref, {:error, msg}} ->
         _ = sse(conn, %{error: %{message: msg, type: "server_error"}})
         conn
+
+      # While the request is queued or its prompt is processed there is no
+      # write that could fail.
+      {:tcp_closed, ^sock} ->
+        LlmOs.Disconnect.gone(sock)
+        abandon(conn, ref)
     after
       @idle_timeout -> abandon(conn, ref)
     end

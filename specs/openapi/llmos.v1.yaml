@@ -33,7 +33,10 @@ info:
 
     Every error body is `{"error": {"message", "type"}}`. A refused admin
     token also carries `error.code` (see the `AdminToken` parameter), and
-    so does a 401 that no key can satisfy (`api_key_unavailable`).
+    so does a 401 that no key can satisfy (`api_key_unavailable`). A chat
+    request refused for a content part the built-in engine cannot read
+    carries `error.code` and `error.param` (`unsupported_content_part`,
+    see `POST /v1/chat/completions`).
 
     The OpenAI-compatible routes (`/v1/models`, `/v1/chat/completions`) are
     served by the built-in engine or, in gateway mode, proxied to an upstream
@@ -126,6 +129,54 @@ paths:
 
         With built-in tools the answer is generated in one piece and, when
         `stream` is true, sent as a short SSE sequence at the end.
+
+        Images and other content parts (draft, not implemented yet: until
+        then the built-in engine drops these parts without a word when the
+        message also has text). The built-in engine reads text only: it
+        cannot read a content part of any other `type` (`image_url`,
+        `input_audio`, `file`, `refusal`, a type it does not know). What
+        happens depends on where the part is. The current turn is the last
+        `user` message and every message after it (tool results, say); in
+        a request without a `user` message it is the whole request.
+
+        In the current turn the request is refused with 400
+        `unsupported_content_part`:
+
+        - with and without `tools`, and with `stream: true`, where the
+          answer is this JSON error and no event stream is opened;
+        - right after the API key and the JSON body are checked, before
+          everything else: no task round starts, no tool runs, nothing is
+          generated, and this 400 is the answer also while the model is
+          loading, missing or busy, or memory is low.
+
+        In an earlier message, whatever its role, the part does not stop
+        the conversation, and it is not dropped without a word either: in
+        its place the model reads a short note that something was there
+        and that this model could not read it, for an image
+        `[An image was here. This model could not read it.]`.
+
+        - There is one note per part, joined to the message's text like a
+          `text` part. A message of such parts only becomes its notes.
+        - The note names the kind (image, audio, file, or just "content"
+          for any other type) and nothing the client sent: no URL, base64,
+          file name or unknown type name. The same part gets the same note
+          in every request, so the cached prefix of a conversation holds.
+          Its exact words are not promised.
+        - The note is the machine's, not the person's words: it does not
+          count for the reply language.
+        - The answer does not say that notes were put in. A client knows
+          from the messages it sent and from this rule.
+        - The note does not guarantee that the model admits it: a small
+          model may still answer as if it had seen the image. An image and
+          its question sent as two `user` messages also fall under this
+          rule, since only the last one is the current turn; put them in
+          one message to get the 400.
+
+        In gateway mode the parts are neither checked nor replaced: messages
+        go to the upstream as they came, images included, and what the upstream
+        cannot read is the upstream's to refuse. Its 4xx is passed through
+        with its own body; when built-in tools are named it comes back as
+        502 `upstream_error`.
       requestBody:
         required: true
         content:
@@ -159,7 +210,30 @@ paths:
                   carries `llmos`. With `stream_options.include_usage` a
                   final chunk has empty `choices` and `usage`.
         "400":
-          $ref: "#/components/responses/Error"
+          description: |
+            The request is not valid (`invalid_request_error`). With
+            `error.code: unsupported_content_part` (draft, not implemented
+            yet) its current turn (the last `user` message and what follows
+            it) has a content part the built-in engine cannot read, and
+            `error.param` names the first one. Such a part in an earlier
+            message is no error. Sending the same request
+            again cannot succeed: take the part out, or use a gateway whose
+            upstream reads it.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+              examples:
+                image:
+                  summary: |
+                    An image in the last user message, the third of the
+                    request, to the built-in engine
+                  value:
+                    error:
+                      message: "This model does not support image input: it reads text only, and nothing was answered. Remove the image_url part (messages.[2].content.[1])."
+                      type: invalid_request_error
+                      param: "messages.[2].content.[1].type"
+                      code: unsupported_content_part
         "401":
           $ref: "#/components/responses/Unauthorized"
         "429":
@@ -1056,7 +1130,10 @@ components:
               description: |
                 Set when an admin token is refused (403); one of the codes
                 listed under the `AdminToken` parameter. Also set on a 401
-                that no key can satisfy (`api_key_unavailable`).
+                that no key can satisfy (`api_key_unavailable`), and on a
+                400 for a content part in the current turn that the built-in
+                engine cannot read (`unsupported_content_part`, draft). Programs decide by
+                this, not by `message`, whose words may change.
               examples:
                 - admin_key_missing
                 - token_missing
@@ -1067,6 +1144,20 @@ components:
                 - secret_disabled
                 - clock_unset
                 - api_key_unavailable
+                - unsupported_content_part
+            param:
+              type: string
+              description: |
+                OpenAI's field: the part of the request that is wrong. Set
+                with `unsupported_content_part` (draft):
+                `messages.[i].content.[j].type`, both counted from 0 in the
+                request as the client sent it (a system message the machine
+                adds does not count), for the first such part of the current
+                turn. Parts in earlier messages are not reported.
+                Neither `param` nor `message` repeats the part's data (URL,
+                base64, file).
+              examples:
+                - "messages.[2].content.[1].type"
             details:
               type: array
               description: Every reason, when there are several (task submission).
@@ -1106,6 +1197,56 @@ components:
             $ref: "#/components/schemas/ToolCall"
         tool_call_id:
           type: string
+    RequestMessage:
+      type: object
+      required: [role]
+      description: A message of a request. An answer's is `Message`.
+      properties:
+        role:
+          enum: [system, user, assistant, tool]
+        content:
+          description: |
+            Text, or OpenAI content parts. `null` only on an assistant
+            message with `tool_calls`.
+          oneOf:
+            - type: string
+            - type: "null"
+            - type: array
+              minItems: 1
+              items:
+                $ref: "#/components/schemas/ContentPart"
+        tool_calls:
+          type: array
+          items:
+            $ref: "#/components/schemas/ToolCall"
+        tool_call_id:
+          type: string
+    ContentPart:
+      type: object
+      required: [type]
+      description: |
+        The built-in engine reads `text` parts only and joins them with a
+        newline. A part of any other `type` is refused in the current turn
+        (400 `unsupported_content_part`, draft) and replaced by a note to
+        the model in an earlier message (draft); see
+        `POST /v1/chat/completions`. A part that is malformed (not an
+        object, no string `type`, or a `text` part whose `text` is not a
+        string) and an empty array are 400 without a code in every message,
+        earlier ones too: the request itself is wrong, as with a message
+        without a role. Gateway mode passes every part to the upstream.
+      properties:
+        type:
+          type: string
+          examples: [text, image_url, input_audio, file, refusal]
+        text:
+          type: string
+      if:
+        properties:
+          type:
+            const: text
+      then:
+        required: [text]
+      additionalProperties: true
     ToolCall:
       type: object
       required: [id, type, function]
@@ -1152,7 +1293,7 @@ components:
         messages:
           type: array
           items:
-            $ref: "#/components/schemas/Message"
+            $ref: "#/components/schemas/RequestMessage"
         stream:
           type: boolean
         stream_options:

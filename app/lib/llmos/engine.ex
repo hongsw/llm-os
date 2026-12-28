@@ -13,8 +13,10 @@ defmodule LlmOs.Engine do
       {:llmos, ref, {:done, reason, stats}}     # reason: :stop | :length | :cancelled
       {:llmos, ref, {:error, message}}
 
-  Requests that arrive while one is running wait in a queue. A requester that
-  dies (a closed HTTP connection) cancels its generation.
+  Requests that arrive while one is running wait in a queue. `cancel/1` ends a
+  generation, also while its prompt is processed, or takes it out of the
+  queue; the router calls it when the client closes its connection
+  (`LlmOs.Disconnect`). A requester that dies cancels its generation too.
 
   Two backends, chosen with `llmos.engine=` on the kernel command line:
 
@@ -365,7 +367,14 @@ defmodule LlmOs.Engine do
     state
   end
 
-  defp drop(state, ref), do: %{state | queue: :queue.filter(&(&1.ref != ref), state.queue)}
+  defp drop(state, ref) do
+    keep? = fn job ->
+      if job.ref == ref, do: Process.demonitor(job.mon, [:flush])
+      job.ref != ref
+    end
+
+    %{state | queue: :queue.filter(keep?, state.queue)}
+  end
 
   # ------------------------------------------------------ llmos-pressure
 
