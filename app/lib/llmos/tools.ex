@@ -337,7 +337,7 @@ defmodule LlmOs.Tools do
       # 되돌릴 필요 없어, 원래대로 돌릴 생각은 없어
       ~r/#{@undo_ko}[가-힣]{0,3}(?:\s*(?:돌릴|돌아갈|바꿀|할|갈))?\s*(?:필요|생각|이유|마음)(?:은|는|이|가|도)?\s*(?:전혀\s*)?없/iu,
       # 되돌리면 안 돼. ("되돌리면 안 돼?" and "안 될까" are polite requests.)
-      ~r/#{@undo_ko}[가-힣]{0,4}(?:\s*(?:돌리|돌아가|바꾸|하))?면\s*(?:절대로?\s*)?안\s*(?:돼|된|됩|되(?![나겠니냐]))(?![^.!\n]*[?？])/iu,
+      ~r/#{@undo_ko}[가-힣]{0,4}(?:\s*(?:돌리|돌아가|바꾸|하))?면\s*(?:절대로?\s*)?안\s*(?:돼|된|됩|되(?![나겠니냐]))(?![^.!\n]{0,200}[?？])/iu,
       # 되돌리기 싫어, 되돌리라는 말이 아니야, 안 되돌려도 돼
       ~r/#{@undo_ko}[가-힣]{0,3}(?:기는?|기가)\s*싫|#{@undo_ko}[가-힣]{0,4}\s*(?:거|것|게|건|말|뜻)(?:은|는|이)?\s*아니|#{@undo_ko}\s*(?:은|는)?\s*금지|안\s*(?:되돌|복구|복원|롤백|취소)/iu,
       # 되돌리려다 말았어, 되돌릴까 했는데
@@ -348,8 +348,8 @@ defmodule LlmOs.Tools do
       ~r/\bstop\s+(?:undoing|reverting|rolling|going\s+back|cancel)|\bno\s+(?:undo|reverts?|rollbacks?)\s*(?:[.,!]|$)/iu,
       # Taken back in the same breath: 되돌려 줘, 아니다 그냥 둬. "길이는
       # 그대로 둬" after an undo is about something else.
-      ~r/#{@undo_ko}.*(?:아니다|아냐|아니야|(?<![은는]\s)(?:그냥|이대로|그대로))[\s,.]*(?:그냥\s*|이대로\s*|그대로\s*)?(?:됐|둬|두자|두세요|놔\s*둬|놔\s*두|놔둬|냅둬|유지)/isu,
-      ~r/\b#{@undo_en}.*\b(?:never\s*mind|nvm|forget\s+it|leave\s+it)\b/isu
+      ~r/#{@undo_ko}.{0,200}(?:아니다|아냐|아니야|(?<![은는]\s)(?:그냥|이대로|그대로))[\s,.]*(?:그냥\s*|이대로\s*|그대로\s*)?(?:됐|둬|두자|두세요|놔\s*둬|놔\s*두|놔둬|냅둬|유지)/isu,
+      ~r/\b#{@undo_en}.{0,200}\b(?:never\s*mind|nvm|forget\s+it|leave\s+it)\b/isu
     ]
   end
 
@@ -357,7 +357,7 @@ defmodule LlmOs.Tools do
   # the "please do" hangs on the undo itself ("되돌려 줄래?"), not on another
   # verb ("되돌리는 방법 알려 줘").
   defp undo_request?(s),
-    do: Regex.match?(~r/#{@undo_ko}(?!.*(?:방법|알려|설명|가르쳐|기능|차이|(?:라|다|달라)고\s*(?:하면|말하면|치면)))[가-힣]{0,4}(?:\s+[가-힣]{1,4}){0,2}?\s*(?:줘(?!야|도)|주세|주십|주라|줄래|주실|주시겠|주겠|줄\s*수\s*(?:있|없)(?!는)|(?:주|주시)면\s*(?:안|좋|고맙|감사)|부탁|면\s*안\s*(?:돼|되|될)|놔(?!도|야))|\b(?:can|could|would|will|can['’]?t|couldn['’]?t|won['’]?t)\s+(?:you|u)\b|\bplease\b|\bpls\b|\bmind\s+\w+ing\b|\bhow\s+about\b|\bwhy\s+(?:not|don['’]?t\s+(?:you|we))\b|^\W*(?:(?:oh|ok|okay|hey|oops|just|now|no|nah|wait|actually|so|then)\W+)*#{@undo_en}\s+(?:it|that|this|the|my|your|to|those|these|everything|what|last)\b/iu, s)
+    do: Regex.match?(~r/#{@undo_ko}(?!.{0,200}(?:방법|알려|설명|가르쳐|기능|차이|(?:라|다|달라)고\s*(?:하면|말하면|치면)))[가-힣]{0,4}(?:\s+[가-힣]{1,4}){0,2}?\s*(?:줘(?!야|도)|주세|주십|주라|줄래|주실|주시겠|주겠|줄\s*수\s*(?:있|없)(?!는)|(?:주|주시)면\s*(?:안|좋|고맙|감사)|부탁|면\s*안\s*(?:돼|되|될)|놔(?!도|야))|\b(?:can|could|would|will|can['’]?t|couldn['’]?t|won['’]?t)\s+(?:you|u)\b|\bplease\b|\bpls\b|\bmind\s+\w+ing\b|\bhow\s+about\b|\bwhy\s+(?:not|don['’]?t\s+(?:you|we))\b|^\W*(?:(?:oh|ok|okay|hey|oops|just|now|no|nah|wait|actually|so|then)\W+)*#{@undo_en}\s+(?:it|that|this|the|my|your|to|those|these|everything|what|last)\b/iu, s)
 
   # Asks how, whether or what, whatever else is in the sentence ("could you
   # tell me how to undo it").

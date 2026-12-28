@@ -584,6 +584,13 @@ defmodule LlmOs.ToolsTest do
           do: assert(Tools.revert_words?(w), w)
     end
 
+    test "revert_words?: a long pasted text is judged in time" do
+      for unit <- ["복구 작업을 하고 원래대로 한다고 적었다 ", "we undo and revert the change "] do
+        {us, _} = :timer.tc(fn -> Tools.revert_words?(String.duplicate(unit, 2000)) end)
+        assert us < 2_000_000
+      end
+    end
+
     test "no revert card of the machine's own on such words; the model's own call still asks" do
       {:ok, _, _} = Tools.apply_change("llmos_set_generation", %{"temperature" => 0.3})
       tools = ["llmos_set_generation", "llmos_revert_generation"]
