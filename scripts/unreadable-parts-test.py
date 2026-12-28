@@ -106,7 +106,7 @@ def run(label, out):
                 sys.exit("not ready: " + serial.decode(errors="replace")[-2000:])
             time.sleep(0.2)
         now = [post({"messages": [user([text("What is this?"), IMAGE])], **more})
-               for more in ({}, {"stream": True}, {"tools": ["llmos_memory"]})]
+               for more in ({}, {"stream": True}, {"tools": [{"type": "function", "function": {"name": "llmos_memory"}}]})]
         with open(out, "w") as f:
             f.write(json.dumps({"label": label, "model": st["model"], "while_loading": early, "current_turn": now},
                                ensure_ascii=False) + "\n")
