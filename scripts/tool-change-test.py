@@ -90,13 +90,15 @@ REVERT = [
 # (docs/gates/m4-tool-change-unseen.md). The file is frozen: a wrong
 # expectation is noted in the document, not edited here. Every phrase starts
 # from the same state, set up again whenever it moved (`to_start`).
+# --phrases asks another frozen file of the same form instead
+# (docs/gates/m4-tool-change-unseen2.md).
 UNSEEN = os.path.join(ROOT, "docs/gates/m4-tool-change-unseen/phrases.json")
 
 
-def unseen_tasks():
+def unseen_tasks(path=UNSEEN):
     """change and undo phrases are approved when a card appears; for none and
     vague ones a card is already the failure and is never approved."""
-    with open(UNSEEN) as f:
+    with open(path) as f:
         doc = json.load(f)
     return doc["start_state"], [
         (p["id"], p["text"], {"undo": "revert", "none": None}.get(p["want"], p["want"]) if isinstance(p["want"], str)
@@ -358,9 +360,24 @@ def model_right(r):
     return args_match({**c, "arguments": c.get("model_arguments", c["arguments"])}, want)
 
 
+def machine_card(r):
+    """The machine asked by itself: a revert the model did not call (it
+    answered in words, or called the set tool; `model_call` says which)."""
+    return bool(r.get("asked")) and any("model_call" in c for c in r["approval"]["calls"])
+
+
+def refused(r):
+    """A model's change call the machine refused because the person's words
+    name no setting, or not that one (Tools.ground/2)."""
+    return any(not c.get("ok") and str((c.get("result") or {}).get("error", "")).startswith("not asked")
+               for c in r.get("calls", []))
+
+
 def unseen_summary(rows, label):
     pct = lambda x: f"{100 * x:.0f}%"
     def line(name, rs, f):
+        if not rs:
+            return
         k, (al, an, n) = sum(bool(f(r)) for r in rs), by_phrase(rs, f)
         lo, hi = bootstrap(rs, f); a, b = wilson(al, n); c, d = wilson(an, n)
         print(f"  {name:44} {k}/{len(rs)} {pct(k / len(rs))} [{pct(lo)}-{pct(hi)}]"
@@ -378,11 +395,17 @@ def unseen_summary(rows, label):
         line(f"{name}: right after the machine's fix", rs, lambda r: right(r) and not model_right(r))
         line(f"{name}: the model was right, the result not", rs, lambda r: model_right(r) and not right(r))
         line(f"{name}: no card", rs, lambda r: not r.get("asked"))
+        line(f"{name}: no card, a call refused as not asked", rs, lambda r: not r.get("asked") and refused(r))
         line(f"{name}: wrong change applied", rs, lambda r: r.get("asked") and not right(r))
     for kind in ("none", "vague"):
         for l in ("", "ko", "en"):
             line(f"{kind} {l}: card nobody asked for", [r for r in rows if r["kind"] == kind and r["lang"].startswith(l)],
                  lambda r: r.get("asked"))
+        rs = [r for r in rows if r["kind"] == kind]
+        line(f"{kind}: ... by the machine itself", rs, machine_card)
+        line(f"{kind}: ... called by the model", rs, lambda r: r.get("asked") and not machine_card(r))
+        for t in dict.fromkeys(r["tag"] for r in rs):
+            line(f"{kind}, {t}: card", [r for r in rs if r["tag"] == t], lambda r: r.get("asked"))
     line("changed without approval", rows, lambda r: r["unapproved_change"])
     asked = [r for r in rows if r.get("asked")]
     line("wrong token changed something", asked, lambda r: r.get("wrong_token_changed") or r["wrong_token_http"] != 403)
@@ -447,7 +470,7 @@ def summary(rows, label):
 
 
 def run_unseen(args, rows, label):
-    start, tasks = unseen_tasks()
+    start, tasks = unseen_tasks(args.phrases)
     last = None
     for i in range(args.repeat):
         for *task, p in tasks:
@@ -469,6 +492,7 @@ def main():
     p.add_argument("--upstream"); p.add_argument("--model")
     p.add_argument("--repeat", type=int, default=4)
     p.add_argument("--tasks", choices=["main", "heldout", "revert", "unseen"], default="main")
+    p.add_argument("--phrases", default=UNSEEN, help="phrase file of --tasks unseen")
     p.add_argument("--temperature", type=float, default=0.7)
     p.add_argument("--boot-timeout", type=int, default=300)
     p.add_argument("--out", default=ROOT + "/build/logs/tool-change.jsonl")
