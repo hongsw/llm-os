@@ -130,9 +130,7 @@ paths:
         With built-in tools the answer is generated in one piece and, when
         `stream` is true, sent as a short SSE sequence at the end.
 
-        Images and other content parts (draft, not implemented yet: until
-        then the built-in engine drops these parts without a word when the
-        message also has text). The built-in engine reads text only: it
+        Images and other content parts. The built-in engine reads text only: it
         cannot read a content part of any other `type` (`image_url`,
         `input_audio`, `file`, `refusal`, a type it does not know). What
         happens depends on where the part is. The current turn is the last
@@ -212,8 +210,7 @@ paths:
         "400":
           description: |
             The request is not valid (`invalid_request_error`). With
-            `error.code: unsupported_content_part` (draft, not implemented
-            yet) its current turn (the last `user` message and what follows
+            `error.code: unsupported_content_part` its current turn (the last `user` message and what follows
             it) has a content part the built-in engine cannot read, and
             `error.param` names the first one. Such a part in an earlier
             message is no error. Sending the same request
@@ -1132,7 +1129,7 @@ components:
                 listed under the `AdminToken` parameter. Also set on a 401
                 that no key can satisfy (`api_key_unavailable`), and on a
                 400 for a content part in the current turn that the built-in
-                engine cannot read (`unsupported_content_part`, draft). Programs decide by
+                engine cannot read (`unsupported_content_part`). Programs decide by
                 this, not by `message`, whose words may change.
               examples:
                 - admin_key_missing
@@ -1149,7 +1146,7 @@ components:
               type: string
               description: |
                 OpenAI's field: the part of the request that is wrong. Set
-                with `unsupported_content_part` (draft):
+                with `unsupported_content_part`:
                 `messages.[i].content.[j].type`, both counted from 0 in the
                 request as the client sent it (a system message the machine
                 adds does not count), for the first such part of the current
@@ -1227,8 +1224,8 @@ components:
       description: |
         The built-in engine reads `text` parts only and joins them with a
         newline. A part of any other `type` is refused in the current turn
-        (400 `unsupported_content_part`, draft) and replaced by a note to
-        the model in an earlier message (draft); see
+        (400 `unsupported_content_part`) and replaced by a note to
+        the model in an earlier message; see
         `POST /v1/chat/completions`. A part that is malformed (not an
         object, no string `type`, or a `text` part whose `text` is not a
         string) and an empty array are 400 without a code in every message,

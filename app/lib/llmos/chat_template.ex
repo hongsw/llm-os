@@ -195,10 +195,12 @@ defmodule LlmOs.ChatTemplate do
 
   defp text(s) when is_binary(s), do: {:ok, s}
 
-  # OpenAI content parts: keep the text parts.
-  defp text(parts) when is_list(parts) do
-    texts = for %{"type" => "text", "text" => t} <- parts, is_binary(t), do: t
-    if texts == [], do: :error, else: {:ok, Enum.join(texts, "\n")}
+  # OpenAI content parts, joined. A part that is not text is an error and is
+  # never left out: `LlmOs.ContentParts` has dealt with those before.
+  defp text([_ | _] = parts) do
+    if Enum.all?(parts, &match?(%{"type" => "text", "text" => t} when is_binary(t), &1)),
+      do: {:ok, Enum.map_join(parts, "\n", & &1["text"])},
+      else: :error
   end
 
   defp text(_), do: :error
