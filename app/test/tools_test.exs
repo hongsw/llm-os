@@ -520,6 +520,141 @@ defmodule LlmOs.ToolsTest do
           do: refute(Tools.revert_words?(w), inspect(w))
     end
 
+    # docs/gates/m4-tool-change-unseen2.md: the machine asks for no revert of
+    # its own on words that forbid one or only ask about one.
+    test "revert_words?: forbidding an undo or asking about one is not asking for it" do
+      for w <- [
+            # forbidden
+            "되돌리지 말고 이대로 둬",
+            "설정을 원래대로 돌리지 마세요",
+            "복구는 하지 말아 줘",
+            "되돌리는 건 하지 마",
+            "이전 설정으로 돌아가지 마",
+            "변경 취소하지 마",
+            "undo 하지 마",
+            "굳이 되돌릴 필요는 없어요",
+            "되돌리면 안 돼.",
+            "안 되돌려도 돼",
+            "되돌릴까 했는데 그냥 둬",
+            "되돌려 줘. 아니다 그냥 둬",
+            "Don't undo it",
+            "keep it, don’t revert",
+            "Please do not roll back the setting.",
+            "No need to undo anything",
+            "I'm not asking you to revert it",
+            "Never go back to the previous temperature",
+            "Undo that. Actually never mind.",
+            # only asked about
+            "설정 바꾼 다음에 되돌리는 것도 돼?",
+            "되돌릴 수 있어?",
+            "바꾼 설정을 나중에 되돌릴 수 있나요",
+            "되돌리려면 어떻게 해?",
+            "되돌리는 방법 알려 줘",
+            "되돌려 달라고 하면 어떻게 돼?",
+            "git에서 커밋 되돌리는 법 알려줘",
+            "How do I undo my last commit in git?",
+            "Could you tell me how to undo a change?",
+            "can i undo a settings change",
+            "What happens if I revert?",
+            "Is it possible to revert the setting?"
+          ],
+          do: refute(Tools.revert_words?(w), w)
+    end
+
+    test "revert_words?: a request stays one next to a negation or as a question" do
+      for w <- [
+            "되돌려 줄래?",
+            "되돌려 주실 수 있나요?",
+            "원래대로 해 줄 수 있어?",
+            "설정 되돌리면 안 될까요?",
+            "마음에 안 드니까 되돌려",
+            "그냥 두지 말고 되돌려 줘",
+            "되돌리고 더 바꾸지 마",
+            "온도는 되돌리고 길이는 그대로 둬",
+            "왜 이래? 되돌려",
+            "되돌릴 수 있어? 그럼 되돌려 줘",
+            "Could you undo that?",
+            "Would you mind reverting it?",
+            "Why don't you undo that change?",
+            "I don't like it, undo it",
+            "Don't keep the new setting, revert it",
+            "nvm, revert it",
+            "Undo that, ok?"
+          ],
+          do: assert(Tools.revert_words?(w), w)
+    end
+
+    test "no revert card of the machine's own on such words; the model's own call still asks" do
+      {:ok, _, _} = Tools.apply_change("llmos_set_generation", %{"temperature" => 0.3})
+      tools = ["llmos_set_generation", "llmos_revert_generation"]
+
+      for w <- ["되돌리지 말고 이대로 둬", "How do I undo my last commit in git?"] do
+        q = [%{"role" => "user", "content" => w}]
+
+        # answered in words: the answer goes out
+        {backend, _} = scripted([reply("words")])
+        assert {:ok, %{message: %{"content" => "words"}}} = ToolLoop.run(q, tools, [], backend)
+
+        # a set call is not turned into a revert, and names no setting
+        {backend, _} =
+          scripted([reply("", [{"s", "llmos_set_generation", ~s({"temperature": 0.7})}]), reply("ok")])
+
+        assert {:ok, %{executed: [%{ok: false, result: %{"error" => "not asked" <> _}}]}} =
+                 ToolLoop.run(q, tools, [], backend)
+
+        # the model's own revert call is still the administrator's to decide
+        {backend, _} = scripted([reply("", [{"r", "llmos_revert_generation", "{}"}])])
+        assert {:approval, parked} = ToolLoop.run(q, tools, [], backend)
+        assert [ask] = ToolLoop.asks(parked)
+        refute Map.has_key?(ask, :model_call)
+      end
+
+      assert LlmOs.Control.overrides()["temperature"] == 0.3
+    end
+
+    test "ground: a negation next to a new value does not stop the change" do
+      for {w, v} <- [
+            {"온도 0.8 말고 0.2로 바꿔", %{"temperature" => 0.2}},
+            {"0.8 말고 0.2로 온도 바꿔 줘", %{"temperature" => 0.2}},
+            {"되돌리지 말고 temperature를 0.5로", %{"temperature" => 0.5}},
+            {"Don't use 256, set max tokens to 400", %{"max_tokens" => 400}},
+            {"길게 말하지 말고 토큰 제한 150으로", %{"max_tokens" => 150}}
+          ] do
+        assert Tools.ground(v, w) == {:ok, v}, w
+      end
+    end
+
+    test "ground: the names people use for the two settings, and other tokens" do
+      for w <- [
+            "토큰 제한 150으로 줄여 답이 너무 길어",
+            "토큰 한도 150",
+            "토큰 상한을 150으로",
+            "토큰을 150으로 줄여 줘",
+            "맥스 토큰 150",
+            "답변 분량 150으로",
+            "Make the token limit 150",
+            "token cap: 150",
+            "set tokens to 150",
+            "Set the maximum number of tokens to 150",
+            "response limit 150 please"
+          ],
+          do: assert(Tools.ground(%{"max_tokens" => 150}, w) == {:ok, %{"max_tokens" => 150}}, w)
+
+      for w <- ["템퍼러처 1.5 ㄱㄱ", "템퍼레이처를 1.5로"],
+          do: assert(Tools.ground(%{"temperature" => 1.5}, w) == {:ok, %{"temperature" => 1.5}}, w)
+
+      # The key the message does not name is still dropped.
+      assert Tools.ground(%{"max_tokens" => 150, "temperature" => 0}, "토큰 제한 150") ==
+               {:ok, %{"max_tokens" => 150}}
+
+      for w <- [
+            "지하철 토큰 200개면 옛날 돈으로 얼마였어?",
+            "관리 토큰 제한 200",
+            "my API token limit is 200"
+          ],
+          do: assert({:error, "not asked" <> _} = Tools.ground(%{"max_tokens" => 200}, w), w)
+    end
+
     test "an undo the model answered in words becomes a revert to approve" do
       {:ok, _, _} = Tools.apply_change("llmos_set_generation", %{"temperature" => 0.3})
       {backend, _} = scripted([reply("I have reverted the settings.")])
