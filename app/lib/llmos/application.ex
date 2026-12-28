@@ -16,6 +16,7 @@ defmodule LlmOs.Application do
       elixir: System.version()
     )
 
+    LlmOs.Setup.close_dir()
     LlmOs.SelfTest.nif()
 
     port = LlmOs.Cmdline.int("llmos.port", 8080)
