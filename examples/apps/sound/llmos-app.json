@@ -1,0 +1,11 @@
+{
+  "llmos_app": 1,
+  "id": "sound",
+  "name": "Sound check (example app)",
+  "version": "0.1.0",
+  "kind": "otp",
+  "otp": {"app": "sound", "plug": "Sound.Router"},
+  "permissions": ["audio.input", "audio.output"],
+  "expose": true,
+  "license": "Apache-2.0"
+}

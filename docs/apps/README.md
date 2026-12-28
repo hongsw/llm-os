@@ -184,6 +184,8 @@ Go, Rust 같은 다른 언어의 앱은 실행 파일 하나로 낸다.
 3. `GET /v1/llmos/devices`에서 `kind`가 `audio.output`인 장치의 `id`를 고른다. id를 저장해 두지 않는다.
 4. `POST /v1/llmos/devices/{id}/stream`에 `Authorization: Bearer $LLMOS_APP_TOKEN`, `content-type: audio/L16;rate=24000;channels=1`로 소리를 만드는 대로 보낸다(big-endian). 답의 `played_ms`가 실제로 들린 길이다.
 
+[`examples/apps/sound`](../../examples/apps/sound)가 이 순서대로 신호음을 내고, 마이크로 들은 소리의 크기와 높이만 잰다. 소리 드라이버가 든 시험 이미지에서 돈다([device-connections 12절](../device-connections.ko.md#12-2단계-구현-2026-12-28)).
+
 마이크는 같은 경로의 `GET`이다. **화면의 사용 중 표시가 생기기 전에는 403 `indicator_unavailable`로 거절된다.** 카메라와 화면 공유는 없다.
 
 ### 3.5 요청 헤더

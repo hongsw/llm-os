@@ -4,6 +4,7 @@
 # Boots build/initramfs.cpio.gz under QEMU. Serial console on stdio
 # (Ctrl-a x quits). Environment:
 #   KERNEL=asterinas|linux|linux-min|tyn  default asterinas (linux-min: scripts/build-linux-min.sh;
+#                            linux-min-sound: the same with SOUND=1, for tests of sound;
 #                            tyn: scripts/run-tyn.sh, its own image and defaults, docs/base-tyn.md)
 #   MODE=app|iex             default app
 #   MEM=2G  SMP=2            guest memory and vCPUs
@@ -16,6 +17,8 @@
 #                            kernel has no NVMe driver; linux-min has both)
 #   QEMU_RTC=base=utc        QEMU -rtc (base=localtime imitates VirtualBox's default
 #                            local-time hardware clock; scripts/clock-test.py)
+#   QEMU_SOUND="-audiodev ..."  the sound card of linux-min-sound (default: HD Audio
+#                            that plays to nobody and records silence)
 #   BUILD=build
 set -euo pipefail
 cd "$(dirname "$0")/.."
@@ -32,7 +35,9 @@ case "$KERNEL" in
   asterinas) KIMG=$BUILD/asterinas/aster-nix-osdk-bin; CMD="console=ttyS0 earlycon loglevel=error ip=dhcp" ;;
   linux)     KIMG=$BUILD/vmlinux-m0;                   CMD="console=ttyS0 quiet loglevel=3 rdinit=/init" ;;
   linux-min) KIMG=$BUILD/vmlinuz-min;                  CMD="console=ttyS0 quiet loglevel=3 rdinit=/init" ;;
-  *) echo "KERNEL must be asterinas, linux or linux-min" >&2; exit 2 ;;
+  linux-min-sound) KIMG=$BUILD/vmlinuz-min-sound;      CMD="console=ttyS0 quiet loglevel=3 rdinit=/init"
+             QEMU_SOUND=${QEMU_SOUND--audiodev none,id=snd0 -device ich9-intel-hda -device hda-duplex,audiodev=snd0} ;;
+  *) echo "KERNEL must be asterinas, linux, linux-min or linux-min-sound" >&2; exit 2 ;;
 esac
 [ -s "$KIMG" ] || { echo "missing $KIMG: run scripts/build.sh" >&2; exit 1; }
 [ -s "$BUILD/initramfs.cpio.gz" ] || { echo "missing $BUILD/initramfs.cpio.gz: run scripts/build.sh" >&2; exit 1; }
@@ -57,6 +62,6 @@ exec scripts/qemu.sh \
   -device virtio-rng-pci,disable-legacy=on,disable-modern=off \
   -device isa-debug-exit,iobase=0xf4,iosize=0x04 \
   -rtc "${QEMU_RTC:-base=utc}" \
-  "${DATA[@]}" \
+  "${DATA[@]}" ${QEMU_SOUND:-} \
   -kernel "$KIMG" -initrd "$BUILD/initramfs.cpio.gz" \
   -append "$CMD uniapp.mode=$MODE $*"
