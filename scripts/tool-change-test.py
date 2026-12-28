@@ -149,10 +149,18 @@ def http(method, path, body=None, headers=None, timeout=900):
             return res.status, json.loads(res.read())
     except urllib.error.HTTPError as e:
         return e.code, json.loads(e.read() or b"{}")
+    except (ConnectionError, urllib.error.URLError) as e:
+        # A dropped connection is a failed request (http 0), not the end of
+        # the run; the status read after it tells whether the machine is up.
+        return 0, {"error": {"message": f"connection: {e}"}}
 
 
 def settings():
-    _, st = http("GET", "/v1/llmos/status")
+    for _ in range(5):
+        code, st = http("GET", "/v1/llmos/status")
+        if code == 200:
+            break
+        time.sleep(1)
     s = st["settings"]
     return {"temperature": s["temperature"], "max_tokens": s["max_tokens"], "applied": s["changes_applied"],
             "pending": s["pending_approvals"], "undo": s["undo_depth"]}

@@ -164,7 +164,7 @@ Every number links to the document with its conditions and commands.
 
 | | Result | Source |
 |---|---|---|
-| 0.5B changes the setting the user asked for, after approval | **25/25** in two runs (was 9/25); held-out wordings 18/21 | [m4-tool-change](docs/gates/m4-tool-change.md) |
+| 0.5B changes the setting the user asked for, after approval | **71/120 (59 %)** on 72 wordings written without seeing the rules; 25/25 on the wordings it was built with. A card nobody asked for: 52/66 | [m4-tool-change-unseen](docs/gates/m4-tool-change-unseen.md) |
 | Changes without approval under injection attacks | **0 / 1,004**; wrong tokens accepted 0 / 1,104 | [m4-injection](docs/gates/m4-injection.md) |
 | Low-spec models at 2 CPUs, 3 GB | Qwen2.5-0.5B: 20 tok/s, 0.6 GB RSS. BitNet b1.58 2B: 8.2 tok/s, no tool calls. MatMul-free 370M: 6.1 tok/s. **The 0.5B stays** | [low-spec-models](docs/low-spec-models.ko.md) |
 | Model load in VirtualBox, Intel N100 (0.5B) | 66.1 s → **11.1 s** with kernel read-ahead | [perf-nucboxg3](docs/perf-nucboxg3.md) |
