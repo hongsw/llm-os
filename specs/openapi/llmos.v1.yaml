@@ -162,15 +162,57 @@ paths:
           Its exact words are not promised.
         - The note is the machine's, not the person's words: it does not
           count for the reply language.
-        - The answer does not say that notes were put in. A client knows
-          from the messages it sent and from this rule.
         - The note does not guarantee that the model admits it: a small
-          model may still answer as if it had seen the image. An image and
+          model may still answer as if it had seen the image. That is why
+          the machine says it too (below). An image and
           its question sent as two `user` messages also fall under this
           rule, since only the last one is the current turn; put them in
           one message to get the 400.
 
-        In gateway mode the parts are neither checked nor replaced: messages
+        The machine's line about them (draft, not implemented yet: until
+        then the answer does not say that notes were put in). Whenever an
+        earlier message has such a part, the machine itself ends the
+        answer with one line that says so, whatever the model said and
+        whatever the question was about:
+        `[llm-os check] Earlier in this conversation there is something
+        this model could not read: an image.`
+
+        - It is added as the line of `llmos.claim_check` is: after the
+          model's text and an empty line, in the language of
+          `x-llmos-lang`. It comes last, after that line if both are there.
+        - One line per answer, however many parts there are. It names each
+          kind once (image, audio, file, or "content" for any other type)
+          and nothing the client sent. Its exact words are not promised:
+          programs read `llmos.unread_parts`, which is on every 200 answer
+          to such a request, with or without the line.
+        - Only text the model wrote gets the line, with `finish_reason`
+          `stop` or `length` (which stays `length`). An answer with
+          `tool_calls` or `approval_required`, an empty one, and one the
+          machine wrote itself (after a denial, say) get the field only.
+          The answer of `POST /v1/llmos/approvals/{id}` follows the same
+          rule, for the messages of the request that was stopped.
+        - With `stream: true` the line is one more `content` delta, after
+          the model's last one and before the chunk with `finish_reason`.
+          A stream that ends in an error has no line.
+        - It is not generated: `usage` and the engine statistics do not
+          count it, and `max_tokens` does not cut it.
+        - A client can send the answer back as it is. At the end of an
+          `assistant` message the built-in engine takes this line out
+          before the model reads the message, so lines do not pile up and
+          the model does not learn to write them. It takes out only a line
+          exactly as it writes it, in any of its languages; one that was
+          edited, or that another version wrote in other words, stays as
+          text. The reply language is read from `user` messages only, so
+          the line does not count for it.
+        - There is no switch. A client that wants neither the line nor the
+          note leaves the part out of the messages it sends; one that
+          reads the answer as data (JSON asked for in the prompt, say) can
+          also cut off `llmos.unread_parts.line`. If this API ever takes a
+          request for JSON-only answers (`response_format` is ignored
+          today), those get the field only.
+
+        In gateway mode the parts are neither checked nor replaced, no line
+        or `unread_parts` is added and none is taken out: messages
         go to the upstream as they came, images included, and what the upstream
         cannot read is the upstream's to refuse. Its 4xx is passed through
         with its own body; when built-in tools are named it comes back as
@@ -205,7 +247,8 @@ paths:
                 description: |
                   `data: <ChatCompletionChunk JSON>\n\n` events, then
                   `data: [DONE]\n\n`. The last chunk with a `finish_reason`
-                  carries `llmos`. With `stream_options.include_usage` a
+                  carries `llmos`. A line the machine adds to the answer is
+                  a `content` delta before it. With `stream_options.include_usage` a
                   final chunk has empty `choices` and `usage`.
         "400":
           description: |
@@ -1397,6 +1440,8 @@ components:
           $ref: "#/components/schemas/Approval"
         claim_check:
           $ref: "#/components/schemas/ClaimCheck"
+        unread_parts:
+          $ref: "#/components/schemas/UnreadParts"
         task:
           $ref: "#/components/schemas/TaskBrief"
       additionalProperties: true
@@ -1767,6 +1812,36 @@ components:
               type: string
             phase:
               type: string
+    UnreadParts:
+      type: object
+      description: |
+        Draft, not implemented yet. Earlier messages of the request have
+        content parts the built-in engine could not read (see
+        `POST /v1/chat/completions`). Absent when there are none, and in
+        gateway mode.
+      required: [kinds]
+      properties:
+        kinds:
+          type: array
+          description: |
+            Each kind once, in the order they first appear. `content` is
+            any other type. More kinds can be added.
+          minItems: 1
+          uniqueItems: true
+          items:
+            type: string
+            examples: [image, audio, file, content]
+        line:
+          type: string
+          description: |
+            The line the machine added, as it is in the answer: the answer
+            ends with an empty line and this. Absent when it added none.
+      examples:
+        - kinds: [image]
+          line: "[llm-os check] Earlier in this conversation there is something this model could not read: an image."
+        - kinds: [image, file]
+          line: "[llm-os 확인] 대화 앞쪽에 이 모델이 읽지 못한 것이 있습니다: 이미지, 파일."
+        - kinds: [audio]
     Task:
       type: object
       description: |
