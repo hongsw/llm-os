@@ -49,12 +49,15 @@
       "additionalProperties": false
     },
     "grant": {
-      "description": "Whether an app may use a kind of device. There is one for each device permission an installed app asks for in its manifest (`permissions`, llmos-app v1).",
+      "description": "Whether an app may use a kind of device, the network, or run without isolation. There is one for each known permission an installed app asks for (`permissions`, llmos-app v1).",
       "type": "object",
       "required": ["app", "permission", "granted"],
       "properties": {
         "app": { "$ref": "#/$defs/appId" },
-        "permission": { "$ref": "#/$defs/kind" },
+        "permission": {
+          "description": "A device kind, or (docs/security-layers.ko.md) network: the machine's network; unconfined: run without isolation, which reaches everything on the machine.",
+          "enum": ["audio.input", "audio.output", "network", "unconfined"]
+        },
         "granted": { "description": "false until a person allows it.", "type": "boolean" }
       },
       "additionalProperties": false

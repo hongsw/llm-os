@@ -175,8 +175,7 @@ paths:
           rule, since only the last one is the current turn; put them in
           one message to get the 400.
 
-        The machine's line about them (draft, not implemented yet: until
-        then the answer does not say that notes were put in). Whenever an
+        The machine's line about them. Whenever an
         earlier message has such a part, the machine itself ends the
         answer with one line that says so, whatever the model said and
         whatever the question was about:
@@ -1039,7 +1038,7 @@ paths:
       summary: What the installed apps ask for, and what a person allowed
       responses:
         "200":
-          description: One item for each app and device permission in its manifest.
+          description: One item for each app and device permission it asks for (`network` and `unconfined`, docs/security-layers.ko.md, are not listed yet).
           content:
             application/json:
               schema:
@@ -1060,7 +1059,9 @@ paths:
       summary: Let an app use a kind of device, or take it back
       description: |
         `granted: true` needs the admin token on the local listeners too,
-        because apps reach them (a signed token needs scope `devices`). The
+        because apps reach them (a signed token needs scope `devices`).
+        Only the device kinds for now: `network` and `unconfined` (draft,
+        docs/security-layers.ko.md) are refused with 400. The
         audit entry `device_grant` is on disk before the permission works.
         A person at the machine's own screen allows it there, without HTTP.
 
@@ -2012,8 +2013,10 @@ components:
         device_grant:
           type: object
           description: |
-            `device_grant`: an app may use a kind
-            of device, or no longer (llmos-state v1 `deviceGrant`).
+            `device_grant`: an app may use a kind of device, or no longer
+            (llmos-state v1 `deviceGrant`). `network` and `unconfined`
+            (run without isolation) are a draft, not implemented:
+            docs/security-layers.ko.md.
             `authorized_by: none` is a revoke without a token.
           required: [event, app, permission, authorized_by]
           properties:
@@ -2022,7 +2025,7 @@ components:
             app:
               type: string
             permission:
-              enum: [audio.input, audio.output]
+              enum: [audio.input, audio.output, network, unconfined]
             authorized_by:
               enum: [console, admin, none]
           additionalProperties: false
@@ -2136,7 +2139,7 @@ components:
     UnreadParts:
       type: object
       description: |
-        Draft, not implemented yet. Earlier messages of the request have
+        Earlier messages of the request have
         content parts the built-in engine could not read (see
         `POST /v1/chat/completions`). Absent when there are none, and in
         gateway mode.
@@ -2567,6 +2570,27 @@ components:
           type: [string, "null"]
         rss_kb:
           type: [integer, "null"]
+        isolation:
+          type: object
+          description: |
+            DRAFT, not implemented (docs/security-layers.ko.md): what keeps
+            this app from the rest of the machine, as set up and tried when
+            it started; never what was only asked for. Absent: not known,
+            to be read as `none`.
+          required: [level, enforced]
+          properties:
+            level:
+              enum: [none, partial, isolated]
+              description: |
+                `isolated`: everything in `enforced` is there, `network`
+                excepted when a person allowed it. `partial`: something is
+                missing, so it is not a boundary. An otp app is `none`.
+            enforced:
+              type: array
+              uniqueItems: true
+              items:
+                enum: [user, files, processes, network, limits, syscalls]
+              description: "`network`: the app has none."
     ScreenSwitched:
       type: object
       required: [ok, screen]

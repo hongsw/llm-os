@@ -90,7 +90,7 @@ llm-os는 다음 두 곳에서 앱을 찾는다. 같은 id가 둘 다 있으면 
 | `screen.assets` | 화면이 있으면 예 | `flutter build bundle`의 `flutter_assets` |
 | `screen.aot` | 아니오 | release 엔진용 `app.so`. 없으면 debug 엔진 이미지에서만 돈다 |
 | `expose` | 아니오 | `true`면 `/apps/<id>/`를 네트워크 포트(`:8080`)에도 연다. 기본 `false` |
-| `permissions` | 아니오 | 앱이 쓰려는 장치: `audio.input`(마이크), `audio.output`(스피커). 적는 것은 요청이고 사람이 한 번 허락해야 쓴다([device-connections](../device-connections.ko.md)) |
+| `permissions` | 아니오 | 앱이 쓰려는 장치: `audio.input`(마이크), `audio.output`(스피커). 적는 것은 요청이고 사람이 한 번 허락해야 쓴다([device-connections](../device-connections.ko.md)). `network`(네트워크)와 `unconfined`(가두지 않고 돌기)는 초안이고 아직 무시한다([security-layers](../security-layers.ko.md)) |
 | `license` | 아니오 | 앱의 라이선스 (SPDX). `GET /v1/llmos/apps`에 보인다 |
 
 경로는 모두 패키지 안의 상대 경로여야 한다(`..`나 절대 경로는 거부).
@@ -249,5 +249,5 @@ QEMU(Asterinas, 데이터 볼륨에 hello와 Qwen2.5 0.5B)에서 찍은 화면�
 
 1. **앱별 권한.** 앱 토큰(`LLMOS_APP_TOKEN`)은 있고 장치에만 쓴다. 로컬 API가 홈 화면과 앱을 구별해 `setup`·`approvals`를 홈 화면에만 허락한다. 매니페스트에 `permissions`에 다른 이름(예: `chat`, `network`, `screen`)도 선언하게 한다.
 2. **앱 설치·삭제 API.** 지금은 데이터 볼륨에 파일을 넣고 다시 부팅한다.
-3. **exec 앱 격리.** Asterinas의 네임스페이스·사용자 지원을 보고 앱마다 다른 사용자·파일 시스템 뷰를 준다.
+3. **exec 앱 격리.** 앱마다 다른 사용자와 파일 시스템 뷰를 준다. 커널별로 되는 것과 순서는 [계약 초안](../security-layers.ko.md)에 있다.
 4. **마이크의 허락 질문과 사용 중 표시**(3.4, [device-connections](../device-connections.ko.md) 9절), 마우스·터치 입력.

@@ -1,0 +1,5 @@
+{
+  "app": "hello",
+  "permission": "network",
+  "granted": false
+}

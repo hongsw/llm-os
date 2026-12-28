@@ -1,0 +1,87 @@
+openapi: 3.1.0
+# DRAFT, NOT IMPLEMENTED. No llm-os answers this path yet. It is in a file of
+# its own because app/test/openapi_test.exs holds llmos.v1.yaml to the routes
+# the router has; the PR that implements it moves it there and deletes this
+# file. The paths of the devices have moved already. Rules and reasons:
+# docs/security-layers.ko.md.
+info:
+  title: llm-os HTTP API, stopping every app (draft)
+  version: 0.1.0
+  license:
+    name: Apache-2.0
+    identifier: Apache-2.0
+  description: |
+    Same listeners, API key and error body as `llmos.v1.yaml`.
+servers:
+  - url: http://localhost:8080
+security:
+  - {}
+  - bearer: []
+tags:
+  - name: devices
+paths:
+  /v1/llmos/apps/stop:
+    post:
+      tags: [devices]
+      operationId: stopApps
+      summary: Stop every app and take back every permission
+      description: |
+        For trouble (docs/security-layers.ko.md 3.7). Devices are closed,
+        the apps and their children are ended, each permission is taken
+        back with its own `device_grant` entry, then this is answered.
+        Needs no admin token, as every revoke; an app's token is refused.
+      responses:
+        "200":
+          description: Done.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [ok, restart_required]
+                properties:
+                  ok:
+                    const: true
+                  restart_required:
+                    type: boolean
+                    description: |
+                      An app that ran inside llm-os itself (otp) cannot be
+                      ended for certain. It does not start again after a
+                      restart.
+        "401":
+          $ref: "#/components/responses/Error"
+        "403":
+          $ref: "#/components/responses/Error"
+        "503":
+          description: "`persistence_degraded`: stopped, but the disk still says granted."
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+components:
+  securitySchemes:
+    bearer:
+      type: http
+      scheme: bearer
+      description: The machine's API key, as in `llmos.v1.yaml`.
+  responses:
+    Error:
+      description: Error, as in `llmos.v1.yaml`.
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/Error"
+  schemas:
+    Error:
+      type: object
+      required: [error]
+      properties:
+        error:
+          type: object
+          required: [message, type]
+          properties:
+            message:
+              type: string
+            type:
+              type: string
+            code:
+              type: string

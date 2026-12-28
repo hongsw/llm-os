@@ -19,7 +19,9 @@ defmodule LlmOs.Devices.Grants do
   alias LlmOs.{Control, State, Store}
 
   @file_name "device_grants.json"
-  @kinds ["audio.input", "audio.output"]
+  # The names of llmos-state v1 `deviceGrant`. `LlmOs.Devices` gives the two of
+  # sound; the others belong to docs/security-layers.ko.md and are only kept.
+  @permissions ["audio.input", "audio.output", "network", "unconfined"]
 
   # granted: {app, permission} that work now. unrecorded: changes the disk may
   # not know; asking again tries to write them again.
@@ -109,7 +111,7 @@ defmodule LlmOs.Devices.Grants do
     with {:ok, body} <- File.read(p),
          {:ok, %{"llmos_device_grants" => 1, "seq" => seq, "granted" => list}}
          when is_integer(seq) and is_list(list) <- JSON.decode(body) do
-      {seq, for(%{"app" => a, "permission" => k} when is_binary(a) and k in @kinds <- list, do: {a, k})}
+      {seq, for(%{"app" => a, "permission" => k} when is_binary(a) and k in @permissions <- list, do: {a, k})}
     else
       _ -> nil
     end
