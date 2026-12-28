@@ -8,6 +8,9 @@ defmodule LlmOs.Apps.Mount do
   From the network port (anything not marked local, see
   `LlmOs.Display.Local`) an app answers only when its manifest says
   `"expose": true`, and then behind `llmos.api_key` like `/v1`.
+
+  What a caller sends to authenticate to llm-os is not handed to the app
+  (`own_headers/1`), whichever kind it is.
   """
   import Plug.Conn
 
@@ -24,7 +27,7 @@ defmodule LlmOs.Apps.Mount do
         cond do
           not local?(conn) and not m.expose -> not_found(conn)
           st != :running -> LlmOs.Router.error(conn, 503, "app #{id} is #{st}", "app_unavailable")
-          true -> serve(conn, m)
+          true -> conn |> own_headers() |> serve(m)
         end
     end
   end
@@ -32,6 +35,31 @@ defmodule LlmOs.Apps.Mount do
   defp local?(conn), do: conn.private[:llmos_local] == true
 
   defp not_found(conn), do: LlmOs.Router.error(conn, 404, "no such route", "not_found")
+
+  # The app's own headers: the request's without the admin token and the
+  # machine's API key. With a key, the router let a network request in by its
+  # Authorization, so that header is llm-os's. The local listeners do not look
+  # at it, so there (and on a machine without a key) it is the app's, unless
+  # the key is in it. llm-os sets no cookies: all of them are the app's.
+  # Before the otp/exec split, so a WebSocket upgrade by a Plug has it too.
+  defp own_headers(conn) do
+    llmos_auth? =
+      case LlmOs.ApiKey.required() do
+        {:key, key} -> fn value -> not local?(conn) or String.contains?(value, key) end
+        _ -> fn _ -> false end
+      end
+
+    headers =
+      Enum.reject(conn.req_headers, fn {name, value} ->
+        case String.downcase(name, :ascii) do
+          "x-llmos-admin-token" -> true
+          "authorization" -> llmos_auth?.(value)
+          _ -> false
+        end
+      end)
+
+    %{conn | req_headers: headers}
+  end
 
   defp serve(conn, %{kind: :otp, otp: %{plug: plug}} = m) when plug != nil do
     {base, rest} = Enum.split(conn.path_info, 2)
