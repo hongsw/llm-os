@@ -1059,7 +1059,9 @@ components:
           change), `setup` (POST /v1/llmos/setup over the network, and
           for a change of the destination on the local listeners),
           `tasks.submit` (POST /v1/llmos/tasks over the network),
-          `tasks.verdict` (external verdicts, contract PR #52).
+          `tasks.verdict` (external verdicts, contract PR #52),
+          `devices` (draft, not implemented: let an app use a microphone
+          or speaker, docs/device-connections.ko.md).
         - **Shared secret** (deprecated, accepted during the transition):
           `llmos.admin_token` or `/data/llmos/admin_token`, compared in
           constant time; allows every scope. `llmos.admin_auth=signed`
@@ -1529,7 +1531,10 @@ components:
         docs/setup-approval.ko.md: from where to where, and who allowed
         it, never the key), or a key the machine made for its own network
         port (`api_key`, draft, docs/first-boot-key.ko.md: that it was made
-        or replaced, never the key). Audit predicates of
+        or replaced, never the key), or an app's permission for a kind of
+        device (`device_grant`, draft, not implemented,
+        docs/device-connections.ko.md: which app, microphone or speaker,
+        allowed or taken back, and who did it). Audit predicates of
         tasks and claim checks read only `set` and `revert` entries.
       required: [seq, at, change]
       if:
@@ -1567,7 +1572,14 @@ components:
               then:
                 required: [api_key]
               else:
-                required: [task_id, judge, results, contract_sha256]
+                if:
+                  properties:
+                    change:
+                      const: device_grant
+                then:
+                  required: [device_grant]
+                else:
+                  required: [task_id, judge, results, contract_sha256]
       properties:
         seq:
           type: integer
@@ -1581,7 +1593,7 @@ components:
           type: integer
           description: Unix time, seconds (the machine's clock).
         change:
-          enum: [set, revert, external_verdict, boot, kv_compressed, setup, api_key]
+          enum: [set, revert, external_verdict, boot, kv_compressed, setup, api_key, device_grant]
         before:
           $ref: "#/components/schemas/Overrides"
         after:
@@ -1705,6 +1717,23 @@ components:
                 `memory`: there is no data disk, so the next boot makes
                 another key.
           additionalProperties: false
+        device_grant:
+          type: object
+          description: |
+            `device_grant` (draft, not implemented): an app may use a kind
+            of device, or no longer (llmos-state v1 `deviceGrant`).
+            `authorized_by: none` is a revoke without a token.
+          required: [event, app, permission, authorized_by]
+          properties:
+            event:
+              enum: [granted, revoked]
+            app:
+              type: string
+            permission:
+              enum: [audio.input, audio.output]
+            authorized_by:
+              enum: [console, admin, none]
+          additionalProperties: false
         restored:
           type: object
           description: "`boot`: what this boot read back from the data disk."
@@ -1739,7 +1768,7 @@ components:
           description: |
             How this entry was authorized: the approval of a `set` or
             `revert`, the submission of an `external_verdict`, or a `setup`
-            with `authorized_by: admin`. `signed`
+            or `device_grant` with `authorized_by: admin`. `signed`
             names the key and the token (`kid`, `jti`), never the token
             itself; `secret` is the deprecated shared secret. Kept on the
             data disk with the rest of the entry (llmos-state).

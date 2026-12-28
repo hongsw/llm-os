@@ -1,0 +1,5 @@
+{
+  "app": "hello",
+  "permission": "audio.input",
+  "granted": false
+}

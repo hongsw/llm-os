@@ -146,7 +146,7 @@ Two kernels: the **machine kernel** (Asterinas) manages CPU, memory, disk and
 network and knows nothing about tokens; the **agent kernel** inside the Erlang VM
 decides who generates next, what stays in context, and which tools the model may
 call. Diagrams: [docs/architecture.md](docs/architecture.md). Why tool calls are
-the system calls and MCP servers the drivers: [docs/LAYERS.md](docs/LAYERS.md).
+the system calls and MCP servers one kind of driver: [docs/LAYERS.md](docs/LAYERS.md).
 Apps from outside llm-os can run on top: [docs/apps/README.md](docs/apps/README.md).
 
 | Path | |

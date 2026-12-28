@@ -1,0 +1,104 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/hongsw/llm-os/app/priv/schemas/llmos-device.v1.schema.json",
+  "title": "llm-os devices (llmos-device), v1 DRAFT",
+  "description": "DRAFT, not frozen and NOT IMPLEMENTED. What llm-os says about the devices of the machine, whatever driver runs them: one item of the device list (`device`), whether an app may use one kind of device (`grant`), and one change of either (`event`). Served by the draft paths in specs/openapi/llmos-devices.draft.yaml. Only sound for now; a sensor or a light adds a `kind` when it is built. Sound itself is never in these objects, in a tool call or in the audit log. Rules, order of stopping and what the kernels lack: docs/device-connections.ko.md.",
+  "type": "object",
+  "oneOf": [
+    { "$ref": "#/$defs/device" },
+    { "$ref": "#/$defs/grant" },
+    { "$ref": "#/$defs/event" }
+  ],
+  "$defs": {
+    "kind": {
+      "description": "What the device is, and the name of the permission an app needs to use it. audio.input: a microphone. audio.output: a speaker.",
+      "enum": ["audio.input", "audio.output"]
+    },
+    "appId": {
+      "description": "App id (llmos-app v1). `home` is reserved for the machine's own home screen.",
+      "type": "string",
+      "pattern": "^[a-z][a-z0-9_]{0,31}$"
+    },
+    "device": {
+      "description": "A device that is connected now. One that was unplugged is not in the list.",
+      "type": "object",
+      "required": ["id", "kind", "name", "provider", "in_use_by"],
+      "properties": {
+        "id": {
+          "description": "Made by the machine, good until the device is unplugged or the machine restarts. Do not store it: a permission is for a kind, not for an id.",
+          "type": "string",
+          "pattern": "^[a-z0-9][a-z0-9_-]{0,63}$"
+        },
+        "kind": { "$ref": "#/$defs/kind" },
+        "name": {
+          "description": "For people, from the driver or the paired computer. Not trusted: shown as text, never given to a model as an instruction.",
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "provider": {
+          "description": "Where the driver runs, for people to read; an app does the same whatever it says. builtin: this machine's kernel. virtual: the computer this virtual machine runs on (for example Windows under VirtualBox). remote: another computer that was paired. A virtual machine cannot always tell the first two apart, so nothing is allowed or refused by this value.",
+          "enum": ["builtin", "virtual", "remote"]
+        },
+        "in_use_by": {
+          "description": "The app using it now, or null. One app at a time.",
+          "type": ["string", "null"],
+          "pattern": "^[a-z][a-z0-9_]{0,31}$"
+        }
+      },
+      "additionalProperties": false
+    },
+    "grant": {
+      "description": "Whether an app may use a kind of device. There is one for each device permission an installed app asks for in its manifest (`permissions`, llmos-app v1).",
+      "type": "object",
+      "required": ["app", "permission", "granted"],
+      "properties": {
+        "app": { "$ref": "#/$defs/appId" },
+        "permission": { "$ref": "#/$defs/kind" },
+        "granted": { "description": "false until a person allows it.", "type": "boolean" }
+      },
+      "additionalProperties": false
+    },
+    "event": {
+      "description": "One change, in the order it happened. A use that ends because of a revoke or an unplugged device is told before the revoke or the removal.",
+      "type": "object",
+      "required": ["type", "at"],
+      "properties": {
+        "type": { "enum": ["device_added", "device_removed", "use_started", "use_stopped", "grant_changed"] },
+        "at": { "description": "Unix time, seconds (the machine's clock).", "type": "integer", "minimum": 0 },
+        "device": { "description": "The device after the change.", "$ref": "#/$defs/device" },
+        "app": { "description": "The app that started or stopped using it.", "$ref": "#/$defs/appId" },
+        "reason": {
+          "description": "Why the use ended. closed: the app closed its connection or died. stopped: somebody asked for the stop. revoked: the permission was taken back. removed: the device is gone. failed: the driver or the process that holds the device failed.",
+          "enum": ["closed", "stopped", "revoked", "removed", "failed"]
+        },
+        "grant": { "$ref": "#/$defs/grant" }
+      },
+      "allOf": [
+        {
+          "if": { "properties": { "type": { "const": "grant_changed" } } },
+          "then": { "required": ["grant"], "not": { "required": ["device"] } },
+          "else": { "required": ["device"], "not": { "required": ["grant"] } }
+        },
+        {
+          "if": { "properties": { "type": { "enum": ["use_started", "use_stopped"] } } },
+          "then": { "required": ["app"] },
+          "else": { "not": { "required": ["app"] } }
+        },
+        {
+          "if": { "properties": { "type": { "const": "use_stopped" } } },
+          "then": {
+            "required": ["reason"],
+            "properties": { "device": { "properties": { "in_use_by": { "type": "null" } } } }
+          },
+          "else": { "not": { "required": ["reason"] } }
+        },
+        {
+          "if": { "properties": { "type": { "const": "use_started" } } },
+          "then": { "properties": { "device": { "properties": { "in_use_by": { "type": "string" } } } } }
+        }
+      ],
+      "additionalProperties": false
+    }
+  }
+}

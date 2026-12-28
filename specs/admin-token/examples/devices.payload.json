@@ -1,0 +1,10 @@
+{
+  "llmos_admin_token": 1,
+  "kid": "2026-12a",
+  "scope": [
+    "devices"
+  ],
+  "iat": 1798416000,
+  "exp": 1798416300,
+  "jti": "q7Vb2kXn9LpA"
+}

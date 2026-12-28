@@ -1,0 +1,7 @@
+{
+  "id": "mic-1",
+  "kind": "screen.control",
+  "name": "USB Audio Device",
+  "provider": "builtin",
+  "in_use_by": null
+}
