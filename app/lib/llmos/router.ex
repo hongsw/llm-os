@@ -256,6 +256,7 @@ defmodule LlmOs.Router do
   post "/v1/llmos/apps/:id/open" do
     with true <- local?(conn) || :forbidden,
          %{screen: %{}} = app <- LlmOs.Apps.get(id) || :not_found,
+         :ok <- if(app.state == :running, do: :ok, else: {:error, "the app is #{app.state}"}),
          :ok <- LlmOs.Display.open(app) do
       json(conn, 200, %{ok: true, screen: id})
     else

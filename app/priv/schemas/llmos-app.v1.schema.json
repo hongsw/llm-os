@@ -24,7 +24,7 @@
       "enum": ["otp", "exec", "screen"]
     },
     "permissions": {
-      "description": "What the app asks to use. `audio.input` (microphone) and `audio.output` (speaker): docs/device-connections.ko.md. DRAFT, not implemented (docs/security-layers.ko.md): `network` (the machine's network) and `unconfined` (run without isolation, so everything on the machine; an otp app and an app with a screen ask for it without naming it). Asking is not getting: a person allows each one once. A name this llm-os does not know is ignored and never granted. Default: none.",
+      "description": "What the app asks to use. `audio.input` (microphone) and `audio.output` (speaker): docs/device-connections.ko.md. `unconfined` (docs/security-layers.ko.md): run without isolation, so everything on the machine; an otp app and an app with a screen ask for it without naming it. DRAFT, not implemented: `network` (the machine's network). Asking is not getting: a person allows each one once. A name this llm-os does not know is ignored and never granted. Default: none.",
       "type": ["array", "null"],
       "items": {"type": "string", "pattern": "^[a-z][a-z0-9_.]{0,63}$"}
     },

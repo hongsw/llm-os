@@ -67,7 +67,7 @@ defmodule LlmOs.Apps.Mount do
     conn |> put_private(:llmos_app, m.id) |> plug.call(plug.init([]))
   end
 
-  defp serve(conn, %{kind: :exec} = m), do: proxy(conn, LlmOs.Apps.socket(m.id))
+  defp serve(conn, %{kind: :exec} = m), do: proxy(conn, m.socket)
   defp serve(conn, _), do: not_found(conn)
 
   # ------------------------------------------------------------ exec proxy

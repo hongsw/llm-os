@@ -128,6 +128,12 @@ RUN ERTS_VSN=$(cat /opt/otp-x86/ERTS_VSN) && REL_VSN=$(cut -d' ' -f2 /out/releas
       -O2 -Wall -static -s -DERTS_VSN="\"$ERTS_VSN\"" \
       -DRELEASE_NAME='"llmos"' -DRELEASE_VSN="\"$REL_VSN\"" -o /out/init /src/init/init.c && \
     file /out/init | grep -q 'statically linked' && echo "$ERTS_VSN" > /out/ERTS_VSN
+# Starts the exec apps shut in (docs/security-layers.ko.md 3.1). It goes to
+# /opt/llmos/confine in the image (scripts/build.sh).
+COPY native/confine/confine.c /src/confine/confine.c
+RUN clang --target=x86_64-alpine-linux-musl --sysroot=/sysroot -fuse-ld=lld \
+      -O2 -Wall -Wextra -Werror -static -s -o /out/confine /src/confine/confine.c && \
+    file /out/confine | grep -q 'statically linked'
 RUN mkdir -p /out/etc/ssl && cp /etc/ssl/certs/ca-certificates.crt /out/etc/ssl/cacert.pem
 
 FROM scratch AS out

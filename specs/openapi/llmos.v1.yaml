@@ -1038,7 +1038,7 @@ paths:
       summary: What the installed apps ask for, and what a person allowed
       responses:
         "200":
-          description: One item for each app and device permission it asks for (`network` and `unconfined`, docs/security-layers.ko.md, are not listed yet).
+          description: One item for each app and permission it asks for. `unconfined` (docs/security-layers.ko.md) is there for an app of the data disk that names it, that cannot be confined (an otp app, an app with a screen), or that this kernel could not confine. `network` is not listed yet.
           content:
             application/json:
               schema:
@@ -1060,9 +1060,11 @@ paths:
       description: |
         `granted: true` needs the admin token on the local listeners too,
         because apps reach them (a signed token needs scope `devices`).
-        Only the device kinds for now: `network` and `unconfined` (draft,
-        docs/security-layers.ko.md) are refused with 400. The
-        audit entry `device_grant` is on disk before the permission works.
+        `unconfined` (run without isolation, docs/security-layers.ko.md) is
+        never allowed here, only by a person on the machine's console or home
+        screen: 403 `console_only`. It can be taken back here: the app is
+        told to stop and does not start again, but nothing makes sure of it
+        before a restart. `network` (draft) is refused with 400. The audit entry `device_grant` is on disk before the permission works.
         A person at the machine's own screen allows it there, without HTTP.
 
         `granted: false` needs no token, as denying an approval. A use that
@@ -1089,13 +1091,13 @@ paths:
         "401":
           $ref: "#/components/responses/Unauthorized"
         "403":
-          description: No admin token that allows it (`permission_error`, the codes of `llmos.v1.yaml`).
+          description: No admin token that allows it (`permission_error`, the codes of `llmos.v1.yaml`), or `console_only` for `unconfined`.
           content:
             application/json:
               schema:
                 $ref: "#/components/schemas/Error"
         "404":
-          description: No such app, or its manifest does not ask for this.
+          description: No such app, or it does not ask for this.
           content:
             application/json:
               schema:
@@ -2014,9 +2016,9 @@ components:
           type: object
           description: |
             `device_grant`: an app may use a kind of device, or no longer
-            (llmos-state v1 `deviceGrant`). `network` and `unconfined`
-            (run without isolation) are a draft, not implemented:
-            docs/security-layers.ko.md.
+            (llmos-state v1 `deviceGrant`), or may run without isolation
+            (`unconfined`, docs/security-layers.ko.md). `network` is a draft,
+            not implemented.
             `authorized_by: none` is a revoke without a token.
           required: [event, app, permission, authorized_by]
           properties:
@@ -2573,10 +2575,10 @@ components:
         isolation:
           type: object
           description: |
-            DRAFT, not implemented (docs/security-layers.ko.md): what keeps
-            this app from the rest of the machine, as set up and tried when
-            it started; never what was only asked for. Absent: not known,
-            to be read as `none`.
+            What keeps this app from the rest of the machine
+            (docs/security-layers.ko.md), as set up and tried when it
+            started; never what was only asked for. Only while it runs.
+            Absent: not known, to be read as `none`.
           required: [level, enforced]
           properties:
             level:

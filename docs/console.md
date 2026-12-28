@@ -91,6 +91,10 @@ Only with `llmos.api_key_auto=1` ([first-boot-key](first-boot-key.ko.md)): a mac
 - The key is drawn on the machine's own screen (`/dev/tty1`, `LlmOs.KeyScreen`) and never written to stdout, so it is not on the serial line or in its log. `/key` typed on the serial line also shows it on the screen only. Without a framebuffer it is shown nowhere.
 - The kernel's copy of the serial console (patch `9006`) draws on the same framebuffer from its own text buffer and would wipe the page when it scrolls, so the page is drawn again four times a second until it is closed.
 
+## Apps that need a permission
+
+`/apps` lists the apps, what each one is doing, and whether it is confined. One that cannot be confined does not run until a person here allows it ([docs/apps/README.md](apps/README.md#허락하고-거두기)): `/allow <id>` says what that means and asks for `y`; `/disallow <id>` takes it back. Both work on the serial line and on the keyboard, and the choice is kept on the data disk.
+
 ## Input: keyboard and serial
 
 Two inputs are read at the same time, and either can be used at any point:

@@ -32,7 +32,8 @@ defmodule LlmOs.Devices.Http do
   @doc "`admin`: `fn -> {:ok, info} | {:error, status, msg, type, code} end`, the router's check for scope `devices`."
   def set_grant(conn, admin) do
     with {:ok, %{"app" => app, "permission" => p, "granted" => granted} = b, conn} <- body(conn),
-         true <- map_size(b) == 3 and is_binary(app) and p in Devices.kinds() and is_boolean(granted),
+         true <- map_size(b) == 3 and is_binary(app) and p in Devices.permissions() and is_boolean(granted),
+         :ok <- if(granted and p == "unconfined", do: console_only(), else: :ok),
          {:ok, by} <- by(granted, admin) do
       case Devices.set_grant(app, p, granted, by) do
         {:ok, grant} ->
@@ -54,8 +55,14 @@ defmodule LlmOs.Devices.Http do
         error(conn, status, msg, type, code)
 
       _ ->
-        error(conn, 400, ~s(the body must be {"app": id, "permission": "audio.input" or "audio.output", "granted": true or false}), "invalid_request_error")
+        error(conn, 400, ~s(the body must be {"app": id, "permission": "audio.input", "audio.output" or "unconfined", "granted": true or false}), "invalid_request_error")
     end
+  end
+
+  # An administrator's token is not enough for this: with it the app reaches
+  # everything, the microphone, the keys and what is said.
+  defp console_only do
+    {:error, 403, "only a person at the machine may let an app run unconfined", "permission_error", "console_only"}
   end
 
   # Taking back needs no authority, as denying an approval.

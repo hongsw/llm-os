@@ -48,6 +48,7 @@ release() {
     --build-arg JOBS="$JOBS" -f builder/Dockerfile .
   "$UP/scripts/assemble-rootfs.sh" "$BUILD/out" "$BUILD/rootfs"
   # Added after upstream's check, which allows no ELF files but its own.
+  install -D -m 755 "$BUILD/out/confine" "$BUILD/rootfs/opt/llmos/confine"
   if [ "${UI:-flutter}" = flutter ]; then
     [ -x "$BUILD/flutter-ui/opt/flutter/flutter_fb" ] || scripts/build-flutter-ui.sh
     cp -a "$BUILD/flutter-ui/opt" "$BUILD/rootfs/"

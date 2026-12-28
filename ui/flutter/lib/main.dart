@@ -63,6 +63,12 @@ const _strings = {
     'key_not_new': 'The API key was not changed.',
     'no_command': 'There is no such command here, so the line was not sent. Commands: /key (API key), '
         '/key new (new API key)\nTo ask about something like /usr, put a word before it: what is /usr',
+    'app_waits': 'cannot be confined: needs your permission',
+    'app_allow_title': 'Let this app run unconfined?',
+    'app_allow': 'This app can reach everything on this machine, including the microphone, the keys and your '
+        'conversations.\nIt keeps this permission until you take it back with /disallow on the text console.',
+    'app_allow_hint': 'Y let it run · Esc back',
+    'app_starting': '%s: allowed, starting',
     'thinking': '…',
   },
   'ko': {
@@ -104,6 +110,12 @@ const _strings = {
     'key_not_new': 'API 키를 바꾸지 않았습니다.',
     'no_command': '여기에 없는 명령이라 보내지 않았습니다. 쓸 수 있는 명령: /key (API 키 보기), '
         '/key new (새 API 키)\n/usr 같은 것을 물으려면 앞에 말을 붙이세요. 예: 경로 /usr 설명해 줘',
+    'app_waits': '가둘 수 없는 앱: 허락이 필요합니다',
+    'app_allow_title': '이 앱을 가두지 않고 띄울까요?',
+    'app_allow': '이 앱은 마이크, 키, 대화를 포함해 이 기계의 모든 것에 닿을 수 있습니다.\n'
+        '텍스트 콘솔에서 /disallow로 거둘 때까지 이 허락이 남습니다.',
+    'app_allow_hint': 'Y 띄우기 · Esc 뒤로',
+    'app_starting': '%s: 허락했습니다. 띄우는 중입니다',
     'thinking': '…',
   },
 };
@@ -161,11 +173,15 @@ class _LlmOsAppState extends State<LlmOsApp> {
 
   Zone? get zone => tz == null ? null : zones.where((z) => z.id == tz).firstOrNull;
   List<Zone> get tzMatches => findZones(zones, tzQuery + ime.preedit, DateTime.now().toUtc());
-  int choice = 0; // 0 builtin, 1 gateway, 2.. apps with a screen
+  int choice = 0; // 0 builtin, 1 gateway, 2.. apps with a screen and those that wait for a permission
   String? note;
   List<AppInfo> apps = const [];
 
-  List<AppInfo> get screenApps => [for (final a in apps) if (a.screen && a.state == 'running') a];
+  List<AppInfo> get listedApps => [
+        for (final a in apps) if (a.screen && a.state == 'running') a,
+        for (final a in apps) if (a.waits) a,
+      ];
+  AppInfo? asking; // "let it run unconfined?" is on the screen
 
   final List<Msg> msgs = [];
   String line = '';
@@ -248,7 +264,7 @@ class _LlmOsAppState extends State<LlmOsApp> {
         sentTo = to;
       }
       if (first) choice = s.backend == 'gateway' ? 1 : 0;
-      if (choice >= 2 + screenApps.length) choice = 0;
+      if (choice >= 2 + listedApps.length) choice = 0;
     });
   }
 
@@ -268,6 +284,7 @@ class _LlmOsAppState extends State<LlmOsApp> {
     if (kind == 'a:') return _onKeyCard(v);
     if (keyCard != null || keyRenew) return setState(() => _keyCardKey(kind, v));
     if (!langKnown) return;
+    if (asking != null) return setState(() => _askingKey(kind, v));
     if (langAsk) return setState(() => _langKey(kind, v));
     setState(() => picking ? _tzKey(kind, v) : (home ? _homeKey(kind, v) : _chatKey(kind, v)));
   }
@@ -343,11 +360,11 @@ class _LlmOsAppState extends State<LlmOsApp> {
   }
 
   void _homeKey(String kind, String v) {
-    final n = 2 + screenApps.length;
+    final n = 2 + listedApps.length;
     if (kind == 'k:') {
       if (v == 'Down' || v == 'Tab') choice = (choice + 1) % n;
       if (v == 'Up') choice = (choice + n - 1) % n;
-      if (v == 'Enter') choice < 2 ? _start() : _openApp(screenApps[choice - 2]);
+      if (v == 'Enter') choice < 2 ? _start() : _openApp(listedApps[choice - 2]);
     } else if ((v == 't' || v == 'T') && zones.isNotEmpty) {
       _openPicker();
     } else if (v == 'l' || v == 'L') {
@@ -357,7 +374,7 @@ class _LlmOsAppState extends State<LlmOsApp> {
       final i = int.tryParse(v);
       if (i != null && i >= 1 && i <= n) {
         choice = i - 1;
-        choice < 2 ? _start() : _openApp(screenApps[choice - 2]);
+        choice < 2 ? _start() : _openApp(listedApps[choice - 2]);
       }
     }
   }
@@ -365,9 +382,23 @@ class _LlmOsAppState extends State<LlmOsApp> {
   // The OS replaces this screen with the app's (LlmOs.Display); this process
   // is asked to quit and comes back when the app's screen exits.
   Future<void> _openApp(AppInfo app) async {
+    note = null;
+    if (app.waits) return setState(() => asking = app);
     print('open app ${app.id}');
     final err = await widget.api.openApp(app.id);
     if (err != null && mounted) setState(() => note = '${app.name}: $err');
+  }
+
+  // Y and not Enter: Enter is what brought the question up.
+  void _askingKey(String kind, String v) {
+    final app = asking!;
+    if (kind == 'c:' && (v == 'y' || v == 'Y')) {
+      allowUnconfined(app.id);
+      note = t('app_starting').replaceFirst('%s', app.id);
+      asking = null;
+    } else if (kind == 'k:' && (v == 'Escape' || v == 'Enter')) {
+      asking = null;
+    }
   }
 
   Future<void> _start() async {
@@ -565,7 +596,7 @@ class _LlmOsAppState extends State<LlmOsApp> {
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
               _bar(),
-              Expanded(child: keyCard != null || keyRenew ? _key() : !langKnown ? const SizedBox() : langAsk ? _language() : picking ? _picker() : (home ? _home() : _chat())),
+              Expanded(child: keyCard != null || keyRenew ? _key() : !langKnown ? const SizedBox() : asking != null ? _allow(asking!) : langAsk ? _language() : picking ? _picker() : (home ? _home() : _chat())),
               _footer(),
             ],
           ),
@@ -616,7 +647,7 @@ class _LlmOsAppState extends State<LlmOsApp> {
   Widget _footer() => Container(
         color: _panel,
         padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 6),
-        child: Text(keyRenew ? t('key_new_hint') : keyCard != null ? _both('key_hint') : !langKnown ? '' : langAsk ? '↑ ↓ · 1 2 · Enter' : picking ? t('tz_hint') : (home ? t('hint_home') : t('hint_chat')),
+        child: Text(keyRenew ? t('key_new_hint') : keyCard != null ? _both('key_hint') : !langKnown ? '' : asking != null ? t('app_allow_hint') : langAsk ? '↑ ↓ · 1 2 · Enter' : picking ? t('tz_hint') : (home ? t('hint_home') : t('hint_chat')),
             style: const TextStyle(color: _dim, fontSize: 13)),
       );
 
@@ -659,11 +690,12 @@ class _LlmOsAppState extends State<LlmOsApp> {
           const SizedBox(height: 24),
           option(0, t('builtin'), sub('builtin')),
           option(1, t('gateway'), sub('gateway')),
-          if (screenApps.isNotEmpty) ...[
+          if (listedApps.isNotEmpty) ...[
             const SizedBox(height: 12),
             Text(t('apps'), style: const TextStyle(color: _dim, fontSize: 14, fontWeight: FontWeight.w700)),
             const SizedBox(height: 8),
-            for (final (i, a) in screenApps.indexed) option(2 + i, a.name, a.id),
+            for (final (i, a) in listedApps.indexed)
+              option(2 + i, a.name, a.waits ? '${a.id} · ${t('app_waits')}' : a.id),
           ],
           if (home && note != null && choice >= 2)
             Text(note!, style: const TextStyle(color: _err, fontSize: 13)),
@@ -672,6 +704,22 @@ class _LlmOsAppState extends State<LlmOsApp> {
       ),
     );
   }
+
+  // The name is what the app says of itself: the id is there too, and the
+  // rest of the words are ours (docs/security-layers.ko.md 5).
+  Widget _allow(AppInfo app) => Center(
+        child: SizedBox(
+          width: 640,
+          child: Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+            Text(t('app_allow_title'), style: const TextStyle(fontSize: 26, fontWeight: FontWeight.w700)),
+            const SizedBox(height: 18),
+            Text(app.id, style: const TextStyle(fontSize: 20, fontWeight: FontWeight.w700, color: _accent)),
+            Text(app.name, maxLines: 1, overflow: TextOverflow.ellipsis, style: const TextStyle(color: _dim, fontSize: 14)),
+            const SizedBox(height: 18),
+            Text(t('app_allow'), style: const TextStyle(fontSize: 18, height: 1.5)),
+          ]),
+        ),
+      );
 
   Widget _language() => Center(
         child: SizedBox(
