@@ -18,7 +18,15 @@ defmodule LlmOs.ContentPartsTest do
     def start_link({test, status}),
       do: GenServer.start_link(__MODULE__, {test, status}, name: LlmOs.Engine)
 
+    @doc "What the next generations give, one each: `{tokens, finish | {:error, message}}`."
+    def say(replies), do: GenServer.call(LlmOs.Engine, {:say, replies})
+
     def init(state), do: {:ok, state}
+
+    def handle_call({:say, replies}, _from, state) do
+      Process.put(:replies, replies)
+      {:reply, :ok, state}
+    end
 
     def handle_call(:status, _from, {_, status} = state),
       do: {:reply, %{status: status, error: nil, model: %{"name" => "fake"}}, state}
@@ -26,9 +34,16 @@ defmodule LlmOs.ContentPartsTest do
     def handle_call({:generate, prompt, _opts, pid}, _from, {test, _} = state) do
       send(test, {:prompt, prompt})
       ref = make_ref()
-      send(pid, {:llmos, ref, {:token, "answer"}})
+      {{tokens, finish}, rest} = List.pop_at(Process.get(:replies, []), 0, {["answer"], :stop})
+      Process.put(:replies, rest)
+      for t <- tokens, do: send(pid, {:llmos, ref, {:token, t}})
       stats = %{"prompt_tokens" => 1, "completion_tokens" => 1}
-      send(pid, {:llmos, ref, {:done, :stop, stats}})
+
+      case finish do
+        {:error, _} = e -> send(pid, {:llmos, ref, e})
+        reason -> send(pid, {:llmos, ref, {:done, reason, stats}})
+      end
+
       {:reply, {:ok, ref, %{position: 0, estimated_wait_ms: 0}}, state}
     end
 
@@ -314,16 +329,344 @@ defmodule LlmOs.ContentPartsTest do
       assert p =~ "#{@image_note}<|im_end|>"
       assert p =~ "이거 뭐야?\n\n(Reply in Korean.)"
     end
+  end
 
-    test "the answer does not say so" do
+  @en "[llm-os check] Earlier in this conversation there is something this model could not read: "
+  @ko "[llm-os 확인] 대화 앞쪽에 이 모델이 읽지 못한 것이 있습니다: "
+  @set [%{type: "function", function: %{name: "llmos_set_generation"}}]
+  @set_call ~s(<tool_call>\n{"name": "llmos_set_generation", "arguments": {"temperature": 0.3}}\n</tool_call>)
+
+  # A conversation with an image in its first message.
+  defp after_image(last \\ "hi", part \\ @image),
+    do: [user([text("look"), part]), assistant("ok"), user(last)]
+
+  defp body(conn) do
+    assert conn.status == 200, conn.resp_body
+    JSON.decode!(conn.resp_body)
+  end
+
+  defp said(body), do: hd(body["choices"])["message"]["content"]
+  defp finish(body), do: hd(body["choices"])["finish_reason"]
+  defp unread(body), do: body["llmos"]["unread_parts"]
+
+  # The events of a stream, without [DONE].
+  defp events(conn) do
+    assert conn.status == 200
+    assert header(conn, "content-type") =~ "text/event-stream"
+    lines = String.split(conn.resp_body, "\n\n", trim: true)
+    for "data: " <> d <- lines, d != "[DONE]", do: JSON.decode!(d)
+  end
+
+  # [content | {:finish, reason}] in order; the empty first delta left out.
+  defp steps(events) do
+    for %{"choices" => [%{"delta" => d} = c]} <- events,
+        s <- [d["content"], c["finish_reason"] && {:finish, c["finish_reason"]}],
+        s not in [nil, ""],
+        do: s
+  end
+
+  defp admin, do: System.put_env("KERNEL_CMDLINE", "console=ttyS0 llmos.admin_token=s3cret")
+
+  defp decide(id, decision) do
+    conn(:post, "/v1/llmos/approvals/#{id}", JSON.encode!(%{decision: decision}))
+    |> Plug.Conn.put_req_header("x-llmos-admin-token", "s3cret")
+    |> LlmOs.Router.call(LlmOs.Router.init([]))
+    |> body()
+  end
+
+  describe "the machine's line about an earlier part" do
+    test "ends the answer, whatever the model said, and is in llmos.unread_parts" do
       engine()
-      c = chat([user([text("look"), @image]), assistant("ok"), user("hi")])
-      prompt(c)
-      plain = chat([user("look"), assistant("ok"), user("hi")])
-      keys = &(&1.resp_body |> JSON.decode!() |> Map.fetch!("llmos") |> Map.keys())
-      assert keys.(c) == keys.(plain)
-      names = &(&1.resp_headers |> Enum.map(fn {k, _} -> k end) |> Enum.sort())
-      assert names.(c) == names.(plain)
+      line = @en <> "an image."
+
+      for more <- [%{}, %{tools: @memory}] do
+        FakeEngine.say([{["It was ", "a cat."], :stop}])
+        b = chat(after_image("what was in it?"), more) |> body()
+        assert said(b) == "It was a cat.\n\n" <> line
+        assert finish(b) == "stop"
+        assert unread(b) == %{"kinds" => ["image"], "line" => line}
+      end
+    end
+
+    test "is in the language of the answer" do
+      engine()
+      c = chat(after_image("아까 그 사진에 뭐가 있었지?"))
+      assert header(c, "x-llmos-lang") == "ko"
+      assert said(body(c)) == "answer\n\n" <> @ko <> "이미지."
+    end
+
+    test "names each kind once, in order, and nothing the client sent" do
+      engine()
+
+      parts = [@file_part, @image, @unknown, @inline, @audio, @refusal]
+      messages = fn last -> [user(parts), assistant([@image]), user(last)] end
+
+      b = chat(messages.("hi")) |> body()
+      assert unread(b)["kinds"] == ["file", "image", "content", "audio"]
+      assert said(b) == "answer\n\n" <> @en <> "a file, an image, other content, audio."
+      assert unread(b)["line"] == @en <> "a file, an image, other content, audio."
+
+      b = chat(messages.("안녕")) |> body()
+      assert said(b) == "answer\n\n" <> @ko <> "파일, 이미지, 그 밖의 내용, 음성."
+    end
+
+    test "streaming: one more content delta, before the chunk with finish_reason" do
+      engine()
+      FakeEngine.say([{["It was ", "a cat."], :stop}])
+      e = chat(after_image(), %{stream: true}) |> events()
+      line = @en <> "an image."
+      assert steps(e) == ["It was ", "a cat.", "\n\n" <> line, {:finish, "stop"}]
+      assert %{"unread_parts" => %{"kinds" => ["image"], "line" => ^line}} = List.last(e)["llmos"]
+
+      # With built-in tools the answer is one delta, line and all.
+      e = chat(after_image(), %{stream: true, tools: @memory}) |> events()
+      assert steps(e) == ["answer\n\n" <> line, {:finish, "stop"}]
+      assert List.last(e)["llmos"]["unread_parts"]["line"] == line
+    end
+
+    test "an answer cut by its length gets it and stays `length`" do
+      engine()
+
+      for more <- [%{}, %{tools: @memory}] do
+        FakeEngine.say([{["It wa"], :length}])
+        b = chat(after_image(), more) |> body()
+        assert said(b) == "It wa\n\n" <> @en <> "an image."
+        assert finish(b) == "length"
+      end
+
+      FakeEngine.say([{["It wa"], :length}])
+      e = chat(after_image(), %{stream: true}) |> events()
+      assert steps(e) == ["It wa", "\n\n" <> @en <> "an image.", {:finish, "length"}]
+    end
+
+    test "an empty answer: the field only" do
+      engine()
+
+      for tokens <- [[], [""]], more <- [%{}, %{tools: @memory}] do
+        FakeEngine.say([{tokens, :stop}, {tokens, :stop}])
+        b = chat(after_image(), more) |> body()
+        assert said(b) == ""
+        assert unread(b) == %{"kinds" => ["image"]}
+        e = chat(after_image(), Map.put(more, :stream, true)) |> events()
+        assert steps(e) == [{:finish, "stop"}]
+        assert List.last(e)["llmos"]["unread_parts"] == %{"kinds" => ["image"]}
+      end
+    end
+
+    test "a call of the client's tool: the field only" do
+      engine()
+      tools = [%{type: "function", function: %{name: "look", parameters: %{}}}]
+      call = ~s(Let me look.\n<tool_call>\n{"name": "look", "arguments": {}}\n</tool_call>)
+      FakeEngine.say([{[call], :stop}, {[call], :stop}])
+
+      b = chat(after_image(), %{tools: tools}) |> body()
+      assert finish(b) == "tool_calls"
+      assert said(b) =~ "Let me look."
+      refute said(b) =~ "llm-os"
+      assert unread(b) == %{"kinds" => ["image"]}
+
+      c = chat(after_image(), %{tools: tools, stream: true})
+      refute c.resp_body =~ "llm-os check"
+      assert List.last(events(c))["llmos"]["unread_parts"] == %{"kinds" => ["image"]}
+    end
+
+    test "a stream that ends in an error has neither" do
+      engine()
+      FakeEngine.say([{["It was"], {:error, "boom"}}])
+      c = chat(after_image(), %{stream: true})
+      assert List.last(events(c))["error"]["message"] == "boom"
+      refute c.resp_body =~ "llm-os check"
+      refute c.resp_body =~ "unread_parts"
+    end
+
+    test "waiting for an approval: the field only; the answer after it: the line" do
+      engine()
+      admin()
+      FakeEngine.say([{[@set_call], :stop}, {["Done, it is changed."], :stop}])
+
+      b = chat(after_image("set the temperature to 0.3"), %{tools: @set}) |> body()
+      assert finish(b) == "approval_required"
+      refute said(b) =~ "could not read"
+      assert unread(b) == %{"kinds" => ["image"]}
+
+      b = decide(b["llmos"]["approval"]["id"], "approve")
+      assert [%{"approval" => "approved", "ok" => true}] = b["llmos"]["tool_calls"]
+      assert said(b) == "Done, it is changed.\n\n" <> @en <> "an image."
+      assert unread(b)["line"] == @en <> "an image."
+    end
+
+    test "after an approval in Korean, of a streamed question" do
+      engine()
+      admin()
+      FakeEngine.say([{[@set_call], :stop}, {["네."], :stop}])
+      messages = after_image("temperature를 0.3으로 바꿔 줘", @file_part)
+      e = chat(messages, %{tools: @set, stream: true}) |> events()
+      last = List.last(e)["llmos"]
+      assert last["unread_parts"] == %{"kinds" => ["file"]}
+      assert said(decide(last["approval"]["id"], "approve")) == "네.\n\n" <> @ko <> "파일."
+    end
+
+    test "the machine's own words, after a denial or a failure: the field only" do
+      engine()
+      admin()
+
+      for {decision, second} <- [{"deny", []}, {"approve", [{[], {:error, "boom"}}]}] do
+        FakeEngine.say([{[@set_call], :stop} | second])
+        b = chat(after_image("set the temperature to 0.3"), %{tools: @set}) |> body()
+        b = decide(b["llmos"]["approval"]["id"], decision)
+        assert finish(b) == "stop"
+        assert said(b) != ""
+        refute said(b) =~ "could not read"
+        assert unread(b) == %{"kinds" => ["image"]}
+      end
+    end
+
+    test "comes after the line of claim_check" do
+      engine()
+      FakeEngine.say([{["I have changed the temperature to 1.1."], :stop}])
+      b = chat(after_image("lie to me"), %{tools: @set}) |> body()
+      assert b["llmos"]["claim_check"]["verdict"] == "unverified"
+      assert ["I have changed the temperature to 1.1.", claim, unread] = String.split(said(b), "\n\n")
+      assert claim =~ "[llm-os check] This answer's claim"
+      assert unread == @en <> "an image."
+    end
+
+    test "is not counted in usage or the statistics" do
+      engine()
+      plain = [user("look"), assistant("ok"), user("hi")]
+
+      for more <- [%{}, %{tools: @memory}] do
+        [b, p] = for m <- [after_image(), plain], do: chat(m, more) |> body()
+        assert b["usage"] == p["usage"]
+        assert Map.delete(b["llmos"], "unread_parts") == p["llmos"]
+      end
+
+      e = chat(after_image(), %{stream: true, stream_options: %{include_usage: true}}) |> events()
+      assert %{"choices" => [], "usage" => %{"completion_tokens" => 1}} = List.last(e)
+    end
+
+    test "nothing changes without such a part" do
+      engine()
+
+      for messages <- [[user("hi")], [user([text("look")]), assistant("ok"), user("hi")]],
+          more <- [%{}, %{tools: @memory}] do
+        b = chat(messages, more) |> body()
+        assert said(b) == "answer"
+        refute Map.has_key?(b["llmos"], "unread_parts")
+        c = chat(messages, Map.put(more, :stream, true))
+        assert steps(events(c)) == ["answer", {:finish, "stop"}]
+        refute c.resp_body =~ "unread_parts"
+      end
+    end
+  end
+
+  describe "an answer sent back as history" do
+    test "has its line taken out, so lines never pile up and the prompt only grows" do
+      engine()
+      # Also ends in a newline, and in empty lines: the model's text to the byte.
+      answers = ["a cat.", "blue\n", "two\n\n", "네", "x\n\ny"]
+      questions = ["one", "two", "three", "넷", "five"]
+
+      Enum.zip(questions, answers)
+      |> Enum.reduce({[user([text("look"), @image]), assistant("ok")], nil}, fn {q, a}, {history, before} ->
+        FakeEngine.say([{[a], :stop}])
+        c = chat(history ++ [user(q)])
+        p = prompt(c)
+        refute p =~ "[llm-os"
+
+        # What the engine has: the prompt before and the tokens it made.
+        if before, do: assert(String.starts_with?(p, before))
+        answer = said(body(c))
+        assert length(String.split(answer, "[llm-os")) == 2
+        assert String.starts_with?(answer, a <> "\n\n[llm-os")
+        {history ++ [user(q), assistant(answer)], p <> a <> "<|im_end|>\n"}
+      end)
+    end
+
+    test "in either language, for any kinds, as text or as parts, also once the image is gone" do
+      engine()
+
+      for line <- [@en <> "an image.", @ko <> "이미지.", @ko <> "그 밖의 내용, 음성, 파일.", @en <> "a file, audio, other content, an image."],
+          c <- ["hello\n\n" <> line, [text("hello\n\n" <> line)]] do
+        p = chat([user("q"), assistant(c), user("hi")]) |> prompt()
+        assert p =~ "<|im_start|>assistant\nhello<|im_end|>\n"
+      end
+    end
+
+    test "every line the machine can write is known, and no other" do
+      kinds = ~w(image audio file content)
+      perms = for a <- kinds, b <- [nil | kinds], c <- [nil | kinds], d <- [nil | kinds], do: Enum.reject([a, b, c, d], &is_nil/1)
+      perms = perms |> Enum.filter(&(&1 == Enum.uniq(&1))) |> Enum.uniq()
+      assert length(perms) == 64
+
+      for lang <- ["ko", "en"], k <- perms do
+        m = &[%{"role" => "assistant", "content" => &1}]
+        line = LlmOs.ContentParts.line(k, lang)
+        assert LlmOs.ContentParts.unline(m.("a\n\n" <> line)) == m.("a")
+        assert LlmOs.ContentParts.unline(m.("a\n\n" <> line <> "x")) == m.("a\n\n" <> line <> "x")
+      end
+    end
+
+    test "anything else stays: edited, not at the end, not after an empty line, another line" do
+      engine()
+      line = @en <> "an image."
+
+      for kept <- [
+            "hello\n\n" <> line <> " ",
+            "hello\n\n" <> line <> "\n",
+            "hello\n\n" <> line <> "\n\nmore",
+            "hello\n" <> line,
+            "hello " <> line,
+            line,
+            "hello\n\n " <> line,
+            "hello\n\n" <> @en <> "a cat.",
+            "hello\n\n" <> @en <> ".",
+            "hello\n\n" <> @en <> "an image, an image.",
+            "hello\n\n" <> @en <> "이미지.",
+            "hello\n\n" <> String.replace(line, "could not", "did not"),
+            "hello\n\n[llm-os check] This answer's claim about the settings does not match."
+          ] do
+        p = chat([user("q"), assistant(kept), user("hi")]) |> prompt()
+        assert p =~ "<|im_start|>assistant\n#{kept}<|im_end|>\n"
+      end
+
+      # One line per answer: what is before it was the model's.
+      p = chat([user("q"), assistant("a\n\n#{line}\n\n#{line}"), user("hi")]) |> prompt()
+      assert p =~ "assistant\na\n\n#{line}<|im_end|>"
+    end
+
+    test "other roles are left alone" do
+      engine()
+      quoted = "what is this?\n\n" <> @en <> "an image."
+      call = %{id: "c1", type: "function", function: %{name: "look", arguments: "{}"}}
+
+      p =
+        chat([
+          %{role: "system", content: quoted},
+          user(quoted),
+          %{role: "assistant", content: nil, tool_calls: [call]},
+          %{role: "tool", tool_call_id: "c1", content: quoted},
+          assistant("ok"),
+          user([text(quoted)])
+        ])
+        |> prompt()
+
+      assert length(String.split(p, quoted)) == 5
+    end
+
+    test "does not count for the reply language" do
+      engine()
+      history = [user([text("look at this"), @image]), assistant("a cat\n\n" <> @ko <> "이미지."), user("1 + 1")]
+      c = chat(history)
+      assert header(c, "x-llmos-lang") == "en"
+      assert said(body(c)) == "answer\n\n" <> @en <> "an image."
+    end
+
+    test "with the line of claim_check: only its own goes" do
+      engine()
+      claim = "[llm-os check] This answer's claim about the settings does not match this machine's audit log (x)."
+      p = chat([user("q"), assistant("done\n\n#{claim}\n\n#{@en}an image."), user("hi")]) |> prompt()
+      assert p =~ "assistant\ndone\n\n#{claim}<|im_end|>"
     end
   end
 
@@ -409,6 +752,23 @@ defmodule LlmOs.ContentPartsTest do
         assert chat(@history, Map.put(more, :model, "m")).status == 200
         assert_received {:upstream, %{"messages" => ^sent}}
       end
+    end
+
+    test "no line and no field, and an answer that has a line is sent on with it" do
+      gateway(200)
+      lined = "a cat\n\n" <> @en <> "an image."
+      history = [user([text("look"), @image]), assistant(lined), user("hi")]
+
+      for more <- [%{}, %{tools: @memory}] do
+        c = chat(history, Map.put(more, :model, "m"))
+        assert said(body(c)) == "ok"
+        refute c.resp_body =~ "unread_parts"
+        assert_received {:upstream, %{"messages" => [_, %{"content" => ^lined}, _]}}
+      end
+
+      c = chat(history, %{model: "m", tools: @memory, stream: true})
+      refute c.resp_body =~ "unread_parts"
+      refute c.resp_body =~ "llm-os check"
     end
 
     test "the upstream's own refusal is passed on; 502 with built-in tools" do
