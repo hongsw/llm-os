@@ -1,4 +1,5 @@
 import base64, tempfile, unittest
+from urllib.error import HTTPError
 from pathlib import Path
 from types import SimpleNamespace
 from client import Client
@@ -25,6 +26,22 @@ class ClientTests(unittest.TestCase):
     def tearDown(self):self.temp.cleanup()
     def test_version_change_discards_answer_and_audio(self):
         with self.assertRaisesRegex(ValueError,'stale_evidence'):FakeClient(change=True).run(self.args)
+        self.assertFalse(Path(self.args.output).exists())
+    def test_deletion_after_generation_discards_answer(self):
+        class Deleted(FakeClient):
+            def source(self, id):
+                if self.llm_calls: raise HTTPError('fixture',404,'not found',{},None)
+                return super().source(id)
+        with self.assertRaises(HTTPError) as raised: Deleted().run(self.args)
+        raised.exception.close()
+        self.assertFalse(Path(self.args.output).exists())
+    def test_change_during_synthesis_discards_late_audio(self):
+        class Changed(FakeClient):
+            def call(self,path,body=None):
+                result=super().call(path,body)
+                if path.endswith('/synthesize'):self.revision='r2'
+                return result
+        with self.assertRaisesRegex(ValueError,'stale_evidence'): Changed().run(self.args)
         self.assertFalse(Path(self.args.output).exists())
     def test_no_evidence_avoids_llm(self):
         c=FakeClient(score=0.01);r=c.run(self.args)

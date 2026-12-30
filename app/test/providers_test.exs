@@ -29,6 +29,15 @@ defmodule LlmOs.ProvidersTest do
     port = free_port()
     start_supervised!({Bandit, plug: Backend, port: port, ip: {127, 0, 0, 1}, startup_log: false})
 
+    other_port = free_port()
+
+    start_supervised!(
+      Supervisor.child_spec(
+        {Bandit, plug: Backend, port: other_port, ip: {127, 0, 0, 1}, startup_log: false},
+        id: :other_backend
+      )
+    )
+
     start_supervised!(
       {LlmOs.Providers,
        config: %{
@@ -36,6 +45,11 @@ defmodule LlmOs.ProvidersTest do
            "kind" => "embed",
            "dimensions" => 2,
            "url" => "http://127.0.0.1:#{port}/embed"
+         },
+         "independent" => %{
+           "kind" => "embed",
+           "dimensions" => 2,
+           "url" => "http://127.0.0.1:#{other_port}/embed"
          },
          "ranking" => %{"kind" => "rerank", "url" => "http://127.0.0.1:#{port}/rank"},
          "bad" => %{"kind" => "embed", "dimensions" => 2, "url" => "http://127.0.0.1:#{port}/bad"}
@@ -115,7 +129,14 @@ defmodule LlmOs.ProvidersTest do
       )
 
     await(fn -> map_size(:sys.get_state(LlmOs.Providers).active) == 1 end)
+
+    other =
+      Task.async(fn -> request("embed", %{"model" => "independent", "input" => ["slow"]}) end)
+
+    await(fn -> map_size(:sys.get_state(LlmOs.Providers).active) == 2 end)
     :gen_tcp.close(sock)
+    await(fn -> map_size(:sys.get_state(LlmOs.Providers).active) == 1 end)
+    assert Task.await(other).status == 200
     await(fn -> map_size(:sys.get_state(LlmOs.Providers).active) == 0 end)
     assert request("embed", %{"model" => "embedding", "input" => ["fast"]}).status == 200
     Process.sleep(550)

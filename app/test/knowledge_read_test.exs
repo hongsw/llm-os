@@ -63,6 +63,12 @@ defmodule LlmOs.KnowledgeReadTest do
     assert LlmOs.KnowledgeRead.get(conn(:get, "/"), "project", :wiki).status == 503
   end
 
+  test "deleted snapshot invalidates reads", %{path: path} do
+    File.rm!(path)
+    assert LlmOs.KnowledgeRead.get(conn(:get, "/"), "project", :source).status == 503
+    assert LlmOs.KnowledgeRead.get(conn(:get, "/"), "project", :wiki).status == 503
+  end
+
   test "missing sources and nonexistent relationships do not invent evidence" do
     assert LlmOs.KnowledgeRead.get(conn(:get, "/"), "unknown", :source).status == 404
 
