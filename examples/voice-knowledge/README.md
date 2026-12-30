@@ -73,3 +73,13 @@ Ctrl-C abandons the current connection; it does not cancel another client's turn
 No physical microphone/speaker or human listening quality is covered by the
 synthetic test fixtures. Rerank threshold 0.1 is a demonstration heuristic, not a
 calibrated confidence estimate. Backend/API errors are reported without raw URLs.
+
+Empty final content fails with `empty_answer`; a length-limited final answer fails
+with `truncated_answer`. Neither is synthesized or replaced with provider reasoning,
+and the client does not retry automatically. Error diagnostics contain only an
+allowlisted finish reason and bounded prompt/completion token counts. The default
+output budget is 1024; `--max-tokens 4096` is available only when that budget is
+permitted by the operator. One coordinated English test needed 1270 completion
+tokens and finished with `stop` at a 4096 budget. The preceding trial had no
+usable final content, and its operator reported hitting the 1024-token limit;
+that trial did not retain finish-reason/usage metadata. This is a per-request choice, not a provider configuration change.

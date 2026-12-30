@@ -2,7 +2,7 @@ import base64, tempfile, unittest
 from urllib.error import HTTPError
 from pathlib import Path
 from types import SimpleNamespace
-from client import Client
+from client import Client, AnswerError, final_answer
 
 class FakeClient(Client):
     def __init__(self, change=False, score=1): self.revision='r1';self.change=change;self.score=score;self.llm_calls=0
@@ -43,6 +43,28 @@ class ClientTests(unittest.TestCase):
                 return result
         with self.assertRaisesRegex(ValueError,'stale_evidence'): Changed().run(self.args)
         self.assertFalse(Path(self.args.output).exists())
+    def test_empty_answer_reports_only_bounded_status(self):
+        for content in ('', None, []):
+            response={'choices':[{'message':{'content':content,'reasoning_content':'private provider text'},'finish_reason':'length'}], 'usage':{'prompt_tokens':50,'completion_tokens':1024,'private':'secret'}}
+            with self.assertRaises(AnswerError) as raised:final_answer(response)
+            self.assertEqual(raised.exception.details,{'error':'empty_answer','finish_reason':'length','prompt_tokens':50,'completion_tokens':1024})
+    def test_truncated_or_empty_generation_never_synthesizes(self):
+        for content in ('', 'Incomplete answer'):
+            class Incomplete(FakeClient):
+                def call(self,path,body=None):
+                    if path=='/v1/chat/completions':
+                        return {'choices':[{'message':{'content':content},'finish_reason':'length'}]}
+                    if path.endswith('/synthesize'):raise AssertionError('Must not synthesize')
+                    return super().call(path,body)
+            with self.assertRaises(AnswerError):Incomplete().run(self.args)
+            self.assertFalse(Path(self.args.output).exists())
+    def test_explicit_output_budget_is_sent_without_retry(self):
+        class Budget(FakeClient):
+            def call(self,path,body=None):
+                if path=='/v1/chat/completions':self.budget=body['max_tokens']
+                return super().call(path,body)
+        self.args.max_tokens=4096;c=Budget();c.run(self.args)
+        self.assertEqual(c.budget,4096);self.assertEqual(c.llm_calls,1)
     def test_no_evidence_avoids_llm(self):
         c=FakeClient(score=0.01);r=c.run(self.args)
         self.assertEqual(c.llm_calls,0);self.assertIn('could not find evidence',r['answer'])
