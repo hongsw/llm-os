@@ -15,7 +15,10 @@ if [ ! -f "$L/.built" ]; then
   git -C "$L" init -q
   git -C "$L" fetch -q --depth 1 "$(pin LLAMA_CPP_REPO)" "$REF"
   git -C "$L" checkout -q FETCH_HEAD
+  # Shared CI caches must run on different runner CPU generations.
+  # These vocabulary/thread tests do not need ISA-specific inference kernels.
   cmake -S "$L" -B "$L/build" -DCMAKE_BUILD_TYPE=Release -DBUILD_SHARED_LIBS=ON -DGGML_OPENMP=OFF -DGGML_CCACHE=OFF \
+    -DGGML_NATIVE=OFF -DGGML_AVX=OFF -DGGML_AVX2=OFF -DGGML_FMA=OFF -DGGML_F16C=OFF -DGGML_AVX512=OFF \
     -DLLAMA_BUILD_COMMON=OFF -DLLAMA_BUILD_TESTS=OFF -DLLAMA_BUILD_TOOLS=OFF -DLLAMA_BUILD_EXAMPLES=OFF \
     -DLLAMA_BUILD_SERVER=OFF -DLLAMA_BUILD_APP=OFF -DLLAMA_OPENSSL=OFF >"$W/cmake.log" 2>&1 || { tail -40 "$W/cmake.log"; exit 1; }
   cmake --build "$L/build" -j"${JOBS:-4}" --target llama >"$W/build.log" 2>&1 || { tail -60 "$W/build.log"; exit 1; }
