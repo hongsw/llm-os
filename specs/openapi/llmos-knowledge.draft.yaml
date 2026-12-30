@@ -56,7 +56,7 @@ paths:
     get:
       operationId: getKnowledgeSource
       responses:
-        '200': {description: Active original text, title and revision; deleted sources return 404}
+        '200': {description: "Active original text, title and revision; deleted sources return 404"}
         default: {$ref: '#/components/responses/Error'}
   /v1/llmos/knowledge/wiki/{id}:
     parameters:
