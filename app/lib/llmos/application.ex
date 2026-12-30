@@ -46,6 +46,7 @@ defmodule LlmOs.Application do
     # This process outlives the state servers: what they need to tell a crash
     # of one of them from a boot stays here (LlmOs.State).
     LlmOs.State.keep()
+    LlmOs.AppToken.keep()
 
     children =
       [LlmOs.State] ++

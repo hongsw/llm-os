@@ -129,7 +129,7 @@ Go, Rust 같은 다른 언어의 앱은 실행 파일 하나로 낸다.
 - 화면은 800x600(GRUB이 요청한 프레임버퍼), 소프트웨어 렌더러다. GPU, 플랫폼 뷰, WebView, 텍스처 없음. `uses-material-design: false`를 권한다(아이콘 폰트를 쓰려면 직접 넣는다).
 - **폰트는 앱이 가져온다.** 엔진에 fontconfig도 시스템 폰트도 없다. 한글을 쓰려면 한글 폰트를 에셋에 넣는다(예제는 홈 화면과 같은 나눔고딕, SIL OFL 1.1).
 - **키 입력은 플랫폼 채널 `llmos/key`(StringCodec)로 온다**: `c:<글자>`(시프트 적용된 글자), `k:<이름>`(`Enter`, `Backspace`, `Delete`, `Left`, `Right`, `Up`, `Down`, `Home`, `End`, `Escape`, `Tab`, `PageUp`, `PageDown`, `HanEng`). US 배열이고 입력기가 없다. 한글 조합이 필요하면 앱이 한다(홈 화면의 `ui/flutter/lib/hangul.dart` 참고). 마우스·터치는 아직 없다.
-- **돌아가는 길을 앱이 만든다**: `POST /v1/llmos/screen/home`을 부르거나 프로세스를 끝내면(`exit(0)`) 홈 화면이 다시 뜬다. 예제는 Esc에 붙였다.
+- **돌아가는 길을 앱이 만든다**: 프로세스를 끝내면(`exit(0)`) 홈 화면이 다시 뜬다. 화면 전환 API는 홈 화면만 쓸 수 있다. 예제는 Esc에 붙였다.
 - 화면은 llm-os API에 Unix 소켓 `/tmp/llmos.sock`으로 닿는다(홈 화면과 같다). 자기 서버 쪽은 `/apps/<id>/...`다.
 
 ## 3. llm-os가 앱에 주는 것
@@ -147,10 +147,10 @@ Go, Rust 같은 다른 언어의 앱은 실행 파일 하나로 낸다.
 | `LLMOS_API_SOCKET` | `/tmp/llmos.sock` | llm-os API (HTTP over Unix 소켓) |
 | `LLMOS_API_URL` | `http://127.0.0.1:8081` | 같은 API, TCP. Unix 소켓을 못 쓰는 클라이언트용 |
 | `OPENAI_BASE_URL` | `http://127.0.0.1:8081/v1` | OpenAI SDK가 읽는 이름 그대로 |
-| `LLMOS_APP_TOKEN` | `llmosapp_…` | 이 앱이 누구인지 알리는 토큰(3.4). 앱마다 다르고 시작할 때마다 새로 만든다. 파일이나 로그에 적지 않는다. **앱의 Flutter 화면에는 아직 주지 않는다** |
-| `OPENAI_API_KEY` | `llm-os-local` | 아무 값. 로컬 리스너는 키를 보지 않지만 SDK가 비어 있으면 거부해서 넣어 둔다 |
+| `LLMOS_APP_TOKEN` | `llmosapp_…` | 이 앱이 누구인지 알리는 토큰. **`/healthz` 말고 모든 요청에 `Authorization: Bearer`로 넣는다.** 앱마다 다르고 시작할 때마다 새로 만든다. 파일이나 로그에 적지 않는다. 앱의 화면은 환경 변수 `LLMOS_APP_TOKEN`으로 자기 것을 받는다 |
+| `OPENAI_API_KEY` | `llmosapp_…` | 위와 같은 토큰. OpenAI SDK는 이것을 Bearer로 보내므로 고치지 않아도 된다 |
 
-`exec` 앱의 환경은 이 표의 이름과 `LLMOS_APP_DIR`에 `HOME`(= `LLMOS_APP_DATA`)을 더한 것이 전부다. `PATH`, `LANG`, `TERM`이나 llm-os 자신의 변수(`KERNEL_CMDLINE` 등)는 없다. 앱의 Flutter 화면은 `HOME`만 받는다.
+`exec` 앱의 환경은 이 표의 이름과 `LLMOS_APP_DIR`에 `HOME`(= `LLMOS_APP_DATA`)을 더한 것이 전부다. `PATH`, `LANG`, `TERM`이나 llm-os 자신의 변수(`KERNEL_CMDLINE` 등)는 없다. 앱의 Flutter 화면은 `HOME`과 `LLMOS_APP_TOKEN`만 받는다.
 
 `127.0.0.1:8081`(`llmos.app_port`로 바꿈)은 앱이 있을 때만 열리는 루프백 리스너다. 네트워크 포트 `:8080`과 달리 이미지 안에서만 닿는다.
 
@@ -165,13 +165,11 @@ Go, Rust 같은 다른 언어의 앱은 실행 파일 하나로 낸다.
 | `GET /v1/llmos/status` | 엔진 상태(`loading`/`ready`/`error`), 메모리, 마지막 생성 속도 |
 | `GET /v1/llmos/tools` | 내장 도구 목록 |
 | `GET /v1/llmos/apps` | 앱 목록과 상태(`running`/`failed`/`restarting`), 화면 유무, 마운트 경로, exec 앱 프로세스의 `rss_kb`(OTP 앱은 `null`: beam.smp를 같이 쓴다) |
-| `POST /v1/llmos/apps/<id>/open` | 그 앱의 화면을 띄운다. 로컬(소켓·루프백)만 |
-| `POST /v1/llmos/screen/home` | 홈 화면으로 돌아간다. 로컬만 |
 | `/apps/<id>/...` | 그 앱의 서버 쪽 |
 
 답을 만드는 쪽이 이 기계의 모델(llama.cpp)이든 게이트웨이(다른 기계의 OpenAI 호환 서버)든 앱은 같은 API를 쓴다. 그래서 OpenRouter 같은 외부 API를 부르던 앱은 base URL과 모델 이름만 바꾸면 된다.
 
-**계약 밖(앱이 부르지 않는다):** `POST /v1/llmos/setup`(백엔드 선택), `POST /v1/llmos/approvals/:id`(도구 변경 승인). 사람이 고르고 승인하는 것이다. 지금은 로컬 소켓에서 이 둘을 기술적으로 막지 않는다(아래 4장).
+**앱에는 막혀 있는 것:** `POST /v1/llmos/setup`(백엔드 선택), `POST /v1/llmos/approvals/:id`(도구 변경의 승인과 거절), `POST /v1/llmos/tasks`(작업 제출과 판정), 다른 앱의 장치 허락, 화면 전환. 사람이 고르고 승인하는 것이다. 앱 토큰만으로는 403이고, 관리 토큰을 함께 보내면 네트워크에서와 같이 된다(화면 전환과 `hand_in`은 관리 토큰으로도 안 된다). 앱이 할 수 있는 것은 대화, 읽기(모든 GET), 자기 장치 쓰기와 멈춤, **자기** 허락 거두기, 자기 `/apps/<id>/`와 `expose`된 다른 앱의 경로다([security-layers 3.3절](../security-layers.ko.md#33-신원과-로컬-api)).
 
 ### 3.3 화면·입력
 
@@ -210,17 +208,17 @@ API 키가 있는 기계의 네트워크에서도 앱이 자기 사용자를 확
 | 경계 | 상태 |
 |---|---|
 | 네트워크에서 앱 쪽 경로 | `/apps/<id>/`는 기본적으로 로컬에서만 보인다(네트워크에서는 404). `expose: true`인 앱만 `:8080`에 열리고, 그때도 `llmos.api_key`가 있으면 Bearer가 필요하다(`/v1`과 같다) |
-| 화면 전환 | `/v1/llmos/apps/<id>/open`, `/v1/llmos/screen/home`은 로컬만(네트워크에서 403) |
+| 화면 전환 | `/v1/llmos/apps/<id>/open`, `/v1/llmos/screen/home`은 홈 화면만(네트워크와 앱은 403) |
 | 매니페스트 경로 | 패키지 밖을 가리키면 앱을 띄우지 않는다 |
 | 모듈 이름 | llm-os에 이미 있는 모듈을 다시 정의하는 OTP 앱은 띄우지 않는다 |
 | 앱이 죽을 때 | OTP 앱은 temporary라 VM이 살아 있다. exec 앱은 다시 띄우고, 5번 연달아 죽으면 멈춘다 |
 | **OTP 앱의 격리** | **없다.** 같은 VM이라 어떤 모듈이든 부를 수 있고 llm-os의 상태와 파일(`/data/llmos/upstream_api_key` 포함)에 닿는다 |
 | **exec 앱의 격리** | **프로세스 경계뿐이다.** 같은 사용자(이미지에는 사용자가 하나)로 돌고 파일 시스템 전체를 본다. llm-os의 환경 변수는 받지 않는다(3.1) |
-| **로컬 API의 권한** | 로컬 소켓·루프백은 홈 화면과 같은 권한이다: admin token 없이 `POST /v1/llmos/setup`이 된다. 앱과 홈 화면을 구별하지 않는다. 앱 토큰은 지금 마이크·스피커에만 쓴다 |
-| 마이크·스피커 | 허락받은 앱만 API로 쓴다. 토큰으로 앱을 가리므로 다른 앱의 이름으로 요청할 수 없다. 다만 위의 두 줄(격리 없음) 때문에 **믿는 앱의 실수를 막을 뿐이다** |
+| **로컬 API의 권한** | 토큰으로 홈 화면과 앱을 구별하고, 앱은 3.2의 것만 할 수 있다. 토큰이 없으면 401이다. 다만 격리가 없는 동안에는 남의 토큰을 훔치려는 앱까지 막지는 못한다 |
+| 마이크·스피커 | 허락받은 앱만 API로 쓴다. 토큰으로 앱을 가리므로 다른 앱의 이름으로 요청할 수 없다. 다만 격리가 없어서 **믿는 앱의 실수를 막을 뿐이다** |
 | 데이터 볼륨 | 데이터 볼륨에 쓸 수 있는 사람은 앱을 넣을 수 있다. 앱을 끄려면 `llmos.apps=off` |
 
-그래서 계약 v1은 **믿는 앱만 넣는다**는 전제다. 남은 일(아래 7장)의 앱별 토큰과 권한 선언이 이 표의 굵은 줄을 줄인다.
+그래서 계약 v1은 **믿는 앱만 넣는다**는 전제다. 남은 일(아래 7장)의 격리가 이 표의 굵은 줄을 줄인다.
 
 ## 5. 빌드와 설치
 
@@ -262,7 +260,7 @@ QEMU(Asterinas, 데이터 볼륨에 hello와 Qwen2.5 0.5B)에서 찍은 화면�
 
 ## 7. 남은 일
 
-1. **앱별 권한.** 앱 토큰(`LLMOS_APP_TOKEN`)은 있고 장치에만 쓴다. 로컬 API가 홈 화면과 앱을 구별해 `setup`·`approvals`를 홈 화면에만 허락한다. 매니페스트에 `permissions`에 다른 이름(예: `chat`, `network`, `screen`)도 선언하게 한다.
+1. **앱별 권한 늘리기.** `permissions`의 `network`와 `unconfined`([security-layers](../security-layers.ko.md)).
 2. **앱 설치·삭제 API.** 지금은 데이터 볼륨에 파일을 넣고 다시 부팅한다.
 3. **exec 앱 격리.** 앱마다 다른 사용자와 파일 시스템 뷰를 준다. 커널별로 되는 것과 순서는 [계약 초안](../security-layers.ko.md)에 있다.
 4. **마이크의 허락 질문과 사용 중 표시**(3.4, [device-connections](../device-connections.ko.md) 9절), 마우스·터치 입력.

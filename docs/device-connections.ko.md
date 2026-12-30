@@ -223,7 +223,7 @@ flowchart LR
 | 허락을 디스크에 남기기([persistence 15절](persistence.ko.md#15-장치-허락-2026-12-28)) | [`LlmOs.Devices.Grants`](../app/lib/llmos/devices/grants.ex) |
 | 마이크를 열기 전의 표시. 지금은 늘 거절 | [`LlmOs.Devices.Indicator`](../app/lib/llmos/devices/indicator.ex) |
 | 드라이버가 지킬 약속 | [`LlmOs.Devices.Driver`](../app/lib/llmos/devices/driver.ex) |
-| 앱 토큰 | [`LlmOs.Apps`](../app/lib/llmos/apps.ex). SHA-256만 메모리에 두고 앱이 끝나면 버린다 |
+| 앱 토큰 | [`LlmOs.AppToken`](../app/lib/llmos/app_token.ex). SHA-256만 메모리에 두고 앱이 끝나면 버린다 |
 
 6절의 규칙은 가짜 장치와 진짜 소켓으로 [`devices_test`](../app/test/devices_test.exs)가 본다. 규칙 5는 여러 요청을 무작위로 겹쳐, 허락이 없는데 열린 장치가 한 순간도 없는지와 감사 줄을 되풀이한 결과가 지금 상태와 같은지 본다.
 
@@ -242,4 +242,5 @@ flowchart LR
 - 멈춤 전에 커널의 소켓 버퍼까지 간 마이크 소리는 앱이 그 뒤에 읽을 수 있다. 응답 뒤에 새로 쓰는 것은 없다.
 - 앱이 말하다가 연결만 끊으면, 끊기 전에 보낸 소리는 들릴 수 있다. 앱 프로세스가 끝나면 llm-os가 그것을 알고 남은 소리를 버린다.
 - 같은 id로 다른 앱을 넣으면 옛 허락을 물려받는다(4절: 허락은 앱 id에 붙는다). 앱 설치 API를 만들 때 내용이 바뀐 앱에 다시 묻게 한다([security-layers 5절](security-layers.ko.md#5-계약에서-바뀌는-것)).
-- 앱의 Flutter 화면과 홈 화면(`home`)에는 아직 토큰을 주지 않는다. 콘솔에서 허락하는 길도 3단계다.
+- 홈 화면(`home`)과 앱의 화면도 토큰을 받는다. `home`에 허락을 주는 길과 콘솔에서 허락하는 길은 3단계다.
+- 로컬에서 회수와 멈춤에 토큰이 필요 없는 것은 홈 화면이다. 앱은 **자기** 허락만 거두고 **자기** 사용만 멈춘다([security-layers 3.3절](security-layers.ko.md#33-신원과-로컬-api)).

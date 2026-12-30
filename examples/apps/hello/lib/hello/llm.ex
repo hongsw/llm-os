@@ -69,12 +69,17 @@ defmodule Hello.Llm do
 
   defp post(path, body), do: request(socket(), "POST", path, body)
 
+  # Who asks: llm-os answers an app on the local API only with its token.
+  defp headers do
+    [{"content-type", "application/json"}, {"authorization", "Bearer #{Hello.env()["LLMOS_APP_TOKEN"]}"}]
+  end
+
   defp request(to, method, path, body) do
     {host, port} = if match?({:local, _}, to), do: {to, 0}, else: to
 
     with {:ok, conn} <- Mint.HTTP.connect(:http, host, port, hostname: "localhost", mode: :passive, timeout: 3_000),
          {:ok, conn, ref} <-
-           Mint.HTTP.request(conn, method, path, [{"content-type", "application/json"}], body) do
+           Mint.HTTP.request(conn, method, path, headers(), body) do
       collect(conn, ref, nil, [])
     end
   end
