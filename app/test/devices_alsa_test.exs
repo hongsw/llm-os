@@ -48,6 +48,19 @@ defmodule LlmOs.Devices.AlsaTest do
                    1000
   end
 
+  test "the program gets nothing of our environment", %{path: path} do
+    System.put_env("KERNEL_CMDLINE", "llmos.api_key=planted")
+    on_exit(fn -> System.delete_env("KERNEL_CMDLINE") end)
+    program(path, "/usr/bin/env > #{path}.log\nprintf '\\000\\001D'\nread x\n")
+    {:ok, pid} = Alsa.watch(self())
+    assert_receive {:devices, ^pid, []}, 1000
+    env = File.read!(path <> ".log")
+    refute env =~ "planted"
+    # The shell of this test makes these.
+    names = for line <- String.split(env, "\n", trim: true), do: hd(String.split(line, "="))
+    assert names -- ~w(PWD SHLVL _ OLDPWD) == []
+  end
+
   test "a name with spaces, and one that is empty" do
     assert [%{name: "A  B C", provider: "virtual"}, %{name: ""}] =
              Alsa.devices("1 0 0 p virtual A  B C\n2 0 0 c usb \n")

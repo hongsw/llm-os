@@ -10,6 +10,8 @@
 #   MEM=1G  SMP=2            guest memory and harts
 #   CPU=rv64,svpbmt=true,zkr=true  QEMU -cpu (Asterinas upstream's choice)
 #   HTTP_PORT=18080          host port forwarded to the guest's 8080
+#   API_KEY=... | NO_KEY=1   the network API's key, or none (open); neither: the
+#                            machine's own key (scripts/key-args.sh)
 #   DISPLAY_DEV=ramfb|none   ramfb: 800x600 framebuffer (kernel patch 9101);
 #                            the window only appears with GUI=1
 #   GUI=1                    open a QEMU window instead of -display none
@@ -18,6 +20,7 @@
 set -euo pipefail
 ROOT=$(cd "$(dirname "$0")/.." && pwd); cd "$ROOT"
 BUILD=${BUILD:-build/riscv64}
+. scripts/key-args.sh; KEY_ARGS=$(key_args "$@")
 MEM=${MEM:-1G}; SMP=${SMP:-2}; HTTP_PORT=${HTTP_PORT:-18080}
 DISPLAY_DEV=${DISPLAY_DEV:-ramfb}
 KIMG=$BUILD/asterinas/aster-riscv64.elf
@@ -29,7 +32,7 @@ args=(-machine virt -global virtio-mmio.force-legacy=false -cpu "${CPU:-rv64,svp
   -netdev "user,id=n0,hostfwd=tcp:${HTTP_BIND:-127.0.0.1}:$HTTP_PORT-:8080"
   -device virtio-net-device,netdev=n0
   -kernel "$KIMG" -initrd "$BUILD/initramfs.cpio.gz"
-  -append "console=ttyS0 loglevel=${KLOG:-error} ip=dhcp uniapp.mode=${MODE:-app} $*")
+  -append "console=ttyS0 loglevel=${KLOG:-error} ip=dhcp uniapp.mode=${MODE:-app} $KEY_ARGS $*")
 # QEMU prints that it cannot find vgabios-ramfb.bin: that option ROM is for
 # x86 firmware and is not used on riscv64.
 [ "$DISPLAY_DEV" = ramfb ] && args+=(-device ramfb)

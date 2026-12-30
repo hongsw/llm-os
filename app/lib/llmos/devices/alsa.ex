@@ -40,7 +40,16 @@ defmodule LlmOs.Devices.Alsa do
 
   defp port(args) do
     program = Application.get_env(:llmos, :sound_program, @program)
-    Port.open({:spawn_executable, program}, [:binary, :exit_status, packet: 2, args: args])
+    # Nothing of beam.smp's environment, where the kernel command line is.
+    env = LlmOs.Apps.only([])
+
+    Port.open({:spawn_executable, program}, [
+      :binary,
+      :exit_status,
+      packet: 2,
+      args: args,
+      env: env
+    ])
   end
 
   @impl GenServer

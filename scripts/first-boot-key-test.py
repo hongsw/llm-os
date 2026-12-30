@@ -2,7 +2,7 @@
 """first-boot-key-test.py [out-dir] [scenario ...]
 
 The checks of docs/first-boot-key.ko.md 8절 on the real image: a machine that
-makes its own API key (llmos.api_key_auto=1) shows it on its screen and
+makes its own API key (the default) shows it on its screen and
 nowhere else. Boots scripts/mkusb.sh images in QEMU the way a PC boots a
 USB stick, types on the PS/2 keyboard and the serial console, reads the
 text console off screendumps of the framebuffer (the kernel's 8x8 font), and
@@ -22,7 +22,9 @@ Scenarios (default: all, WORKERS at a time):
   norandom     neither: no key, 401 api_key_unavailable, and the screen says why
   headless     no framebuffer: the key goes nowhere, not to the serial port
   given        an image with API_KEY=: that key, nothing shown
-  open         an image as mkusb.sh makes it today: no key asked for
+  open         an image as mkusb.sh makes it without API_KEY=
+               (llmos.api_key_auto=0): no key asked for, and it says so
+  default      nothing about a key on the command line: as with =1
   flutter      the Flutter screen shows it (compare flutter-*.png by eye with
                flutter.key, which is read from the data disk)
   flutter-norandom   the Flutter screen says why there is none
@@ -299,6 +301,8 @@ ISOS = {
     "auto-flutter-data": dict(EXTRA=AUTO, DATA="auto"),
     "given": dict(EXTRA=TEXT, API_KEY=GIVEN),
     "open": dict(EXTRA=TEXT),
+    # Any llmos.api_key* word keeps mkusb.sh from adding llmos.api_key_auto=0.
+    "default": dict(EXTRA=f"llmos.api_key_show=0 {TEXT}"),
 }
 MADE = {}
 
@@ -341,8 +345,8 @@ def to_chat(vm):
     vm.wait(r"/key new[^\n]*\n\n> ", start=at)
 
 
-def memory(name, port, uefi=False):
-    vm = Vm(name, 1, MADE["auto"], port, uefi=uefi)
+def memory(name, port, uefi=False, image="auto"):
+    vm = Vm(name, 1, MADE[image], port, uefi=uefi)
     try:
         vm.wait(r"LLMOS api_key +made at boot  kept=memory  \(shown on the screen only\)")
         vm.wait(r"on its screen\. Press Enter")
@@ -379,6 +383,7 @@ def memory(name, port, uefi=False):
 
 def s_bios(port): return memory("bios", port)
 def s_uefi(port): return memory("uefi", port, uefi=True)
+def s_default(port): return memory("default", port, image="default")
 
 
 def s_disk(port):
@@ -520,7 +525,7 @@ def s_given(port):
     try:
         vm.wait(NEXT)
         vm.shut_until(GIVEN)
-        check("LLMOS api_key" not in vm.text(), "nothing about a key")
+        check(re.search(r"LLMOS api_key +set by the kernel command line", vm.text()), "says where the key is from")
         check("API KEY OF" not in vm.screen("1-first-screen"), "nothing shown")
     finally:
         vm.stop()
@@ -532,7 +537,7 @@ def s_open(port):
     try:
         vm.wait(NEXT)
         check(vm.get("/v1/llmos/tools")[0] == 200, "open, as today")
-        check("LLMOS api_key" not in vm.text(), "nothing about a key")
+        check(re.search(r"LLMOS api_key +NONE", vm.text()), "says that it is open")
     finally:
         vm.stop()
     return ""
@@ -594,7 +599,7 @@ def s_flutter_norandom(port):
 
 SCENARIOS = {k[2:].replace("_", "-"): v for k, v in list(globals().items()) if k.startswith("s_")}
 NEEDS = {"bios": "auto", "uefi": "auto", "disk": "auto-data", "full": "auto-data", "hwrng": "auto", "busy": "auto-busy",
-         "norandom": "auto", "headless": "auto-data", "given": "given", "open": "open",
+         "norandom": "auto", "headless": "auto-data", "given": "given", "open": "open", "default": "default",
          "flutter": "auto-flutter-data", "flutter-norandom": "auto-flutter"}
 
 

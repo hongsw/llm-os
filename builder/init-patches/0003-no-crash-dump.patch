@@ -1,0 +1,32 @@
+--- a/init/init.c
++++ b/init/init.c
+@@ -784,6 +784,20 @@
+     fputs("\033[H\033[2J\n", stderr);
+     for (int i = 0; logo[i]; i++) fprintf(stderr, "%s\n", logo[i]);
+     fprintf(stderr, "\n     boot straight into an LLM                                 v%s\n\n", RELEASE_VSN);
++}
++
++/* A crash dump of beam.smp holds everything its processes had in memory: keys,
++   tokens, conversations. None is written; what ended the VM is on the console
++   anyway. llmos.crash_dump=1 asks for one, in the directory only root opens.
++   The one an earlier version left on the open part of the volume is removed. */
++static const char *crash_dump(void) {
++    if (!g_data_mounted) return "/dev/null";
++    if (unlink("/data/erl_crash.dump") == 0) logmsg("data: removed the crash dump of an earlier version");
++    const char *v = param("llmos.crash_dump");
++    if (!v || strcmp(v, "1")) return "/dev/null";
++    mkdir("/data/llmos", 0700);
++    if (chmod("/data/llmos", 0700) < 0) return "/dev/null";
++    return "/data/llmos/erl_crash.dump";
+ }
+ 
+ int main(void) {
+@@ -834,7 +848,7 @@
+     setenv("RELEASE_MODE", embedded ? "embedded" : "interactive", 1);
+     setenv("RELEASE_NODE", RELEASE_NAME, 1);
+     setenv("RELEASE_SYS_CONFIG", sysconfig, 1);
+-    setenv("ERL_CRASH_DUMP", g_data_mounted ? "/data/erl_crash.dump" : "/dev/null", 1);
++    setenv("ERL_CRASH_DUMP", crash_dump(), 1);
+     setenv("KERNEL_CMDLINE", cmdline, 1);
+     if (g_data_mounted) setenv("UNIAPP_DATA", "/data", 1);
+     if (g_mounted_n) { char all[8 * 64] = ""; for (int i = 0; i < g_mounted_n; i++) { if (i) strcat(all, ","); strcat(all, g_mounted[i]); } setenv("UNIAPP_MOUNTS", all, 1); }

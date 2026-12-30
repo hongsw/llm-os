@@ -32,6 +32,7 @@ LIMIT = float(os.environ.get("LIMIT_MS", "100"))
 REPEATS = int(os.environ.get("REPEATS", "10"))
 MIC_HZ = 700
 ADMIN = secrets.token_hex(16)
+KEY = secrets.token_hex(16)
 bad = []
 
 
@@ -50,7 +51,7 @@ def free_port():
 class VM:
     def __init__(self, name, sound, cmdline, image="llmos-qemu"):
         self.port, self.name = free_port(), "llmos-sound-test-%d-%s" % (os.getpid(), name)
-        env = dict(os.environ, BUILD=BUILD, KERNEL="linux-min-sound", MODEL_IMG="", HTTP_PORT=str(self.port), MEM="1G",
+        env = dict(os.environ, BUILD=BUILD, KERNEL="linux-min-sound", MODEL_IMG="", HTTP_PORT=str(self.port), MEM="1G", API_KEY=KEY,
                    LLMOS_QEMU_NAME=self.name, QEMU_SOUND=sound, SOUND_TEST=OUT,
                    LLMOS_QEMU_DOCKER="1", LLMOS_QEMU_IMAGE=image)
         self.log = open("%s/%s.log" % (OUT, name), "wb")
@@ -59,7 +60,7 @@ class VM:
 
     def call(self, method, path, body=None, admin=False):
         c = http.client.HTTPConnection("127.0.0.1", self.port, timeout=70)
-        h = {"content-type": "application/json", **({"x-llmos-admin-token": ADMIN} if admin else {})}
+        h = {"content-type": "application/json", "authorization": "Bearer " + KEY, **({"x-llmos-admin-token": ADMIN} if admin else {})}
         c.request(method, path, json.dumps(body) if body is not None else None, h)
         r = c.getresponse()
         text = r.read()
@@ -232,6 +233,8 @@ def main_machine(vm, qmp, hda):
     check(p["root"] == "/opt/sound/empty" and p["files"] == "3" and [f for f in p["open"] if f.startswith("/dev/snd/")] != [],
           "the one with the microphone sees an empty directory, has it open and can open nothing more")
     check(next(p for p in b["processes"] if p["what"] == "watch")["root"] == "/proc/asound", "the other sees /proc/asound only")
+    # Both secrets of this machine are on its kernel command line.
+    check(all(p["env"] == [] for p in b["processes"]), "neither got an environment variable of beam.smp")
     use.get()
 
     # How fast does it stop? On this machine's clock: when the card got its last sound.

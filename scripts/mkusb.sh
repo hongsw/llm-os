@@ -24,7 +24,8 @@
 #                                                 (docs/gates/release-0.4-image.md)
 #   UPSTREAM=http://192.168.0.10:8282/v1          gateway entry's llmos.upstream
 #   UPSTREAM_MODEL=decision                       gateway entry's llmos.upstream_model
-#   API_KEY=                                      llmos.api_key (empty: none)
+#   API_KEY=                                      llmos.api_key (empty: none, the API is open:
+#                                                 llmos.api_key_auto=0, unless EXTRA has an llmos.api_key*)
 #   DATA=off                                      uniapp.data=; with DATA=auto and no MODEL
 #                                                 the first entry runs whatever the attached
 #                                                 data disk (NVMe/virtio, /data/models) holds,
@@ -68,7 +69,15 @@ esac
 cp "$INITRAMFS" "$STAGE/initramfs.in.cpio.gz"
 [ -z "$MODEL" ] || cp "$MODEL" "$STAGE/models/"
 
-KEY=; [ -z "$API_KEY" ] || KEY="llmos.api_key=$API_KEY"
+# The machine makes itself a key when it was given none; for USB images that
+# waits for a check on a real PC (#90), so say here that this one is open.
+KEY=
+if [ -n "$API_KEY" ]; then KEY="llmos.api_key=$API_KEY"
+else case " $EXTRA" in
+  *" llmos.api_key"*) ;;
+  *) KEY="llmos.api_key_auto=0"
+     echo "No API_KEY=: everyone on the network can use the API of a machine that boots this image" >&2 ;;
+esac; fi
 BASE="console=ttyS0 earlycon loglevel=error ip=dhcp uniapp.mode=app $KEY $EXTRA"
 {
   cat <<EOF

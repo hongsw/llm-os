@@ -23,6 +23,8 @@ defmodule Sound.Processes do
       groups: status["Groups"],
       caps: status["CapEff"],
       no_new_privs: status["NoNewPrivs"],
+      # Names only: a value could be a secret.
+      env: for(v <- String.split(File.read!(dir <> "/environ"), <<0>>, trim: true), do: hd(String.split(v, "="))),
       root: link(dir <> "/root"),
       files: open_files(dir),
       open: for(fd <- Path.wildcard(dir <> "/fd/*"), do: link(fd))
