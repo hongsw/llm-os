@@ -18,14 +18,11 @@
 # APPS (a directory of app packages from scripts/build-app.sh, copied to
 # /opt/apps in the image; docs/apps/README.md. Apps can also come on the data
 # volume instead: scripts/mkmodel-volume.sh with APPS=),
-<<<<<<< HEAD
 # SOUND (1: the sound process under /opt/sound, for test images only until
 # apps are isolated: docs/device-connections.ko.md section 12. It needs the
 # kernel of SOUND=1 scripts/build-linux-min.sh).
-=======
 # BEAM (a directory from `build.sh beam`, made from the same native/ and
 # builder/Dockerfile: used as it is instead of building the NIF again).
->>>>>>> feat/local-api-tokens
 set -euo pipefail
 cd "$(dirname "$0")/.."
 UP=upstream/elixir_unikernel
