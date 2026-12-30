@@ -29,6 +29,12 @@ info:
     - the apps' loopback listener `http://127.0.0.1:8081` (`llmos.app_port`),
       also local, for app clients that cannot speak HTTP over a Unix socket.
 
+    On a machine without an API key, a request under `/v1/*` that is not a
+    GET and that a browser says comes from the page of another site
+    (`Sec-Fetch-Site`, else an `Origin` that is not the request's `Host`) is
+    answered 403 `cross_origin` on the network port. Clients that are not
+    browsers send neither header.
+
     Some routes behave differently when local (see each operation).
 
     Every error body is `{"error": {"message", "type"}}`. A refused admin
