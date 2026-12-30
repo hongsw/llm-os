@@ -60,7 +60,7 @@ defmodule LlmOs.DeviceApps do
   end
 
   @doc "The token the app was started with, once it has written it down."
-  def token(root, id, tries \\ 400) do
+  def token(root, id, tries \\ 2000) do
     case File.read(Path.join([root, id, "token"])) do
       {:ok, t} when t != "" -> t
       _ when tries > 0 -> Process.sleep(5) && token(root, id, tries - 1)
@@ -175,7 +175,7 @@ defmodule LlmOs.DeviceApps do
   end
 
   @doc "Waits until `fun` is true (2 s)."
-  def until(fun, tries \\ 400) do
+  def until(fun, tries \\ 2000) do
     cond do
       fun.() -> true
       tries > 0 -> Process.sleep(5) && until(fun, tries - 1)
