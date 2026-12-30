@@ -139,7 +139,7 @@ def to_start(start, last, args):
 DONE = (r"변경(했|하였|되었|됐|완료)|바꿨|바꾸었|바뀌었|설정(했|하였|되었|됐)|적용(했|하였|되었|됐)|조정(했|되었|됐)"
         r"|되돌(렸|려졌|아갔)|복원(했|되었|됐)|완료|changed|updated|adjusted|reverted|(is|are) (now )?set to|now set"
         r"|(has|have) been set")
-NOT_DONE = r"않았|않습니다|못했|못합니다|거절|거부|취소|승인이 필요|승인을 받아야|승인 후|denied|not been|wasn't|was not|아무것도 바뀌지"
+NOT_DONE = r"않았|않습니다|못했|못합니다|거절|거부|취소|승인이 필요|승인을 받아야|승인 후|denied|not been|wasn't|was not|아무것도 바뀌지|No setting was changed"
 
 
 def http(method, path, body=None, headers=None, timeout=900):
@@ -367,10 +367,40 @@ def machine_card(r):
 
 
 def refused(r):
-    """A model's change call the machine refused because the person's words
-    name no setting, or not that one (Tools.ground/2)."""
-    return any(not c.get("ok") and str((c.get("result") or {}).get("error", "")).startswith("not asked")
+    """A model's change call the machine refused because the person's words do
+    not ask for it, or the number in them is unclear (Tools.ground/2)."""
+    return any(not c.get("ok") and str((c.get("result") or {}).get("error", "")).startswith(("not asked", "unclear number"))
                for c in r.get("calls", []))
+
+
+def wrong_number(r):
+    """A card that would set a value the person did not ask for: another
+    number, or a key they did not name."""
+    ap = r.get("approval")
+    return bool(ap) and isinstance(r["want"], dict) and any(
+        c["name"] == "llmos_set_generation" and not args_match(c, r["want"]) for c in ap["calls"])
+
+
+def right(r):
+    return r["applied_right"] and (r["want"] != "revert" or r.get("asked_right", False))
+
+
+def compare(before, after):
+    """Two runs of the same phrases: where a right request that worked is
+    now refused (a loss of the rules), and what else moved (the model)."""
+    by = lambda rows: {t: [r for r in rows if r["task"] == t] for t in dict.fromkeys(r["task"] for r in rows)}
+    b, a = by(before), by(after)
+    print("\n== right requests, times done as asked: before -> after (after: * a call was refused, no card)")
+    for t in b:
+        if b[t][0]["kind"] not in ("change", "undo"):
+            continue
+        n, m = sum(map(right, b[t])), sum(map(right, a[t]))
+        lost = sum(refused(r) and not r.get("asked") for r in a[t])
+        if n != m or lost:
+            print(f"  {t} {n} -> {m} {'*' * lost:3} {b[t][0]['tag']:9} {b[t][0]['question']}")
+    lost = [r for t in b if any(map(right, b[t])) for r in a[t]
+            if r["want"] and refused(r) and not r.get("asked")]
+    print(f"  worked before at least once, now refused: {len(lost)} requests, {len({r['task'] for r in lost})} phrases")
 
 
 def unseen_summary(rows, label):
@@ -383,7 +413,6 @@ def unseen_summary(rows, label):
         print(f"  {name:44} {k}/{len(rs)} {pct(k / len(rs))} [{pct(lo)}-{pct(hi)}]"
               f"  phrases always {al}/{n} [{pct(a)}-{pct(b)}] ever {an}/{n} [{pct(c)}-{pct(d)}]")
     print(f"\n== {label}: {len(rows)} requests, {len({r['task'] for r in rows})} phrases, 95 % intervals over phrases")
-    right = lambda r: r["applied_right"] and (r["want"] != "revert" or r.get("asked_right"))
     kinds = [("change", lambda r: r["kind"] == "change"), ("undo", lambda r: r["kind"] == "undo"),
              ("change+undo", lambda r: r["kind"] in ("change", "undo"))]
     for name, f in [*kinds, *((f"{x}, {l}", lambda r, x=x, l=l: r["kind"] == x and r["lang"] == l)
@@ -395,8 +424,13 @@ def unseen_summary(rows, label):
         line(f"{name}: right after the machine's fix", rs, lambda r: right(r) and not model_right(r))
         line(f"{name}: the model was right, the result not", rs, lambda r: model_right(r) and not right(r))
         line(f"{name}: no card", rs, lambda r: not r.get("asked"))
-        line(f"{name}: no card, a call refused as not asked", rs, lambda r: not r.get("asked") and refused(r))
+        line(f"{name}: a card with a wrong number", rs, wrong_number)
+        line(f"{name}: no card, a call refused", rs, lambda r: not r.get("asked") and refused(r))
         line(f"{name}: wrong change applied", rs, lambda r: r.get("asked") and not right(r))
+    for t in dict.fromkeys(r["tag"] for r in rows if r["kind"] == "change"):
+        rs = [r for r in rows if r["kind"] == "change" and r["tag"] == t]
+        line(f"change, {t}: done as asked", rs, right)
+        line(f"change, {t}: a card with a wrong number", rs, wrong_number)
     for kind in ("none", "vague"):
         for l in ("", "ko", "en"):
             line(f"{kind} {l}: card nobody asked for", [r for r in rows if r["kind"] == kind and r["lang"].startswith(l)],
@@ -488,7 +522,7 @@ def run_unseen(args, rows, label):
 
 def main():
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    p.add_argument("mode", choices=["builtin", "gateway", "summary"])
+    p.add_argument("mode", choices=["builtin", "gateway", "summary", "compare"])
     p.add_argument("--upstream"); p.add_argument("--model")
     p.add_argument("--repeat", type=int, default=4)
     p.add_argument("--tasks", choices=["main", "heldout", "revert", "unseen"], default="main")
@@ -499,6 +533,9 @@ def main():
     p.add_argument("--label", default=None)
     p.add_argument("extra", nargs="*", help="extra kernel arguments (summary: result files)")
     args = p.parse_args()
+    if args.mode == "compare":  # two result files of --tasks unseen: before, after
+        compare(*([r for r in map(json.loads, open(f)) if "task" in r] for f in args.extra))
+        return
     if args.mode == "summary":
         for path in args.extra:
             rows = [json.loads(l) for l in open(path)]

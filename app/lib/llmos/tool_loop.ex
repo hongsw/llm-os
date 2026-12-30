@@ -33,7 +33,9 @@ defmodule LlmOs.ToolLoop do
   A turn that calls a change tool (`Tools.changes_state?/1`) runs nothing and
   returns `{:approval, parked}` instead: the loop as it stands, to be
   continued by `resume/2` after an approval or ended by `deny/2`. Nothing
-  has changed then.
+  has changed then. A change call the person's words do not ask for is not
+  parked; when the machine has to answer for it, `{:refused, result, note}`
+  comes back (`set_aside/3`).
   """
   def run(messages, builtin, client_tools, backend, ctx \\ %{}) do
     tools = Tools.definitions(builtin) ++ client_tools
@@ -276,6 +278,9 @@ defmodule LlmOs.ToolLoop do
         {calls, replaced} = as_revert(calls, st)
         r = %{r | calls: calls}
         cond do
+          invented?(calls, st) ->
+            machine_answer(st, r, [])
+
           not Enum.all?(calls, fn {_, name, _} -> Tools.builtin?(name) end) ->
             done(assistant(r.content, calls), "tool_calls", r, st)
 
@@ -285,10 +290,19 @@ defmodule LlmOs.ToolLoop do
 
           true ->
             plan = for {id, name, args} <- calls, do: {id, name, args, plan(name, args, st[:words])}
+            {unasked, plan} = Enum.split_with(plan, &match?({_, _, _, {:unasked, _, _}}, &1))
+            r = %{r | calls: for({id, name, args, _} <- plan, do: {id, name, args})}
 
-            if Enum.any?(plan, &match?({_, _, _, {:change, _, _}}, &1)),
-              do: {:approval, %{loop: st, reply: r, plan: plan, replaced: replaced}},
-              else: loop(run_plan(st, r, plan, :none))
+            cond do
+              unasked != [] and (plan == [] or unclear?(unasked)) ->
+                set_aside(st, r, unasked)
+
+              Enum.any?(plan, &match?({_, _, _, {:change, _, _}}, &1)) ->
+                {:approval, %{loop: refused(st, unasked), reply: r, plan: plan, replaced: replaced}}
+
+              true ->
+                loop(run_plan(refused(st, unasked), r, plan, :none))
+            end
         end
 
       {:error, _, _, _} = e ->
@@ -332,11 +346,82 @@ defmodule LlmOs.ToolLoop do
     end
   end
 
-  # :read, {:change, args, summary} (needs a decision) or {:invalid, message}.
+  # Change calls the person's words do not ask for (`Tools.ground/2`), and
+  # nothing else in the turn. The model is asked once more as if it had not
+  # called: it does not see the refusal, because a small model told "nothing
+  # was changed" goes on to say that it was. If it calls again, or the
+  # number to set is what is unclear, the machine answers itself:
+  # `{:refused, result, note}`, `note` naming its words in `LlmOs.Lang`.
+  # Either way the call is in `executed`, refused.
+  defp set_aside(st, r, unasked) do
+    again? = Map.has_key?(st, :refused)
+    changed? = changed?(st)
+    st = %{refused(st, unasked) | usage: add_usage(st.usage, r.usage)}
+
+    if (again? or unclear?(unasked)) and not changed? do
+      machine_answer(st, %{r | usage: nil}, unasked)
+    else
+      loop(%{st | round: st.round + 1})
+    end
+  end
+
+  defp machine_answer(st, r, unasked) do
+    result = %{
+      message: %{"role" => "assistant", "content" => ""},
+      finish_reason: "stop",
+      usage: add_usage(st.usage, r.usage),
+      executed: st.executed,
+      extra: r[:extra] || %{},
+      by: :machine
+    }
+
+    # Words that do ask for something are not told that they do not.
+    unclear? = unclear?(unasked) or Tools.change_words?(st[:words])
+    {:refused, result, if(unclear?, do: "change_unclear", else: "change_not_asked")}
+  end
+
+  defp changed?(st), do: Enum.any?(st.executed, &(&1[:approval] == "approved" and &1.ok))
+
+  # Asked again without the change tools, a small model makes a tool up. That
+  # is nobody's to run, and the client would get a call instead of an answer.
+  defp invented?(calls, st) do
+    offered = for %{"function" => %{"name" => n}} <- st.tools, do: n
+
+    Map.has_key?(st, :refused) and not changed?(st) and
+      Enum.all?(calls, fn {_, name, _} -> name not in offered and not Tools.builtin?(name) end)
+  end
+
+  # The refused calls go on record, and their tools are not offered again in
+  # this request; if the words ask for no change at all, no change tool is.
+  defp refused(st, []), do: st
+
+  defp refused(st, unasked) do
+    names = for {_, name, _, _} <- unasked, do: name
+    none? = not Tools.change_words?(st[:words])
+
+    gone? = fn %{"function" => %{"name" => n}} ->
+      n in names or (none? and Tools.changes_state?(n))
+    end
+
+    records =
+      for {_, name, args, {:unasked, _, msg}} <- unasked,
+          do: %{round: st.round, name: name, arguments: args, ok: false, result: %{"error" => msg}}
+
+    st
+    |> Map.merge(%{tools: Enum.reject(st.tools, gone?), executed: st.executed ++ records})
+    |> Map.put(:refused, true)
+  end
+
+  defp unclear?(unasked), do: Enum.any?(unasked, &match?({_, _, _, {:unasked, :unclear, _}}, &1))
+
+  # :read, {:change, args, summary} (needs a decision), {:unasked, why,
+  # message} (the person's words do not ask for it) or {:invalid, message}.
   defp plan(name, args, words) do
     if Tools.changes_state?(name) do
       case Tools.prepare(name, args, words) do
         {:ok, a, summary} -> {:change, a, summary}
+        {:error, "not asked" <> _ = msg} -> {:unasked, :not_asked, msg}
+        {:error, "unclear number" <> _ = msg} -> {:unasked, :unclear, msg}
         {:error, msg} -> {:invalid, msg}
       end
     else
