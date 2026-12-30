@@ -18,6 +18,9 @@
 # APPS (a directory of app packages from scripts/build-app.sh, copied to
 # /opt/apps in the image; docs/apps/README.md. Apps can also come on the data
 # volume instead: scripts/mkmodel-volume.sh with APPS=),
+# SOUND (1: the sound process under /opt/sound, for test images only until
+# apps are isolated: docs/device-connections.ko.md section 12. It needs the
+# kernel of SOUND=1 scripts/build-linux-min.sh).
 # BEAM (a directory from `build.sh beam`, made from the same native/ and
 # builder/Dockerfile: used as it is instead of building the NIF again).
 set -euo pipefail
@@ -75,6 +78,18 @@ release() {
     mkdir -p "$BUILD/rootfs/opt/apps" && cp -a "$APPS"/. "$BUILD/rootfs/opt/apps/"
     echo "rootfs: + /opt/apps $(ls "$BUILD/rootfs/opt/apps" | tr '\n' ' ')$(du -sh "$BUILD/rootfs/opt/apps" | cut -f1)"
   fi
+  if [ "${SOUND:-}" = 1 ]; then sound; fi
+}
+
+# One static program, and the empty directory it locks itself in.
+sound() {
+  local out="$BUILD/rootfs/opt/sound"
+  mkdir -p "$out/empty"
+  docker run --rm -u "$(id -u):$(id -g)" -v "$(pwd)/native/llmos_sound:/sound:ro" -v "$(cd "$out" && pwd):/out" llmos-otp-cross \
+    clang --target=x86_64-alpine-linux-musl --sysroot=/sysroot -fuse-ld=lld -static -s -Os -Wall -Wextra -Werror \
+      -o /out/llmos_sound /sound/llmos_sound.c -lm
+  chmod 555 "$out/empty"
+  echo "rootfs: + /opt/sound $(stat -c %s "$out/llmos_sound") bytes"
 }
 
 initramfs() {

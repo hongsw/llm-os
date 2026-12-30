@@ -35,7 +35,7 @@ defmodule LlmOs.Devices do
   use GenServer
   require Logger
 
-  alias LlmOs.Devices.{Driver, Grants, Indicator}
+  alias LlmOs.Devices.{Alsa, Driver, Grants, Indicator}
 
   @kinds ["audio.input", "audio.output"]
   @max_devices 32
@@ -134,7 +134,8 @@ defmodule LlmOs.Devices do
 
   # ---------------------------------------------------------------- server
 
-  # `driver`: a `LlmOs.Devices.Driver`, or nil (no devices). `indicator`:
+  # `driver`: a `LlmOs.Devices.Driver`, or nil (no devices; an image without
+  # the sound process). `indicator`:
   # `fn device, app -> :ok | {:error, :indicator_unavailable} end`.
   @impl true
   def init(opts) do
@@ -143,7 +144,7 @@ defmodule LlmOs.Devices do
 
     {:ok,
      %{
-       driver: Keyword.get(opts, :driver, Application.get_env(:llmos, :device_driver)),
+       driver: Keyword.get(opts, :driver, Application.get_env(:llmos, :device_driver, Alsa.here())),
        indicator: Keyword.get(opts, :indicator, &Indicator.show/2),
        watcher: nil,
        # [%{"id", "kind", "name", "provider", "in_use_by"}], in the order they

@@ -23,6 +23,9 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - run: python3 scripts/judge-test.py
+      # The sound process: that it compiles. What it does needs a sound card
+      # (scripts/sound-test.py, in QEMU).
+      - run: cc -O2 -Wall -Wextra -Werror -o /dev/null native/llmos_sound/llmos_sound.c -lm
       # The judges of the smoke and E2E tests against broken answers (a second).
       - run: python3 scripts/vmtest_test.py
   # The C++ around llama.cpp (native/llama_shim), at the image's commit.

@@ -7,13 +7,17 @@
 # GRUB/UEFI can load directly. This is a comparison candidate only; the default
 # kernel stays Asterinas (docs/no-asterinas.md).
 #
-# Environment: LINUX_VERSION (default 6.18.68, longterm), JOBS (default 6).
+# Environment: LINUX_VERSION (default 6.18.68, longterm), JOBS (default 6),
+# SOUND=1 (adds builder/linux-min/sound.config; the kernel is then
+# vmlinuz-min-sound, KERNEL=linux-min-sound in scripts/run.sh).
 # Needs Docker and network access to cdn.kernel.org.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 BUILD=${1:-${BUILD:-build}}
 VER=${LINUX_VERSION:-6.18.68}
 JOBS=${JOBS:-6}
+FRAGMENTS=(builder/linux-min/llmos.config); OUT=vmlinuz-min
+if [ "${SOUND:-}" = 1 ]; then FRAGMENTS+=(builder/linux-min/sound.config); OUT=vmlinuz-min-sound; fi
 SRC=$BUILD/linux-min/linux-$VER
 mkdir -p "$BUILD/linux-min"
 if [ ! -d "$SRC" ]; then
@@ -21,7 +25,7 @@ if [ ! -d "$SRC" ]; then
     "https://cdn.kernel.org/pub/linux/kernel/v${VER%%.*}.x/linux-$VER.tar.xz"
   tar -C "$BUILD/linux-min" -xf "$BUILD/linux-min/linux-$VER.tar.xz"
 fi
-cp builder/linux-min/llmos.config "$SRC/llmos.config"
+cat "${FRAGMENTS[@]}" > "$SRC/llmos.config"
 docker image inspect llmos-kbuild >/dev/null 2>&1 || docker build -q -t llmos-kbuild - <<'EOF' >/dev/null
 FROM debian:trixie-slim
 RUN apt-get update && apt-get install -y --no-install-recommends \
@@ -35,11 +39,11 @@ docker run --rm -u "$(id -u):$(id -g)" -v "$(pwd)/$SRC:/src" -w /src llmos-kbuil
   make -s olddefconfig
   make -s -j$JOBS bzImage
 "
-cp "$SRC/arch/x86/boot/bzImage" "$BUILD/vmlinuz-min"
-cp "$SRC/.config" "$BUILD/vmlinuz-min.config"
-echo "linux $VER minimal" > "$BUILD/vmlinuz-min.version"
-# Report options from llmos.config that olddefconfig dropped (missing deps).
-grep -E '^CONFIG_[A-Z0-9_]+=y' builder/linux-min/llmos.config | while read -r l; do
-  grep -qx "$l" "$BUILD/vmlinuz-min.config" || echo "warning: not set: $l" >&2
+cp "$SRC/arch/x86/boot/bzImage" "$BUILD/$OUT"
+cp "$SRC/.config" "$BUILD/$OUT.config"
+echo "linux $VER minimal" > "$BUILD/$OUT.version"
+# Report options from the fragments that olddefconfig dropped (missing deps).
+grep -hE '^CONFIG_[A-Z0-9_]+=y' "${FRAGMENTS[@]}" | while read -r l; do
+  grep -qx "$l" "$BUILD/$OUT.config" || echo "warning: not set: $l" >&2
 done
-ls -l "$BUILD/vmlinuz-min"
+ls -l "$BUILD/$OUT"
