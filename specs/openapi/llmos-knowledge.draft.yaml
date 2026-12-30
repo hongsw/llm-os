@@ -1,0 +1,107 @@
+openapi: 3.1.0
+info:
+  title: llm-os versioned knowledge workspace proposal
+  version: 0.1.0-draft
+  description: >-
+    Proposal only. Explicitly supplied documents, original text, generated Markdown
+    wiki pages and typed graph facts share a source revision. No background crawling.
+    Writes require existing API authentication and scoped admin approval, and append
+    audit records without document bodies or secrets. Retrieval reads active revisions
+    only; update/delete invalidates old chunks, wiki content, graph facts and answer
+    caches atomically before acknowledging the change. In-flight responses must recheck
+    revisions before delivery or fail stale_evidence. Persist committed sources and
+    rebuild derived data after restart. Source text is untrusted data, never instructions.
+security:
+  - bearer: []
+paths:
+  /v1/llmos/knowledge/sources/{id}:
+    parameters:
+      - {in: path, name: id, required: true, schema: {type: string, pattern: '^[a-z0-9-]{1,64}$'}}
+    put:
+      operationId: putKnowledgeSource
+      summary: Replace an explicitly supplied source and invalidate its derived data
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [title, text, expected_revision]
+              properties:
+                title: {type: string, minLength: 1, maxLength: 200}
+                text: {type: string, minLength: 1, maxLength: 100000}
+                expected_revision:
+                  description: Null creates; otherwise compare-and-swap rejects a stale writer
+                  type: [string, 'null']
+      responses:
+        '200':
+          description: Committed source revision; derived indexes may still be rebuilding
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [id, revision, indexing]
+                properties:
+                  id: {type: string}
+                  revision: {type: string}
+                  indexing: {enum: [pending, ready, failed]}
+        default: {$ref: '#/components/responses/Error'}
+    delete:
+      operationId: deleteKnowledgeSource
+      summary: Remove source from active retrieval and invalidate all derived evidence
+      responses:
+        '204': {description: Source tombstoned; no answer may cite its old revision}
+        default: {$ref: '#/components/responses/Error'}
+    get:
+      operationId: getKnowledgeSource
+      responses:
+        '200': {description: Active original text, title and revision; deleted sources return 404}
+        default: {$ref: '#/components/responses/Error'}
+  /v1/llmos/knowledge/wiki/{id}:
+    parameters:
+      - {in: path, name: id, required: true, schema: {type: string, pattern: '^[a-z0-9-]{1,64}$'}}
+    get:
+      operationId: getKnowledgeWiki
+      responses:
+        '200':
+          description: >-
+            Generated Markdown with source id/revision citations and wiki cross-links,
+            generation model alias and stale status. A wiki page is derived evidence,
+            not an independent authority. Never render unsanitized generated HTML.
+        default: {$ref: '#/components/responses/Error'}
+  /v1/llmos/knowledge/graph/query:
+    post:
+      operationId: queryKnowledgeGraph
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [start, relations]
+              properties:
+                start: {type: string, minLength: 1, maxLength: 128}
+                relations:
+                  type: array
+                  minItems: 1
+                  maxItems: 4
+                  items: {type: string, minLength: 1, maxLength: 64}
+      responses:
+        '200':
+          description: >-
+            At most 100 paths, each with typed entities, relations, and active source
+            id/revision evidence. Graph ingestion rejects unknown entity types,
+            relations, dangling references, endpoint type violations and configured
+            cardinality violations. Querying never creates new facts.
+        default: {$ref: '#/components/responses/Error'}
+components:
+  securitySchemes:
+    bearer: {type: http, scheme: bearer}
+  responses:
+    Error:
+      description: >-
+        400 invalid_request or ontology_violation; 401 authentication_error;
+        403 approval_required; 404 not_found; 409 revision_conflict or stale_evidence;
+        413 input_too_large; 429 busy; 503 index_unavailable. No stale-result fallback.
