@@ -77,7 +77,7 @@ def check(ok, what):
 class Vm:
     def __init__(self, name, port, volume, *cmdline):
         self.name, self.port, self.buf = f"{NAME}-{name}", port, b""
-        env = dict(os.environ, MODEL_IMG=volume or "", LLMOS_QEMU_NAME=self.name, HTTP_PORT=str(port))
+        env = dict(os.environ, NO_KEY="1", MODEL_IMG=volume or "", LLMOS_QEMU_NAME=self.name, HTTP_PORT=str(port))
         self.p = subprocess.Popen([ROOT + "/scripts/run.sh", "llmos.admin_token=" + ADMIN, *cmdline], env=env,
                                   stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
         threading.Thread(target=self._read, daemon=True).start()

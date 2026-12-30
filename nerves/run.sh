@@ -11,6 +11,8 @@
 #   all       the four above
 # LLMOS_CMDLINE (default "llmos.selftest=1 llmos.memlog=500") is baked into
 # the firmware; Nerves' GRUB config has no place for per-boot arguments.
+# scripts/nerves-boot-test.py and nerves/virtualbox.ps1 use the API without a
+# key: add llmos.api_key_auto=0 for them.
 # LLMOS_KARGS (default empty) is appended to the kernel command line: the
 # system's fwup.conf and grub.cfg are copied into the project with that one
 # change (VirtualBox uses "isolcpus=1", docs/base-nerves.md).

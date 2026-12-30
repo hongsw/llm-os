@@ -28,7 +28,9 @@ defmodule LlmOs.ApiKeyTest do
 
     sources(data, "cpu-rdrand", "absent")
     Application.put_env(:llmos, :key_screen, fn text -> send(test, {:screen, text}) && :ok end)
-    cmdline(ctx[:cmdline] || "llmos.api_key_auto=1")
+    # What a machine has when nobody said anything about a key.
+    Application.delete_env(:llmos, :api_key_auto)
+    cmdline(ctx[:cmdline] || "")
 
     unless ctx[:no_disk] do
       System.put_env("UNIAPP_DATA", data)
@@ -43,6 +45,7 @@ defmodule LlmOs.ApiKeyTest do
       File.chmod(Path.join(data, "llmos"), 0o755)
       for k <- [:random_sources, :key_screen, :state_dir], do: Application.delete_env(:llmos, k)
       for v <- ["KERNEL_CMDLINE", "UNIAPP_DATA"], do: System.delete_env(v)
+      Application.put_env(:llmos, :api_key_auto, "0")
       LlmOs.Setup.reload()
       restart()
       File.rm_rf!(data)
@@ -131,7 +134,7 @@ defmodule LlmOs.ApiKeyTest do
     File.write!(c.kept, "from-the-file\n")
     boot()
     assert ApiKey.required() == {:key, "from-the-file"}
-    cmdline("llmos.api_key_auto=1 llmos.api_key=from-the-line")
+    cmdline("llmos.api_key=from-the-line")
     out = boot()
     assert ApiKey.required() == {:key, "from-the-line"}
     refute out =~ "from-the-line"
@@ -180,18 +183,40 @@ defmodule LlmOs.ApiKeyTest do
     assert ApiKey.replace() == {:error, :persistence_degraded}
   end
 
-  @tag cmdline: ""
-  test "without llmos.api_key_auto=1 nothing is new", c do
-    assert boot() == ""
+  @tag cmdline: "llmos.api_key_auto=0"
+  test "llmos.api_key_auto=0 leaves the machine open, and it says so", c do
+    out = boot()
+    assert out =~ "NONE"
+    assert out =~ "WARNING"
     assert ApiKey.info() == nil
     assert ApiKey.reveal() == nil
     assert ApiKey.required() == :open
     refute File.exists?(c.kept)
     assert ApiKey.replace() == {:error, :not_auto}
     assert get("/v1/llmos/tools").status == 200
-    cmdline("llmos.api_key=sekret")
-    assert get("/v1/llmos/tools").status == 401
-    assert get("/v1/llmos/tools", "sekret").status == 200
+    # With a key it is not open, and there is nothing to warn of.
+    for {line, file} <- [{"llmos.api_key=sekret", nil}, {"", "sekret\n"}] do
+      cmdline("llmos.api_key_auto=0 " <> line)
+      if file, do: File.write!(c.kept, file)
+      assert boot() == ""
+      assert get("/v1/llmos/tools").status == 401
+      assert get("/v1/llmos/tools", "sekret").status == 200
+    end
+  end
+
+  test "only 0 and off open the machine" do
+    for {line, auto} <- [
+          {"", true},
+          {"llmos.api_key_auto", true},
+          {"llmos.api_key_auto=", true},
+          {"llmos.api_key_auto=1", true},
+          {"llmos.api_key_auto=no", true},
+          {"llmos.api_key_auto=0", false},
+          {"llmos.api_key_auto=off", false}
+        ] do
+      cmdline(line)
+      assert ApiKey.auto?() == auto, line
+    end
   end
 
   test "a part that starts again keeps the key; settle decides once" do
@@ -475,7 +500,7 @@ defmodule LlmOs.ApiKeyTest do
       )
 
     {:ok, {_, port}} = ThousandIsland.listener_info(up)
-    cmdline("llmos.api_key_auto=1 llmos.upstream=http://127.0.0.1:#{port}/v1 llmos.upstream_model=m")
+    cmdline("llmos.upstream=http://127.0.0.1:#{port}/v1 llmos.upstream_model=m")
     boot()
     old = ApiKey.reveal()
 
@@ -498,13 +523,13 @@ defmodule LlmOs.ApiKeyTest do
   end
 
   test "/key new with a key from the command line, and /key without auto" do
-    cmdline("llmos.api_key_auto=1 llmos.api_key=from-the-line")
+    cmdline("llmos.api_key=from-the-line")
     boot()
     chat = %{Console.new("ko") | stage: :chat}
     {st, out} = type(chat, ["/key new"])
     assert st.stage == :chat
     assert out =~ "커널 명령줄"
-    cmdline("")
+    cmdline("llmos.api_key_auto=0")
     {st, out} = type(chat, ["/key", "/key new"])
     assert st.stage == :chat
     refute out =~ "API 키 보기"
@@ -515,7 +540,8 @@ defmodule LlmOs.ApiKeyTest do
     Application.delete_env(:llmos, :key_screen)
     out = boot()
     assert out =~ "NO SCREEN"
-    assert out =~ "API_KEY="
+    assert out =~ "llmos/api_key on the data disk"
+    assert out =~ "llmos.api_key="
     refute out =~ ApiKey.reveal()
     {st, out} = type(%{Console.new("en") | stage: :chat}, ["/key"])
     assert st.stage == :chat
@@ -525,7 +551,7 @@ defmodule LlmOs.ApiKeyTest do
 
   test "llmos.api_key_show=1 shows a key read from the disk" do
     boot()
-    cmdline("llmos.api_key_auto=1 llmos.api_key_show=1")
+    cmdline("llmos.api_key_show=1")
     boot()
     assert ApiKey.info().source == :file
     assert ApiKey.show_at_boot?()

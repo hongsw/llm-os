@@ -67,6 +67,7 @@ defmodule LlmOs.Router do
 
   plug(:match)
   plug(:api_key)
+  plug(:own_pages)
   plug(:dispatch)
 
   get "/" do
@@ -1242,8 +1243,8 @@ defmodule LlmOs.Router do
 
   # ---------------------------------------------------------------- helpers
 
-  # Which key, and whether there is one: LlmOs.ApiKey. The image ships without
-  # any, so local QEMU use remains open by default.
+  # Which key, and whether there is one: LlmOs.ApiKey. A machine that
+  # was given none makes its own; llmos.api_key_auto=0 leaves it open.
   # The local listeners are not the network: who asks there is known by its
   # own token (LlmOs.Display.Local). `llmos_local` alone is the machine itself
   # (LlmOs.Task.Judge).
@@ -1280,6 +1281,40 @@ defmodule LlmOs.Router do
       :open ->
         conn
     end
+  end
+
+  # On a machine without a key, a page of another site open in somebody's
+  # browser is no reason to act. With a key it cannot send the key, so
+  # nothing is looked at: behind a proxy the Host is not always the page's.
+  # Programs that are not browsers send neither header.
+  defp own_pages(%{private: %{llmos_caller: _}} = conn, _opts), do: conn
+  defp own_pages(%{private: %{llmos_local: true}} = conn, _opts), do: conn
+  defp own_pages(%{method: m} = conn, _opts) when m in ["GET", "HEAD", "OPTIONS"], do: conn
+
+  defp own_pages(%{request_path: "/v1/" <> _} = conn, _opts) do
+    if LlmOs.ApiKey.required() == :open and other_site?(conn) do
+      conn
+      |> error(403, "requests from the pages of other sites are not taken", "permission_error", "cross_origin")
+      |> halt()
+    else
+      conn
+    end
+  end
+
+  defp own_pages(conn, _opts), do: conn
+
+  # Browsers send Sec-Fetch-Site only over HTTPS and to localhost.
+  defp other_site?(conn) do
+    case {get_req_header(conn, "sec-fetch-site"), get_req_header(conn, "origin")} do
+      {[site], _} -> site not in ["same-origin", "none"]
+      {_, []} -> false
+      {_, [origin]} -> String.downcase(origin) not in own_origins(conn)
+      _ -> true
+    end
+  end
+
+  defp own_origins(conn) do
+    for host <- get_req_header(conn, "host"), scheme <- ["http://", "https://"], do: scheme <> String.downcase(host)
   end
 
   defp local?(conn), do: conn.private[:llmos_local] == true

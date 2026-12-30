@@ -34,7 +34,7 @@
 | 감사 로그 | 기록과 해시 사슬은 **host가 강제.** 파일을 직접 고치는 앱은 못 막는다 | [persistence](persistence.ko.md) |
 | 업스트림 키 | API 응답에 값이 나오지 않는다. 파일은 0600이지만 앱도 같은 사용자다 | [`setup.ex`](../app/lib/llmos/setup.ex), [앱 4장](apps/README.md#4-권한-경계) |
 | 관리 토큰 | 서명 방식이면 기계에 공개 키만 있다. 전환 기간의 공유 비밀은 기계에 있다 | [`admin_token.ex`](../app/lib/llmos/admin_token.ex) |
-| 네트워크의 API 키 | 키가 있으면 **host가 강제.** 없으면 열려 있다. 모든 주소에서 HTTP로 듣는다 | [`router.ex`](../app/lib/llmos/router.ex)의 `api_key`, [`application.ex`](../app/lib/llmos/application.ex) |
+| 네트워크의 API 키 | **host가 강제.** 키를 받지 못한 기계는 스스로 만든다. `llmos.api_key_auto=0`을 적은 기계만 열려 있다([first-boot-key 13절](first-boot-key.ko.md#13-기본값으로-바꾸기-2026-12-28)). 모든 주소에서 HTTP로 듣는다 | [`router.ex`](../app/lib/llmos/router.ex)의 `api_key`, [`application.ex`](../app/lib/llmos/application.ex) |
 | 앱 경로의 네트워크 공개 | **host가 강제.** `expose: true`만 | [`mount.ex`](../app/lib/llmos/apps/mount.ex) |
 | `otp` 앱의 격리 | **없다.** 같은 VM | [`apps.ex`](../app/lib/llmos/apps.ex)의 `start_otp` |
 | `exec` 앱의 격리 | **프로세스가 나뉜 것뿐.** 같은 사용자, 한도 없음 | [`apps.ex`](../app/lib/llmos/apps.ex)의 `start_exec` |
@@ -125,7 +125,8 @@ flowchart LR
 ### 3.5 장치와 비밀
 
 - `/dev/snd`의 주인은 소리 프로세스 전용 사용자다. 앱의 `/dev`에는 없다. 소리 프로세스도 네트워크가 없고 키를 읽지 못한다. `/dev/input`, 화면, 디스크 장치도 앱에 보이지 않는다.
-- `/data/llmos`는 디렉터리째 root만 연다(0700).
+- `/data/llmos`는 디렉터리째 root만 연다(0700). **구현했다.** 부팅할 때마다 앱보다 먼저 닫고, 전에 열려 있던 것도 닫는다.
+- `beam.smp`의 크래시 덤프는 남기지 않는다. 프로세스 메모리가 통째로 들어가기 때문이다. 필요하면 `llmos.crash_dump=1`로 `/data/llmos` 안에만 남긴다. **구현했다.**
 - **앱은 기계의 키와 관리 토큰을 어떤 길로도 얻지 못한다.** 파일만이 아니라 앱에 전해지는 모든 것에 적용한다. 앱을 쓰는 기계는 비밀을 부팅 명령줄로 받지 않는다.
 - 관리 토큰은 서명 방식만 받도록 옮긴다(`llmos.admin_auth=signed`). 그러면 기계에서 새어 나갈 관리 비밀이 없다.
 - 모델의 문맥에는 지금처럼 키를 넣지 않는다.

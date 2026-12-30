@@ -77,7 +77,7 @@ def chat():
 
 def boot(volume, n):
     name = "llmos-tz-test-" + PORT
-    env = dict(os.environ, MODEL_IMG=volume, LLMOS_QEMU_NAME=name)
+    env = dict(os.environ, NO_KEY="1", MODEL_IMG=volume, LLMOS_QEMU_NAME=name)
     vm = subprocess.Popen([ROOT + "/scripts/run.sh", "llmos.upstream=http://10.0.2.2:%d/v1" % UP_PORT,
                            "llmos.upstream_model=stub"],
                           env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
