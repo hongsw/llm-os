@@ -1,8 +1,9 @@
 #!/usr/bin/env bash
-# build.sh [images|release|initramfs|kernel-linux|kernel-asterinas|all]
+# build.sh [images|beam|release|initramfs|kernel-linux|kernel-asterinas|all]
 #
 # Builds the llm-os image on an x86-64 Linux host with Docker (buildx).
 #   images            the two upstream base stages (slow once: ~15 min cold)
+#   beam              NIF + relinked beam.smp only                -> build/beam
 #   release           NIF + relinked beam.smp + mix release  -> build/out, build/rootfs
 #   initramfs         build/initramfs.cpio.gz
 #   kernel-linux      stock Linux reference kernel            -> build/vmlinux-m0
@@ -16,7 +17,12 @@
 # llmos.ui=console; UI=none leaves it out and the text console is the screen),
 # APPS (a directory of app packages from scripts/build-app.sh, copied to
 # /opt/apps in the image; docs/apps/README.md. Apps can also come on the data
-# volume instead: scripts/mkmodel-volume.sh with APPS=).
+# volume instead: scripts/mkmodel-volume.sh with APPS=),
+# SOUND (1: the sound process under /opt/sound, for test images only until
+# apps are isolated: docs/device-connections.ko.md section 12. It needs the
+# kernel of SOUND=1 scripts/build-linux-min.sh).
+# BEAM (a directory from `build.sh beam`, made from the same native/ and
+# builder/Dockerfile: used as it is instead of building the NIF again).
 set -euo pipefail
 cd "$(dirname "$0")/.."
 UP=upstream/elixir_unikernel
@@ -40,10 +46,25 @@ images() {
   done
 }
 
+beam() {
+  docker image inspect llmos-otp-cross >/dev/null 2>&1 || images
+  rm -rf "$BUILD/beam"; mkdir -p "$BUILD"
+  docker buildx build --target beam --output "type=local,dest=$BUILD/beam" \
+    --build-arg NIF_FEATURES="$NIF_FEATURES" --build-arg NIF_TARGET_CPU="$NIF_TARGET_CPU" \
+    --build-arg JOBS="$JOBS" -f builder/Dockerfile .
+}
+
 release() {
-  docker image inspect llmos-otp-cross llmos-elixir >/dev/null 2>&1 || images
+  local need=(llmos-otp-cross llmos-elixir) ctx=()
+  if [ -n "${BEAM:-}" ]; then
+    [ -s "$BEAM/beam.smp" ] || { echo "BEAM=$BEAM has no beam.smp" >&2; exit 1; }
+    need=(llmos-elixir)
+    # buildx looks up every base image of the Dockerfile, used or not.
+    ctx=(--build-context "beam=$BEAM" --build-arg OTP_CROSS_IMAGE=scratch)
+  fi
+  docker image inspect "${need[@]}" >/dev/null 2>&1 || images
   rm -rf "$BUILD/out" "$BUILD/rootfs"; mkdir -p "$BUILD"
-  docker buildx build --target out --output "type=local,dest=$BUILD/out" \
+  docker buildx build --target out --output "type=local,dest=$BUILD/out" ${ctx[@]+"${ctx[@]}"} \
     --build-arg NIF_FEATURES="$NIF_FEATURES" --build-arg NIF_TARGET_CPU="$NIF_TARGET_CPU" \
     --build-arg JOBS="$JOBS" -f builder/Dockerfile .
   "$UP/scripts/assemble-rootfs.sh" "$BUILD/out" "$BUILD/rootfs"
@@ -58,6 +79,18 @@ release() {
     mkdir -p "$BUILD/rootfs/opt/apps" && cp -a "$APPS"/. "$BUILD/rootfs/opt/apps/"
     echo "rootfs: + /opt/apps $(ls "$BUILD/rootfs/opt/apps" | tr '\n' ' ')$(du -sh "$BUILD/rootfs/opt/apps" | cut -f1)"
   fi
+  if [ "${SOUND:-}" = 1 ]; then sound; fi
+}
+
+# One static program, and the empty directory it locks itself in.
+sound() {
+  local out="$BUILD/rootfs/opt/sound"
+  mkdir -p "$out/empty"
+  docker run --rm -u "$(id -u):$(id -g)" -v "$(pwd)/native/llmos_sound:/sound:ro" -v "$(cd "$out" && pwd):/out" llmos-otp-cross \
+    clang --target=x86_64-alpine-linux-musl --sysroot=/sysroot -fuse-ld=lld -static -s -Os -Wall -Wextra -Werror \
+      -o /out/llmos_sound /sound/llmos_sound.c -lm
+  chmod 555 "$out/empty"
+  echo "rootfs: + /opt/sound $(stat -c %s "$out/llmos_sound") bytes"
 }
 
 initramfs() {
@@ -76,6 +109,7 @@ kernel_asterinas() {
 
 case "${1:-all}" in
   images) images ;;
+  beam) beam ;;
   release) release ;;
   initramfs) release; initramfs ;;
   kernel-linux) kernel_linux ;;

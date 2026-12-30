@@ -20,6 +20,7 @@ NAME=$1; TIMEOUT=$2; STOP=$3; shift 3
 LOG=$LOGS/$NAME.log; : > "$LOG"
 stop_vm "$NAME"
 export LLMOS_QEMU_NAME=llmos-qemu-$NAME
+[ -n "${API_KEY:-}" ] || export NO_KEY=1  # its callers use the API without a key, on 127.0.0.1
 # setsid: its own process group, so a host QEMU can be killed as a group.
 # The sleep keeps QEMU's stdin open (EOF on the serial console confuses IEx).
 setsid sh -c 'sleep 100000 | scripts/run.sh "$@" 2>&1 | perl -MTime::HiRes=time -ne '\''BEGIN{$t=time;$|=1} s/\e\[[0-9;?]*[A-Za-z]//g; s/\r//g; printf "%8.3f %s", time-$t, $_'\''' _ "$@" > "$LOG" 2>/dev/null </dev/null &

@@ -1,6 +1,6 @@
-# 보안 레이어 계약 (2026-12-28, 2·3단계 구현)
+# 보안 레이어 계약 (2026-12-28, 1·2·3단계 구현)
 
-**6절의 2단계(비밀 정리)와 3단계(가두기)만 구현했다.** 나머지에서 "한다"고 적은 것은 아직 없다. 지금 있는 것은 2절에 적었다. [장치 권한](device-connections.ko.md)은 믿는 앱의 실수만 막고 나쁜 앱은 막지 못한다. 앱이 격리되지 않기 때문이다. 여기서는 그 경계를 실제로 강제하는 층을 정한다.
+**6절의 1단계(앱 토큰과 로컬 API 권한), 2단계(비밀 정리), 3단계(가두기)만 구현했다.** 나머지에서 "한다"고 적은 것은 아직 없다. 지금 있는 것은 2절에 적었다. [장치 권한](device-connections.ko.md)은 믿는 앱의 실수만 막고 나쁜 앱은 막지 못한다. 가두지 않은 앱은 격리되지 않기 때문이다. 여기서는 그 경계를 실제로 강제하는 층을 정한다.
 
 핵심은 넷이다.
 
@@ -32,14 +32,14 @@
 | 모델이 부를 수 있는 도구 | **host가 강제.** 표에 있는 다섯 개만 | [`tools.ex`](../app/lib/llmos/tools.ex), [도구 표](../app/priv/schemas/llmos-tools.v1.json) |
 | 바꾸는 도구의 승인 | **host가 강제.** 관리 토큰 승인 뒤에만 실행. 클라이언트가 지어낸 도구 결과는 믿지 않는다 | [`tool_loop.ex`](../app/lib/llmos/tool_loop.ex), [`router.ex`](../app/lib/llmos/router.ex)의 `admin_ok` |
 | 감사 로그 | 기록과 해시 사슬은 **host가 강제.** 파일을 직접 고치는 앱은 못 막는다 | [persistence](persistence.ko.md) |
-| 업스트림 키 | API 응답에 값이 나오지 않는다. 파일은 0600이지만 앱도 같은 사용자다 | [`setup.ex`](../app/lib/llmos/setup.ex), [앱 4장](apps/README.md#4-권한-경계) |
+| 업스트림 키 | API 응답에 값이 나오지 않는다. 파일은 0600이고 가둔 앱에는 보이지 않는다. 가두지 않은 앱은 root라 읽는다 | [`setup.ex`](../app/lib/llmos/setup.ex), [앱 4장](apps/README.md#4-권한-경계) |
 | 관리 토큰 | 서명 방식이면 기계에 공개 키만 있다. 전환 기간의 공유 비밀은 기계에 있다 | [`admin_token.ex`](../app/lib/llmos/admin_token.ex) |
-| 네트워크의 API 키 | 키가 있으면 **host가 강제.** 없으면 열려 있다. 모든 주소에서 HTTP로 듣는다 | [`router.ex`](../app/lib/llmos/router.ex)의 `api_key`, [`application.ex`](../app/lib/llmos/application.ex) |
+| 네트워크의 API 키 | **host가 강제.** 키를 받지 못한 기계는 스스로 만든다. `llmos.api_key_auto=0`을 적은 기계만 열려 있다([first-boot-key 13절](first-boot-key.ko.md#13-기본값으로-바꾸기-2026-12-28)). 모든 주소에서 HTTP로 듣는다 | [`router.ex`](../app/lib/llmos/router.ex)의 `api_key`, [`application.ex`](../app/lib/llmos/application.ex) |
 | 앱 경로의 네트워크 공개 | **host가 강제.** `expose: true`만 | [`mount.ex`](../app/lib/llmos/apps/mount.ex) |
 | `otp` 앱의 격리 | **없다.** 같은 VM. 데이터 디스크의 것은 사람이 허락해야 뜬다 | [`apps.ex`](../app/lib/llmos/apps.ex)의 `start_otp` |
 | `exec` 앱의 격리 | linux-min에서 **커널이 강제.** 다른 커널에서는 기계 앞의 사람이 허락해야 뜨고, 그때는 프로세스가 나뉜 것뿐이다 | [`confine.c`](../native/confine/confine.c), [`confine.ex`](../app/lib/llmos/apps/confine.ex), [`confine-test.py`](../scripts/confine-test.py) |
-| 로컬 API에서 앱과 홈 화면 구별 | **없다** | [`display.ex`](../app/lib/llmos/display.ex)의 `LlmOs.Display.Local` |
-| 장치 권한, 앱 토큰 | **문서에만 있다** | [device-connections](device-connections.ko.md) |
+| 로컬 API에서 앱과 홈 화면 구별 | **host가 강제.** 토큰이 없으면 401, 앱은 3.3의 것만. 가두지 않은 앱이 남의 토큰을 훔치는 것은 못 막는다 | [`display.ex`](../app/lib/llmos/display.ex)의 `LlmOs.Display.Local`, [`access.ex`](../app/lib/llmos/apps/access.ex) |
+| 장치 권한 | API로는 **host가 강제.** 가둔 앱에는 장치 파일이 없다. 가두지 않은 앱이 직접 여는 것은 못 막는다(기본 이미지에는 소리 장치가 없다) | [device-connections 11절](device-connections.ko.md#11-1단계-구현-2026-12-28) |
 | MCP 연결 | 없다. 규칙만 있다 | [LAYERS 3절](LAYERS.md#3-mcp는-어느-레이어인가) |
 
 모델 쪽 경계는 이미 코드가 지킨다. **비어 있는 것은 앱 쪽이다.**
@@ -63,7 +63,7 @@ flowchart LR
     end
     H["홈 화면"] --> B
     A -- "Unix 소켓 + 앱 토큰" --> B["beam.smp<br/>신원 · 허락 · 승인 · 감사"]
-    B <-- 파이프 --> S["소리 프로세스<br/>/dev/snd의 주인"]
+    B <-- 파이프 --> S["소리 프로세스<br/>/dev/snd를 여는 유일한 곳"]
     A -. "network 허락이 있을 때만" .-> N["네트워크"]
     O["otp 앱"] --- B
 ```
@@ -105,12 +105,21 @@ flowchart LR
 
 ### 3.3 신원과 로컬 API
 
-앱 토큰은 [장치 계약](device-connections.ko.md)의 `LLMOS_APP_TOKEN` 하나를 쓴다. 부팅마다 새로 만들고 메모리에만 둔다.
+앱 토큰은 [장치 계약](device-connections.ko.md)의 `LLMOS_APP_TOKEN` 하나를 쓴다. 부팅마다 새로 만들고 메모리에만 둔다(구현은 시작할 때마다 새로 만들고, 끝나면 버린다).
 
 - **토큰을 빼도 권한이 늘지 않는다.** 로컬 요청에 토큰이 없으면 `/healthz` 말고는 401이다. 홈 화면도 자기 토큰(`home`)을 쓴다. `OPENAI_API_KEY`에도 같은 토큰을 넣어, 지금 SDK를 쓰는 앱은 고치지 않아도 된다.
 - 앱이 할 수 있는 것은 대화, 상태와 목록 읽기, 자기 장치 쓰기, **자기** 허락 거두기다. 설정, 승인, 작업 제출과 판정, 화면 전환은 홈 화면이나 관리 토큰만 한다.
 - 가둔 앱에는 앱마다 다른 소켓을 준다. 파일 주인이 그 앱이라 다른 앱은 열 수 없다.
 - 네트워크 허락이 없는 앱에는 `127.0.0.1:8081`이 없다. `LLMOS_API_URL`과 `OPENAI_BASE_URL`을 주지 않고 Unix 소켓만 준다. TCP만 되는 앱이 많으면 실행기에 작은 중계를 더한다.
+
+**구현(2026-12-28).** 앞의 두 항목이다. 뒤의 둘은 실행기(6절의 3)와 함께 온다. 위에 적지 않은 것은 이렇게 정했다.
+
+- 앱은 승인을 **거절**하는 데도 관리 토큰이 필요하다. 네트워크에서는 지금처럼 필요 없다.
+- `hand_in`(작업을 다 했다고 내기)과 화면 전환은 앱에 막혀 있고 관리 토큰으로도 열리지 않는다. 앱 화면은 자기 프로세스를 끝내서 홈으로 돌아간다.
+- 다른 앱의 `/apps/<id>/`는 `expose`된 것만 보인다. 네트워크에서 볼 때와 같다.
+- 이름을 적어 두지 않은 바꾸는 경로는 앱에 막힌다. 새 경로를 만들면 앱에 열지 따로 정해야 한다.
+- 토큰은 들머리에서 확인하고 떼어 낸다. 요청을 넘겨받는 앱에는 가지 않는다.
+- 앱의 서버와 화면은 프로세스가 다르므로 토큰도 하나씩이고, 앱 id는 같다.
 
 ### 3.4 네트워크
 
@@ -122,7 +131,7 @@ flowchart LR
 
 ### 3.5 장치와 비밀
 
-- `/dev/snd`의 주인은 소리 프로세스 전용 사용자다. 앱의 `/dev`에는 없다. 소리 프로세스도 네트워크가 없고 키를 읽지 못한다. `/dev/input`, 화면, 디스크 장치도 앱에 보이지 않는다.
+- `/dev/snd`의 주인은 root 그대로 둔다(주인 결정 2026-12-30). 소리 프로세스가 root로 장치 하나를 열고, 소리를 다루기 전에 전용 사용자로 내려간다([device-connections 12절](device-connections.ko.md#12-2단계-구현-2026-12-28)). 앱의 `/dev`에는 없다. 소리 프로세스도 네트워크가 없고 키를 읽지 못한다. `/dev/input`, 화면, 디스크 장치도 앱에 보이지 않는다.
 - `/data/llmos`는 디렉터리째 root만 연다(0700). **구현했다.** 부팅할 때마다 앱보다 먼저 닫고, 전에 열려 있던 것도 닫는다.
 - `beam.smp`의 크래시 덤프는 남기지 않는다. 프로세스 메모리가 통째로 들어가기 때문이다. 필요하면 `llmos.crash_dump=1`로 `/data/llmos` 안에만 남긴다. **구현했다.**
 - **앱은 기계의 키와 관리 토큰을 어떤 길로도 얻지 못한다.** 파일만이 아니라 앱에 전해지는 모든 것에 적용한다. 앱을 쓰는 기계는 비밀을 부팅 명령줄로 받지 않는다.
@@ -273,7 +282,6 @@ linux-min에 켤 것은 `NAMESPACES`, `PID_NS`, `NET_NS`, `CGROUPS`, `CGROUP_PID
 - 3단계는 QEMU(TCG)에서만 시험했다. 실물 PC와 KVM, VirtualBox에서는 돌리지 않았다. riscv64 이미지에는 실행기가 없어 `exec` 앱이 허락 없이는 뜨지 않는다.
 - 이미지(`/opt/apps`)의 `exec` 앱은 가둘 수 없는 커널에서 허락을 묻지 않고 `none`으로 뜬다. 3.2절대로다.
 - 거둔 `unconfined` 앱이 정말 끝났는지는 확인하지 못한다. 화면은 다시 켜라고 말한다.
-- **1단계 전이라, 가둔 앱도 로컬 API로는 홈 화면과 같은 일을 할 수 있다.** 3단계만으로는 나쁜 앱을 막지 못한다.
 - Asterinas의 사용자 권한과 마운트 네임스페이스는 코드만 읽었다. 실제로 막히는지 시험하지 않았다. "찾지 못했다"는 없다는 증명이 아니다.
 - 기존 앱이 네트워크와 TCP API 없이 얼마나 도는지, 어떤 시스템 콜을 쓰는지.
 - 화면 프로세스를 가두는 방법. 화면과 입력 장치를 직접 열기 때문에 따로 설계한다.

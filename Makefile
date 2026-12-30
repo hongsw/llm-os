@@ -4,7 +4,7 @@
 BUILD ?= build
 
 .DEFAULT_GOAL := help
-.PHONY: help all release initramfs kernel-linux kernel-asterinas model model-volume model-7b model-volume-7b run run-7b run-linux iex clean
+.PHONY: help all release initramfs kernel-linux kernel-asterinas model model-volume model-7b model-volume-7b run run-7b run-linux iex smoke e2e clean
 
 ## help:              list targets
 help:
@@ -61,6 +61,14 @@ run-linux:
 ## iex:               boot on Asterinas into IEx
 iex:
 	MODE=iex scripts/run.sh
+
+## smoke:             does the image boot, and is its core alive? both kernels (docs/testing.ko.md)
+smoke:
+	scripts/smoke-test.py $(ARGS)
+
+## e2e:               first boot, chat, approval, power cut, as a person does it; both kernels
+e2e:
+	scripts/e2e-test.py $(ARGS)
 
 ## clean:             remove build/
 clean:

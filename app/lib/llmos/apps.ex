@@ -31,9 +31,9 @@ defmodule LlmOs.Apps do
   Every app reaches the machine through the same HTTP API as the home screen
   (`LlmOs.Router`), on `/tmp/llmos.sock` or `http://127.0.0.1:<llmos.app_port>`.
 
-  Each start of an app makes a new random token for it (`LLMOS_APP_TOKEN`),
-  which says who is asking where the API needs to know (`token_owner/1`,
-  `LlmOs.Devices`). Only its SHA-256 is kept, and only while the app runs.
+  Each start of an app makes a new random token for it, `LLMOS_APP_TOKEN`
+  (`LlmOs.AppToken`). Without one the local listeners answer nobody, and with
+  it an app gets no more than an app may (`LlmOs.Apps.Access`).
 
   What cannot be shut in reaches everything on the machine: an `otp` app, an
   app's screen, an `exec` app that asks for `unconfined`, and any `exec` app on
@@ -45,13 +45,13 @@ defmodule LlmOs.Apps do
   use GenServer
   require Logger
 
+  alias LlmOs.AppToken
   alias LlmOs.Apps.{Confine, Manifest}
 
   @image_root "/opt/apps"
   @sockets "/tmp/apps"
   @exec_restart_ms 3_000
   @exec_max_failures 5
-  @token_prefix "llmosapp_"
   @needs_person "runs only unconfined, and nobody has allowed that yet"
 
   # ------------------------------------------------------------- discovery
@@ -130,20 +130,6 @@ defmodule LlmOs.Apps do
   end
 
   @doc """
-  The id of the running app that was started with `token`, or nil. Read from
-  a table, not asked of this server, which may be busy starting an app that
-  asks.
-  """
-  def token_owner(token) when is_binary(token) do
-    case :ets.lookup(__MODULE__, {:token, sha(token)}) do
-      [{_, id}] -> id
-      [] -> nil
-    end
-  rescue
-    ArgumentError -> nil
-  end
-
-  @doc """
   `[{id, permissions}]`: what each app of this boot asks for, in their order:
   its manifest's, with `unconfined` when it cannot run otherwise and without it
   when it need not ask (an app of the image).
@@ -160,23 +146,9 @@ defmodule LlmOs.Apps do
   @doc "A person allowed an app to run unconfined, or took it back (`LlmOs.Devices`)."
   def unconfined_changed(id, granted), do: GenServer.cast(__MODULE__, {:unconfined, id, granted})
 
-  @doc "`text` without any app token in it: for what goes to a log or an answer."
-  def redact(text), do: String.replace(text, ~r/#{@token_prefix}[A-Za-z0-9_-]*/, @token_prefix <> "...")
-
-  defp sha(token), do: :crypto.hash(:sha256, token)
-
-  defp new_token(id) do
-    drop_token(id)
-    token = @token_prefix <> Base.url_encode64(:crypto.strong_rand_bytes(32), padding: false)
-    :ets.insert(__MODULE__, {{:token, sha(token)}, id})
-    token
-  end
-
-  defp drop_token(id), do: :ets.match_delete(__MODULE__, {{:token, :_}, id})
-
   # Its token is no longer good, and what it was using is closed.
   defp ended(id) do
-    drop_token(id)
+    AppToken.drop(id)
     LlmOs.Devices.app_gone(id)
   end
 
@@ -190,10 +162,12 @@ defmodule LlmOs.Apps do
       "LLMOS_APP_SOCKET" => socket(id),
       "LLMOS_API_SOCKET" => LlmOs.Display.socket(),
       "LLMOS_API_URL" => "http://127.0.0.1:#{app_port()}",
-      "OPENAI_BASE_URL" => "http://127.0.0.1:#{app_port()}/v1",
-      "OPENAI_API_KEY" => "llm-os-local"
+      "OPENAI_BASE_URL" => "http://127.0.0.1:#{app_port()}/v1"
     }
   end
+
+  # Also under the name an OpenAI SDK sends as the bearer.
+  defp token_env(token), do: %{"LLMOS_APP_TOKEN" => token, "OPENAI_API_KEY" => token}
 
   @doc """
   `env` for `Port.open/2` such that the program gets these variables and no
@@ -230,6 +204,8 @@ defmodule LlmOs.Apps do
 
     for {dir, msg} <- bad, do: LlmOs.System.say("app_skipped", [dir, msg])
 
+    # Those of an `LlmOs.Apps` that crashed: its apps are started again.
+    AppToken.drop_servers()
     :ets.new(__MODULE__, [:named_table, :protected, :set, read_concurrency: true])
     :ets.insert(__MODULE__, {:permissions, for(m <- apps, do: {m.id, asks(m)})})
 
@@ -275,7 +251,7 @@ defmodule LlmOs.Apps do
         if s.apps[id].waiting do
           {:noreply, shut_in(s, id, Confine.answer(line), line)}
         else
-          IO.puts("LLMOS app #{id} | " <> redact(line))
+          IO.puts("LLMOS app #{id} | " <> AppToken.redact(line))
           {:noreply, s}
         end
     end
@@ -380,11 +356,11 @@ defmodule LlmOs.Apps do
     running(put_app(s, id, %{a | waiting: false, isolation: %{level: level, enforced: enforced}}), id)
   end
 
-  defp shut_in(s, id, {:error, why}, _line), do: put_app(s, id, %{s.apps[id] | refused: redact(why)})
+  defp shut_in(s, id, {:error, why}, _line), do: put_app(s, id, %{s.apps[id] | refused: AppToken.redact(why)})
 
   defp shut_in(s, id, :other, line) do
     a = s.apps[id]
-    put_app(s, id, %{a | refused: a.refused || redact(line)})
+    put_app(s, id, %{a | refused: a.refused || AppToken.redact(line)})
   end
 
   # It ended without running the app, for this kernel cannot hold it: as it is
@@ -423,7 +399,7 @@ defmodule LlmOs.Apps do
 
   defp failed(s, id, msg) do
     ended(id)
-    msg = redact(msg)
+    msg = AppToken.redact(msg)
     LlmOs.System.say("app_failed", [id, msg])
     put_app(s, id, %{s.apps[id] | state: :failed, error: msg, isolation: nil, waiting: false})
   end
@@ -486,7 +462,7 @@ defmodule LlmOs.Apps do
     a = s.apps[id]
     m = a.manifest
     File.mkdir_p(app_data(id))
-    token = new_token(id)
+    token = AppToken.issue(id)
 
     result =
       try do
@@ -546,7 +522,7 @@ defmodule LlmOs.Apps do
              else: {:error, "the package has no #{app}.app"}
            ) do
       Logger.debug("app #{m.id}: libraries #{inspect(libs)}")
-      settings = Map.merge(env(m), %{"LLMOS_APP_DIR" => m.dir, "LLMOS_APP_TOKEN" => token})
+      settings = m |> env() |> Map.merge(token_env(token)) |> Map.put("LLMOS_APP_DIR", m.dir)
       Application.put_env(app, :llmos, settings)
 
       case Application.ensure_all_started(app, :temporary) do
@@ -636,7 +612,7 @@ defmodule LlmOs.Apps do
 
       true ->
         api = a.api || start_api(m.id, uid)
-        env = m |> env() |> Confine.env() |> Map.put("LLMOS_APP_TOKEN", token)
+        env = m |> env() |> Confine.env() |> Map.merge(token_env(token))
 
         port =
           Port.open({:spawn_executable, Confine.launcher()}, [
@@ -694,7 +670,7 @@ defmodule LlmOs.Apps do
           m
           |> env()
           |> Map.put("LLMOS_APP_DIR", m.dir)
-          |> Map.put("LLMOS_APP_TOKEN", token)
+          |> Map.merge(token_env(token))
           |> Map.put("HOME", app_data(m.id))
           |> Enum.map(fn {k, v} -> {String.to_charlist(k), String.to_charlist(v)} end)
 

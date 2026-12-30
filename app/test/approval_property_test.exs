@@ -208,7 +208,7 @@ defmodule LlmOs.ApprovalPropertyTest do
   defp do_step(st, {:ask_revert, r}) do
     calls = [{"c#{r}", "llmos_revert_generation", "{}"}]
 
-    case {ToolLoop.run(history(:plain), names(), [], backend(r, calls)), st.undo} do
+    case {ToolLoop.run(history(:undo), names(), [], backend(r, calls)), st.undo} do
       {{:ok, res}, []} ->
         # Nothing to approve: the model reads the refusal and answers.
         assert [%{ok: false, result: %{"error" => "nothing to revert" <> _}}] = res.executed
@@ -507,6 +507,8 @@ defmodule LlmOs.ApprovalPropertyTest do
     ]
   end
 
+  # Change calls are held to the person's words (Tools.prepare/3).
+  defp history(:undo), do: [%{"role" => "user", "content" => "undo the last settings change"}]
   defp history(_), do: [%{"role" => "user", "content" => "change the temperature and max_tokens settings"}]
 
   # The model: first the change call, then (after the approval) an answer

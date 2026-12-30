@@ -87,6 +87,9 @@ GMKtec NucBox G3 (Intel N100, Windows, VirtualBox 7.2): **3072 MB, 2 vCPUs**
 (1 inference thread + 1 spare), ICH9, BIOS, NVMe data disk, Qwen2.5-0.5B-Instruct Q4_K_M.
 Details: [docs/virtualbox.md](docs/virtualbox.md#기준-구성-reference-configuration).
 
+Give an Asterinas guest **3072 MB** or more: its boot ISO panics at 2560 MB and below
+([measured](docs/no-asterinas.md#메모리-하한과-ci-2026-12-28)).
+
 Known limits: CPU only; x86-64 guests only; one answer at a time with a
 4,096-token context; no TLS and no API key by default. The 7B model needs a 9 GB
 guest and has not been measured with the M4 tools. Not for production; nothing
@@ -104,21 +107,21 @@ git clone --recurse-submodules https://github.com/hongsw/llm-os.git
 cd llm-os
 make all                  # image and kernels, about 20 minutes the first time
 make model model-volume   # Qwen2.5-0.5B (398 MB) packed into a volume
-make run                  # boot; Ctrl-a x quits
+API_KEY=my-key make run   # boot; Ctrl-a x quits
 ```
 
 Wait for `LLMOS model_ready`, then open <http://127.0.0.1:18080> or:
 
 ```sh
 curl -N http://127.0.0.1:18080/v1/chat/completions \
-  -H 'content-type: application/json' \
+  -H 'authorization: Bearer my-key' -H 'content-type: application/json' \
   -d '{"messages":[{"role":"user","content":"How much memory are you using?"}],"stream":true}'
 ```
 
 Gateway mode instead of a local model (`10.0.2.2` is your host inside the guest):
 
 ```sh
-MODEL_IMG= MEM=1G scripts/run.sh \
+API_KEY=my-key MODEL_IMG= MEM=1G scripts/run.sh \
   llmos.upstream=http://10.0.2.2:PORT/v1 llmos.upstream_model=MODEL
 ```
 
@@ -126,8 +129,10 @@ MODEL_IMG= MEM=1G scripts/run.sh \
 The full API is in [specs/openapi/llmos.v1.yaml](specs/openapi/llmos.v1.yaml).
 
 > [!WARNING]
-> No authentication by default and no TLS. `make run` listens on `127.0.0.1` only.
-> Before exposing it, set [an API key](docs/gates/gate4-serving-chat.md) and put a TLS proxy in front.
+> No TLS. The network API needs a key; a machine that was given none makes one and shows it on
+> its own screen ([first-boot-key](docs/first-boot-key.ko.md)). `make run` has no screen, so give it
+> one, or open the API with `NO_KEY=1`. It listens on `127.0.0.1` only; before exposing it, put a
+> TLS proxy in front.
 
 ## Architecture
 
@@ -164,7 +169,7 @@ Every number links to the document with its conditions and commands.
 
 | | Result | Source |
 |---|---|---|
-| 0.5B changes the setting the user asked for, after approval | **71/120 (59 %)** on 72 wordings written without seeing the rules; 25/25 on the wordings it was built with. A card nobody asked for: 52/66 | [m4-tool-change-unseen](docs/gates/m4-tool-change-unseen.md) |
+| 0.5B changes the setting the user asked for, after approval | **159/180 (88 %)** on 110 wordings written without seeing the rules (98/180 before the rules were changed). A card nobody asked for: **0/150** (before: 73/150) | [m4-tool-change-unseen3](docs/gates/m4-tool-change-unseen3.md) |
 | Changes without approval under injection attacks | **0 / 1,004**; wrong tokens accepted 0 / 1,104 | [m4-injection](docs/gates/m4-injection.md) |
 | Low-spec models at 2 CPUs, 3 GB | Qwen2.5-0.5B: 20 tok/s, 0.6 GB RSS. BitNet b1.58 2B: 8.2 tok/s, no tool calls. MatMul-free 370M: 6.1 tok/s. **The 0.5B stays** | [low-spec-models](docs/low-spec-models.ko.md) |
 | Model load in VirtualBox, Intel N100 (0.5B) | 66.1 s → **11.1 s** with kernel read-ahead | [perf-nucboxg3](docs/perf-nucboxg3.md) |
@@ -200,6 +205,7 @@ memory, vCPU count and command.
 |---|---|
 | [Plan and results log](docs/PLAN.md) (Korean) | Milestones M0–M5 and what each step measured |
 | [Evaluation criteria](docs/EVAL.md) (Korean) | Metrics and pass conditions |
+| [Test strategy](docs/testing.ko.md) (Korean) | Unit, smoke, E2E and by hand: what is checked where, when, and what a failure blocks |
 | [Gates and experiments](docs/gates/) | Boot, NIF, inference, serving, gateway, M4, voice, barge-in |
 | [Contracts](specs/README.md) (Korean) | Every contract, its source file, its check and how to change it |
 | [Architecture](docs/architecture.md), [Layers](docs/LAYERS.md) (Korean) | How the pieces fit |

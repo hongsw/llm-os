@@ -13,6 +13,7 @@
 #   llama      llama.cpp (pinned commit) + native/llama_shim -> static archives
 #   nif        native/llmos_nif -> llmos_nif.a (Rust staticlib, musl)
 #   otp-llmos  relink beam.smp with the archive in ERTS's static NIF table
+#   beam       that beam.smp and the NIF's Cargo.lock, nothing else
 #   release    mix release of app/ against that ERTS, plus upstream's /init (patched)
 #   out        /release /init /etc/ssl/cacert.pem /ERTS_VSN /locks
 #
@@ -100,10 +101,18 @@ RUN export ERL_TOP=$PWD && T=x86_64-alpine-linux-musl && \
     file /out/beam.smp && file /out/beam.smp | grep -q 'statically linked' && \
     ! readelf -l /out/beam.smp | grep -q INTERP && ls -l /out/beam.smp
 
+# -------------------------------------------------------------------- beam
+# All that `release` takes from the stages above. scripts/build.sh beam
+# exports it, and BEAM=<that directory> puts it in this stage's place, so a
+# change in app/ needs neither the C++ nor the Rust build (CI does this).
+FROM scratch AS beam
+COPY --from=otp-llmos /out/beam.smp /beam.smp
+COPY --from=nif /out/Cargo.lock /Cargo.lock
+
 # ----------------------------------------------------------------- release
 FROM ${ELIXIR_IMAGE} AS release
 ENV MIX_ENV=prod LANG=C.UTF-8 UNIAPP_ERTS=/opt/otp-x86
-COPY --from=otp-llmos /out/beam.smp /tmp/beam.smp
+COPY --from=beam /beam.smp /tmp/beam.smp
 RUN cp /tmp/beam.smp "$(ls -d /opt/otp-x86/erts-*)/bin/beam.smp"
 WORKDIR /src/app
 COPY app/mix.exs app/mix.loc[k] ./
@@ -115,7 +124,7 @@ COPY app/priv priv
 RUN mix release --overwrite --path /out/release && \
     file /out/release/erts-*/bin/beam.smp | grep -q 'x86-64' && \
     mkdir -p /out/locks && cp mix.lock /out/locks/mix.lock
-COPY --from=nif /out/Cargo.lock /out/locks/Cargo.lock
+COPY --from=beam /Cargo.lock /out/locks/Cargo.lock
 
 # /init is upstream's with builder/init-patches applied (the boot screen);
 # the release name and version are ours.

@@ -65,11 +65,22 @@ class Api {
 
   final Uri base;
   final HttpClient _http = HttpClient();
+
+  // Who this process is, from llm-os when it started it (LlmOs.AppToken).
+  // The local API answers nobody without it.
+  final String? _token = Platform.environment['LLMOS_APP_TOKEN'];
+
+  Future<HttpClientRequest> _open(String method, String path) async {
+    final req = await _http.openUrl(method, base.resolve(path));
+    if (_token != null) req.headers.set(HttpHeaders.authorizationHeader, 'Bearer $_token');
+    return req;
+  }
+
   HttpClientRequest? _current;
 
   Future<Status> status() async {
     try {
-      final req = await _http.getUrl(base.resolve('/v1/llmos/status'));
+      final req = await _open('GET', '/v1/llmos/status');
       final res = await req.close().timeout(const Duration(seconds: 3));
       final body = jsonDecode(await res.transform(utf8.decoder).join()) as Map<String, dynamic>;
       final engine = (body['engine'] as Map?) ?? {};
@@ -217,7 +228,7 @@ class Api {
   }
 
   Future<(int, Object?)> _json(String method, String path, [Object? body]) async {
-    final req = await _http.openUrl(method, base.resolve(path));
+    final req = await _open(method, path);
     if (body != null) {
       req.headers.contentType = ContentType.json;
       req.add(utf8.encode(jsonEncode(body)));
@@ -236,7 +247,7 @@ class Api {
   Stream<Delta> chat(List<Map<String, String>> messages) async* {
     HttpClientResponse res;
     try {
-      final req = await _http.postUrl(base.resolve('/v1/chat/completions'));
+      final req = await _open('POST', '/v1/chat/completions');
       _current = req;
       req.headers.contentType = ContentType.json;
       req.add(utf8.encode(jsonEncode({'messages': messages, 'stream': true})));

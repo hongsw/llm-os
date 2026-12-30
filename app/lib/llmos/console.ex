@@ -19,7 +19,7 @@ defmodule LlmOs.Console do
   at the console that is the approval, also on a machine that has no
   administrator yet (docs/setup-approval.ko.md).
 
-  On a machine that makes its own network API key (`llmos.api_key_auto=1`,
+  On a machine that makes its own network API key (unless `llmos.api_key_auto=0`,
   docs/first-boot-key.ko.md) the boot that made it starts with the key, on
   the machine's screen only (`LlmOs.KeyScreen`), until Enter; `/key` shows it
   again and `/key new` makes another. The serial console never gets the key.

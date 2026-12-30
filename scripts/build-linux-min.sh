@@ -7,7 +7,9 @@
 # GRUB/UEFI can load directly. This is a comparison candidate only; the default
 # kernel stays Asterinas (docs/no-asterinas.md).
 #
-# Environment: LINUX_VERSION (default 6.18.68, longterm), JOBS (default 6).
+# Environment: LINUX_VERSION (default 6.18.68, longterm), JOBS (default 6),
+# SOUND=1 (adds builder/linux-min/sound.config; the kernel is then
+# vmlinuz-min-sound, KERNEL=linux-min-sound in scripts/run.sh).
 # WITHOUT="CONFIG_X ..." and OUT=<file> build one that lacks something, for
 # scripts/confine-test.py, and leave $BUILD/vmlinuz-min alone.
 # Needs Docker and network access to cdn.kernel.org.
@@ -17,7 +19,9 @@ BUILD=${1:-${BUILD:-build}}
 VER=${LINUX_VERSION:-6.18.68}
 JOBS=${JOBS:-6}
 WITHOUT=${WITHOUT:-}
-OUT=${OUT:-$BUILD/vmlinuz-min}
+FRAGMENTS=(builder/linux-min/llmos.config); NAME=vmlinuz-min
+if [ "${SOUND:-}" = 1 ]; then FRAGMENTS+=(builder/linux-min/sound.config); NAME=vmlinuz-min-sound; fi
+OUT=${OUT:-$BUILD/$NAME}
 SRC=$BUILD/linux-min/linux-$VER
 mkdir -p "$BUILD/linux-min"
 if [ ! -d "$SRC" ]; then
@@ -25,7 +29,7 @@ if [ ! -d "$SRC" ]; then
     "https://cdn.kernel.org/pub/linux/kernel/v${VER%%.*}.x/linux-$VER.tar.xz"
   tar -C "$BUILD/linux-min" -xf "$BUILD/linux-min/linux-$VER.tar.xz"
 fi
-cp builder/linux-min/llmos.config "$SRC/llmos.config"
+cat "${FRAGMENTS[@]}" > "$SRC/llmos.config"
 for o in $WITHOUT; do sed -i "/^$o=/d" "$SRC/llmos.config"; echo "# $o is not set" >> "$SRC/llmos.config"; done
 docker image inspect llmos-kbuild >/dev/null 2>&1 || docker build -q -t llmos-kbuild - <<'EOF' >/dev/null
 FROM debian:trixie-slim
@@ -43,8 +47,8 @@ docker run --rm -u "$(id -u):$(id -g)" -v "$(pwd)/$SRC:/src" -w /src llmos-kbuil
 cp "$SRC/arch/x86/boot/bzImage" "$OUT"
 cp "$SRC/.config" "$OUT.config"
 echo "linux $VER minimal${WITHOUT:+ without $WITHOUT}" > "$OUT.version"
-# Report options from llmos.config that olddefconfig dropped (missing deps).
-grep -E '^CONFIG_[A-Z0-9_]+=y' builder/linux-min/llmos.config | while read -r l; do
+# Report options from the fragments that olddefconfig dropped (missing deps).
+grep -hE '^CONFIG_[A-Z0-9_]+=y' "${FRAGMENTS[@]}" | while read -r l; do
   case " $WITHOUT " in *" ${l%=y} "*) continue ;; esac
   grep -qx "$l" "$OUT.config" || echo "warning: not set: $l" >&2
 done

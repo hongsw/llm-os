@@ -7,7 +7,7 @@ defmodule LlmOs.DevicesHttpTest do
   use ExUnit.Case, async: false
   import ExUnit.CaptureIO
   import LlmOs.DeviceApps
-  alias LlmOs.{Apps, Control, Devices, FakeSound, Schema}
+  alias LlmOs.{Apps, AppToken, Control, Devices, FakeSound, Schema}
 
   @schema Schema.load!(Path.expand("../priv/schemas/llmos-device.v1.schema.json", __DIR__))
   @both ["audio.input", "audio.output"]
@@ -42,7 +42,7 @@ defmodule LlmOs.DevicesHttpTest do
       assert_received {:c, c}
       %{"alpha" => a, "beta" => b} = c.tokens
       assert a =~ ~r/\Allmosapp_[A-Za-z0-9_-]{43}\z/ and b =~ ~r/\Allmosapp_/ and a != b
-      assert Apps.token_owner(a) == "alpha" and Apps.token_owner(b) == "beta"
+      assert AppToken.owner(a) == "alpha" and AppToken.owner(b) == "beta"
 
       s = listen(c, "alpha")
       {200, _, _} = head(s)
@@ -51,7 +51,7 @@ defmodule LlmOs.DevicesHttpTest do
         for path <- ["/v1/llmos/apps", "/v1/llmos/audit", "/v1/llmos/devices", "/v1/llmos/devices/grants"],
             do: inspect(get(c.local, path), limit: :infinity, printable_limit: :infinity)
 
-      state = inspect([:sys.get_state(Apps), :sys.get_state(Devices), :ets.tab2list(Apps)], limit: :infinity, printable_limit: :infinity)
+      state = inspect([:sys.get_state(Apps), :sys.get_state(Devices), :ets.tab2list(AppToken)], limit: :infinity, printable_limit: :infinity)
       for t <- [a, b], text <- [out, state | answers], do: refute(text =~ String.slice(t, 9, 20))
     end
 
@@ -69,8 +69,9 @@ defmodule LlmOs.DevicesHttpTest do
       c = ready()
 
       for h <- [[], bearer("llmosapp_x"), bearer(""), [{"authorization", c.tokens["alpha"]}], bearer(c.tokens["alpha"] <> "x")] do
-        assert code(get(c.local, @mic, h)) == {401, "authentication_error"}
-        assert code(c.local |> request("POST", @speaker, [@l16 | h], "ab") |> answer()) == {401, "authentication_error"}
+        {:home, port} = c.local
+        assert code(get(port, @mic, h)) == {401, "app_token"}
+        assert code(port |> request("POST", @speaker, [@l16 | h], "ab") |> answer()) == {401, "app_token"}
       end
 
       # It allows nothing else: a permission needs the administrator.
@@ -132,6 +133,22 @@ defmodule LlmOs.DevicesHttpTest do
       File.rm!(fb)
       assert {200, _, _} = c |> listen("alpha") |> head()
     end
+  end
+
+  test "an app that is already sending sound still reads why it was refused" do
+    c = ready([{"alpha", @both}, {"beta", @both}])
+    s = speak(c, "alpha", "speaker-2")
+    :ok = say(s, <<0::size(3200)-unit(8)>>)
+    assert until(fn -> List.last(Devices.list())["in_use_by"] == "alpha" end)
+
+    b = speak(c, "beta", "speaker-2")
+
+    for _ <- 1..10 do
+      Process.sleep(10)
+      assert say(b, <<0::size(640)-unit(8)>>) == :ok
+    end
+
+    assert code(answer(b)) == {409, "device_busy"}
   end
 
   test "one app at a time" do

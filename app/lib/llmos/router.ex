@@ -19,8 +19,8 @@ defmodule LlmOs.Router do
       POST /v1/llmos/setup         change it; admin token (not on the local
                                    socket, unless a new address or key)
       GET  /v1/llmos/apps          the apps on this machine (LlmOs.Apps)
-      POST /v1/llmos/apps/:id/open show an app's screen (local only)
-      POST /v1/llmos/screen/home   back to the home screen (local only)
+      POST /v1/llmos/apps/:id/open show an app's screen (home screen only)
+      POST /v1/llmos/screen/home   back to the home screen (the same)
       GET  /v1/llmos/devices       microphones and speakers (LlmOs.Devices)
       GET  /v1/llmos/devices/events  their changes, as they happen
       GET  /v1/llmos/devices/grants  which app may use which kind
@@ -67,6 +67,7 @@ defmodule LlmOs.Router do
 
   plug(:match)
   plug(:api_key)
+  plug(:own_pages)
   plug(:dispatch)
 
   get "/" do
@@ -251,8 +252,8 @@ defmodule LlmOs.Router do
     json(conn, 200, %{object: "list", data: LlmOs.Apps.list()})
   end
 
-  # Switching the screen is for what runs on the machine (the home screen, an
-  # app's screen), not for the network.
+  # Switching the screen is for the home screen, not for the network or an
+  # app. An app's screen goes back by ending.
   post "/v1/llmos/apps/:id/open" do
     with true <- local?(conn) || :forbidden,
          %{screen: %{}} = app <- LlmOs.Apps.get(id) || :not_found,
@@ -264,7 +265,7 @@ defmodule LlmOs.Router do
         error(
           conn,
           403,
-          "only the machine's own screens may switch the screen",
+          "only the machine's own home screen may switch the screen",
           "permission_error"
         )
 
@@ -288,7 +289,7 @@ defmodule LlmOs.Router do
         error(
           conn,
           403,
-          "only the machine's own screens may switch the screen",
+          "only the machine's own home screen may switch the screen",
           "permission_error"
         )
 
@@ -646,6 +647,14 @@ defmodule LlmOs.Router do
             park(conn, req, parked, reply, task_now)
         end
 
+      # A change call nobody asked for: the machine answers, with the values
+      # it has, instead of a model that would say it changed them.
+      {:refused, result, note} ->
+        lang = conn |> get_resp_header("x-llmos-lang") |> List.first() || "en"
+        text = settings_note(LlmOs.Lang.strings(lang), note, LlmOs.Control.effective())
+        result = put_in(result.message["content"], text)
+        tool_outcome(conn, req, {:ok, result}, reply)
+
       {:error, status, msg, type} ->
         error(conn, status, msg, type)
     end
@@ -866,16 +875,17 @@ defmodule LlmOs.Router do
 
   defp note(lang, seqs, cur) do
     t = LlmOs.Lang.strings(lang)
+    done = if seqs == [], do: t["none"], else: Enum.map_join(seqs, ", ", &"##{&1}")
+    t |> settings_note("claim_unverified", cur) |> String.replace("{done}", done)
+  end
 
+  defp settings_note(t, key, cur) do
     show = fn
       nil -> t["upstream_default"]
       v -> to_string(v)
     end
 
-    done = if seqs == [], do: t["none"], else: Enum.map_join(seqs, ", ", &"##{&1}")
-
-    t["claim_unverified"]
-    |> String.replace("{done}", done)
+    t[key]
     |> String.replace("{t}", show.(cur["temperature"]))
     |> String.replace("{m}", show.(cur["max_tokens"]))
   end
@@ -885,13 +895,14 @@ defmodule LlmOs.Router do
   defp decision(_), do: {:error, "decision must be \"approve\" or \"deny\""}
 
   # A wrong or missing token leaves the change parked: the administrator can
-  # still approve it. Denying needs no token: it changes nothing.
+  # still approve it. Denying needs no token: it changes nothing. An app
+  # on this machine decides neither (docs/security-layers.ko.md 3.3).
   defp decide(conn, id, decision) do
     # After an approval the tool loop goes on here, for this client.
     LlmOs.Disconnect.track(conn)
 
     with {:ok, _} <- peek(id),
-         {:ok, admin} <- if(decision == :approve, do: admin_ok(conn, "approve", id), else: {:ok, nil}),
+         {:ok, admin} <- if(decision == :approve or LlmOs.Apps.Access.app(conn), do: admin_ok(conn, "approve", id), else: {:ok, nil}),
          {:ok, entry} <- take(id) do
       # The answer to an approval is JSON even if the question was streamed,
       # in the language of the question.
@@ -1233,9 +1244,12 @@ defmodule LlmOs.Router do
 
   # ---------------------------------------------------------------- helpers
 
-  # Which key, and whether there is one: LlmOs.ApiKey. The image ships without
-  # any, so local QEMU use remains open by default.
-  # The screen's Unix socket (LlmOs.Display.Local) is not the network.
+  # Which key, and whether there is one: LlmOs.ApiKey. A machine that
+  # was given none makes its own; llmos.api_key_auto=0 leaves it open.
+  # The local listeners are not the network: who asks there is known by its
+  # own token (LlmOs.Display.Local). `llmos_local` alone is the machine itself
+  # (LlmOs.Task.Judge).
+  defp api_key(%{private: %{llmos_caller: _}} = conn, _opts), do: conn
   defp api_key(%{private: %{llmos_local: true}} = conn, _opts), do: conn
 
   defp api_key(conn, _opts) do
@@ -1268,6 +1282,41 @@ defmodule LlmOs.Router do
       :open ->
         conn
     end
+  end
+
+  # On a machine without a key, a page of another site open in somebody's
+  # browser is no reason to act. With a key it cannot send the key, so
+  # nothing is looked at: behind a proxy the Host is not always the page's.
+  # Programs that are not browsers send neither header.
+  # Only the network port: who asks on the local listeners has shown a token.
+  defp own_pages(%{private: %{llmos_caller: _}} = conn, _opts), do: conn
+  defp own_pages(%{private: %{llmos_local: true}} = conn, _opts), do: conn
+  defp own_pages(%{method: m} = conn, _opts) when m in ["GET", "HEAD", "OPTIONS"], do: conn
+
+  defp own_pages(%{request_path: "/v1/" <> _} = conn, _opts) do
+    if LlmOs.ApiKey.required() == :open and other_site?(conn) do
+      conn
+      |> error(403, "requests from the pages of other sites are not taken", "permission_error", "cross_origin")
+      |> halt()
+    else
+      conn
+    end
+  end
+
+  defp own_pages(conn, _opts), do: conn
+
+  # Browsers send Sec-Fetch-Site only over HTTPS and to localhost.
+  defp other_site?(conn) do
+    case {get_req_header(conn, "sec-fetch-site"), get_req_header(conn, "origin")} do
+      {[site], _} -> site not in ["same-origin", "none"]
+      {_, []} -> false
+      {_, [origin]} -> String.downcase(origin) not in own_origins(conn)
+      _ -> true
+    end
+  end
+
+  defp own_origins(conn) do
+    for host <- get_req_header(conn, "host"), scheme <- ["http://", "https://"], do: scheme <> String.downcase(host)
   end
 
   defp local?(conn), do: conn.private[:llmos_local] == true

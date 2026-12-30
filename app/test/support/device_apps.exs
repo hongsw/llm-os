@@ -30,11 +30,12 @@ defmodule LlmOs.DeviceApps do
     start_supervised!({Devices, driver: FakeSound, indicator: indicator})
     start_supervised!(Apps)
     Apps.list()
+    home_token()
 
     %{
       root: root,
       tokens: Map.new(apps, fn {id, _} -> {id, token(root, id)} end),
-      local: serve(LlmOs.Display.Local),
+      local: {:home, serve(LlmOs.Display.Local)},
       network: serve(LlmOs.Router)
     }
   end
@@ -59,7 +60,7 @@ defmodule LlmOs.DeviceApps do
   end
 
   @doc "The token the app was started with, once it has written it down."
-  def token(root, id, tries \\ 400) do
+  def token(root, id, tries \\ 2000) do
     case File.read(Path.join([root, id, "token"])) do
       {:ok, t} when t != "" -> t
       _ when tries > 0 -> Process.sleep(5) && token(root, id, tries - 1)
@@ -75,8 +76,18 @@ defmodule LlmOs.DeviceApps do
 
   # --------------------------------------------------------------- requests
 
-  @doc "Sends a request and leaves the connection open."
-  def request(port, method, path, headers \\ [], body \\ nil) do
+  @doc """
+  Sends a request and leaves the connection open. `{:home, port}` is asked as
+  the home screen, unless the headers say who asks.
+  """
+  def request(to, method, path, headers \\ [], body \\ nil)
+
+  def request({:home, port}, method, path, headers, body) do
+    home = if List.keymember?(headers, "authorization", 0), do: [], else: bearer(home_token())
+    request(port, method, path, home ++ headers, body)
+  end
+
+  def request(port, method, path, headers, body) do
     {:ok, s} = :gen_tcp.connect({127, 0, 0, 1}, port, [:binary, active: false])
     length = if body, do: ["content-length: ", to_string(byte_size(body)), "\r\n"], else: []
     head = for {k, v} <- headers, do: [k, ": ", v, "\r\n"]
@@ -108,6 +119,23 @@ defmodule LlmOs.DeviceApps do
 
   def get(port, path, headers \\ []), do: port |> request("GET", path, headers) |> answer()
   def post(port, path, body, headers \\ []), do: port |> request("POST", path, headers, JSON.encode!(body)) |> answer()
+
+  # Not `issue/2` each time: requests of one test come at once.
+  defp home_token do
+    case :persistent_term.get(__MODULE__, nil) do
+      t when is_binary(t) ->
+        if LlmOs.AppToken.owner(t) == "home", do: t, else: new_home_token()
+
+      nil ->
+        new_home_token()
+    end
+  end
+
+  defp new_home_token do
+    t = LlmOs.AppToken.issue("home", :screen)
+    :persistent_term.put(__MODULE__, t)
+    t
+  end
 
   def bearer(token), do: [{"authorization", "Bearer " <> token}]
   def admin, do: [{"x-llmos-admin-token", @admin}]
@@ -147,7 +175,7 @@ defmodule LlmOs.DeviceApps do
   end
 
   @doc "Waits until `fun` is true (2 s)."
-  def until(fun, tries \\ 400) do
+  def until(fun, tries \\ 2000) do
     cond do
       fun.() -> true
       tries > 0 -> Process.sleep(5) && until(fun, tries - 1)

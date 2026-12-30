@@ -11,7 +11,8 @@ defmodule LlmOs.Devices.Http do
   """
   import Plug.Conn
 
-  alias LlmOs.{Apps, Devices, Disconnect}
+  alias LlmOs.{Devices, Disconnect}
+  alias LlmOs.Apps.Access
   alias LlmOs.Devices.Driver
 
   @mic_rate 16_000
@@ -34,7 +35,7 @@ defmodule LlmOs.Devices.Http do
     with {:ok, %{"app" => app, "permission" => p, "granted" => granted} = b, conn} <- body(conn),
          true <- map_size(b) == 3 and is_binary(app) and p in Devices.permissions() and is_boolean(granted),
          :ok <- if(granted and p == "unconfined", do: console_only(), else: :ok),
-         {:ok, by} <- by(granted, admin) do
+         {:ok, by} <- by(conn, app, granted, admin) do
       case Devices.set_grant(app, p, granted, by) do
         {:ok, grant} ->
           json(conn, 200, grant)
@@ -65,17 +66,22 @@ defmodule LlmOs.Devices.Http do
     {:error, 403, "only a person at the machine may let an app run unconfined", "permission_error", "console_only"}
   end
 
-  # Taking back needs no authority, as denying an approval.
-  defp by(false, _admin), do: {:ok, {"none", nil}}
-  defp by(true, admin), do: with({:ok, info} <- admin.(), do: {:ok, {"admin", info}})
+  # Taking back needs no authority, as denying an approval; but an app may
+  # give up its own permission only.
+  defp by(conn, app, granted, admin) do
+    if not granted and Access.app(conn) in [nil, app],
+      do: {:ok, {"none", nil}},
+      else: with({:ok, info} <- admin.(), do: {:ok, {"admin", info}})
+  end
 
   defp body(conn) do
     with {:ok, body, conn} <- read_body(conn, length: @max_body), {:ok, %{} = b} <- JSON.decode(body), do: {:ok, b, conn}
   end
 
   def stop(conn, id) do
-    case Devices.stop(id) do
+    case Devices.stop(id, Access.app(conn)) do
       {:ok, device} -> json(conn, 200, device)
+      {:error, :not_yours} -> Access.refuse(conn, "another app is using this device")
       {:error, :not_found} -> no_device(conn)
     end
   end
@@ -185,7 +191,10 @@ defmodule LlmOs.Devices.Http do
       |> continue()
       |> read_sound(use, sock, Driver.window(rate), "")
     else
-      e -> refused(conn, e)
+      e ->
+        answered = refused(conn, e)
+        with {:ok, sock} <- socket(conn), do: linger(sock)
+        answered
     end
   end
 
@@ -265,16 +274,20 @@ defmodule LlmOs.Devices.Http do
     end
   end
 
-  # The body may still be coming. It is thrown away for a moment after the
+  # The body may still be coming, as after a refusal. It is thrown away for a moment after the
   # answer: closing with unread data would reset the connection, and the
   # client could lose the answer (RFC 9112 section 9.6).
   defp cut_off(conn, use, sock, reason, played) do
     Devices.ended(use)
     conn = json(conn, 200, %{played_ms: played, stopped: reason})
+    linger(sock)
+    conn
+  end
+
+  defp linger(sock) do
     _ = :gen_tcp.shutdown(sock, :write)
     _ = :inet.setopts(sock, active: false)
     throw_away(sock, System.monotonic_time(:millisecond) + 500)
-    conn
   end
 
   defp throw_away(sock, until) do
@@ -331,16 +344,9 @@ defmodule LlmOs.Devices.Http do
 
   # --------------------------------------------------------------- refusals
 
-  # Only an app that runs on this machine, known by its token.
+  # Only what runs on this machine, known by its token (`LlmOs.Display.Local`).
   defp app(conn) do
-    with true <- conn.private[:llmos_local] == true || :local_only,
-         ["Bearer " <> token] <- get_req_header(conn, "authorization"),
-         id when is_binary(id) <- Apps.token_owner(token) do
-      {:ok, id}
-    else
-      :local_only -> {:error, :local_only}
-      _ -> {:error, :no_app}
-    end
+    if id = Access.caller(conn), do: {:ok, id}, else: {:error, :local_only}
   end
 
   # The socket is watched while the request waits. Over HTTP/2 there is none
@@ -366,11 +372,6 @@ defmodule LlmOs.Devices.Http do
     case reason do
       :local_only ->
         error(conn, 403, "only an app on this machine may use its devices", "permission_error", "local_only")
-
-      :no_app ->
-        conn
-        |> put_resp_header("www-authenticate", "Bearer")
-        |> error(401, "missing or invalid app token (LLMOS_APP_TOKEN)", "authentication_error")
 
       :http2 ->
         error(conn, 400, "a device is used over HTTP/1.1", "invalid_request_error")

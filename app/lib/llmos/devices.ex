@@ -26,7 +26,7 @@ defmodule LlmOs.Devices do
   log, no event and no tool call.
 
   What an app may do is decided by the token it was started with
-  (`LlmOs.Apps.token_owner/1`), never by a name in the request. Apps are not
+  (`LlmOs.AppToken`), never by a name in the request. Apps are not
   isolated from each other or from this VM yet (docs/apps/README.md section
   4), so this stops mistakes, not an app that means harm.
 
@@ -35,7 +35,7 @@ defmodule LlmOs.Devices do
   use GenServer
   require Logger
 
-  alias LlmOs.Devices.{Driver, Grants, Indicator}
+  alias LlmOs.Devices.{Alsa, Driver, Grants, Indicator}
 
   @kinds ["audio.input", "audio.output"]
   # Not a device: `LlmOs.Apps` asks for it here, so that there is one place
@@ -84,8 +84,11 @@ defmodule LlmOs.Devices do
   @doc "May the app do this now? False also when it cannot be found out."
   def allowed?(app, permission), do: call({:allowed, {app, permission}}, false)
 
-  @doc "Stops the use of a device, if there is one. `{:ok, device}` or `{:error, :not_found}`."
-  def stop(id), do: call({:stop, id}, {:error, :not_found})
+  @doc """
+  Stops the use of a device, if there is one. With an app as `by`, only its
+  own. `{:ok, device}`, `{:error, :not_found}` or `{:error, :not_yours}`.
+  """
+  def stop(id, by \\ nil), do: call({:stop, id, by}, {:error, :not_found})
 
   @doc "Ends everything an app is using: it stopped running."
   def app_gone(app), do: GenServer.cast(__MODULE__, {:app_gone, app})
@@ -144,7 +147,8 @@ defmodule LlmOs.Devices do
 
   # ---------------------------------------------------------------- server
 
-  # `driver`: a `LlmOs.Devices.Driver`, or nil (no devices). `indicator`:
+  # `driver`: a `LlmOs.Devices.Driver`, or nil (no devices; an image without
+  # the sound process). `indicator`:
   # `fn device, app -> :ok | {:error, :indicator_unavailable} end`.
   @impl true
   def init(opts) do
@@ -153,7 +157,7 @@ defmodule LlmOs.Devices do
 
     {:ok,
      %{
-       driver: Keyword.get(opts, :driver, Application.get_env(:llmos, :device_driver)),
+       driver: Keyword.get(opts, :driver, Application.get_env(:llmos, :device_driver, Alsa.here())),
        indicator: Keyword.get(opts, :indicator, &Indicator.show/2),
        watcher: nil,
        # [%{"id", "kind", "name", "provider", "in_use_by"}], in the order they
@@ -188,10 +192,13 @@ defmodule LlmOs.Devices do
     end
   end
 
-  def handle_call({:stop, id}, _from, s) do
+  def handle_call({:stop, id, by}, _from, s) do
     case device(s, id) do
       nil ->
         {:reply, {:error, :not_found}, s}
+
+      %{"in_use_by" => app} when by != nil and app not in [nil, by] ->
+        {:reply, {:error, :not_yours}, s}
 
       _ ->
         s = end_uses(s, &(&1.id == id), "stopped")

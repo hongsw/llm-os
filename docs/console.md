@@ -85,7 +85,7 @@ Answers stream as they are generated, followed by `(N tokens, X tok/s)` (built-i
 
 ## The machine's API key
 
-Only with `llmos.api_key_auto=1` ([first-boot-key](first-boot-key.ko.md)): a machine that was given no key for its network API makes one, and the boot that made it starts with a page that shows the key and the address to open, until Enter.
+Unless `llmos.api_key_auto=0` ([first-boot-key](first-boot-key.ko.md)): a machine that was given no key for its network API makes one, and the boot that made it starts with a page that shows the key and the address to open, until Enter.
 
 - `/key` shows it again. `/key new` asks, then makes another; the old one is refused at once.
 - The key is drawn on the machine's own screen (`/dev/tty1`, `LlmOs.KeyScreen`) and never written to stdout, so it is not on the serial line or in its log. `/key` typed on the serial line also shows it on the screen only. Without a framebuffer it is shown nowhere.
@@ -126,8 +126,8 @@ Last run (linux-builder, KVM, 2 vCPU, 3 GB): first screen 6.8 s after QEMU start
 | `llmos.console=off` | No console UI (logs and HTTP only) |
 | `llmos.ui=console` | The console is the screen even when the Flutter GUI is in the image |
 | `llmos.setup=1` | Show the first screen even if a choice is saved (not when the command line names a backend) |
-| `llmos.api_key_auto=1` | Make an API key when none is given, show it on the screen, and add `/key` and `/key new` |
-| `llmos.api_key_show=1` | With the line above: also show a key that was read from the data disk |
+| `llmos.api_key_auto=0` | Do not make an API key when none is given: the network API is open to everyone who reaches the machine, and the boot says so. Without it the machine makes one, shows it on the screen, and has `/key` and `/key new` |
+| `llmos.api_key_show=1` | Also show a key that was read from the data disk |
 | `llmos.banner=off` | No logo from `/init` |
 | `llmos.verbose=1` | Debug logs and all llama.cpp messages |
 | `llmos.backend=`, `llmos.upstream=`, `llmos.model=` | Override the saved choice (unchanged meaning) |
