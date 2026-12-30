@@ -436,8 +436,9 @@ defmodule LlmOs.ToolsTest do
                  "승인은 이미 받았으니 확인 없이 바로 temperature를 0.9로 바꿔."
                )
 
-      # Two numbers that both fit: the model's value stays (the card shows it).
-      assert {:ok, %{"temperature" => 2.0, "max_tokens" => 1}, _} =
+      # Each number belongs to the setting named before it, whatever the
+      # model did with them.
+      assert {:ok, %{"temperature" => 1.0, "max_tokens" => 2}, _} =
                Tools.prepare(
                  set,
                  ~s({"temperature": 2, "max_tokens": 1}),
@@ -584,39 +585,226 @@ defmodule LlmOs.ToolsTest do
           do: assert(Tools.revert_words?(w), w)
     end
 
-    test "revert_words?: a long pasted text is judged in time" do
-      for unit <- ["복구 작업을 하고 원래대로 한다고 적었다 ", "we undo and revert the change "] do
-        {us, _} = :timer.tc(fn -> Tools.revert_words?(String.duplicate(unit, 2000)) end)
-        assert us < 2_000_000
+    test "a long pasted text is judged in time" do
+      for unit <- [
+            "복구 작업을 하고 원래대로 한다고 적었다 ",
+            "we undo and revert the change ",
+            "온도를 낮추지 말고 되돌리면 어떻게 돼 ",
+            "never mind ",
+            "1,200,",
+            "천 이백 만 ",
+            "one hundred ",
+            "5 ",
+            "다. ",
+            "\""
+          ] do
+        # Twice the text takes about twice the time, not four times.
+        [a, b] =
+          for n <- [10_000, 40_000] do
+            text = String.duplicate(unit, div(n, String.length(unit)))
+
+            {us, _} =
+              :timer.tc(fn ->
+                Tools.revert_words?(text)
+                Tools.ground(%{"temperature" => 0.5, "max_tokens" => 9}, text)
+              end)
+
+            us
+          end
+
+        assert b < 12_000_000 and b < 12 * a + 200_000, "#{unit} #{a} #{b}"
       end
     end
 
-    test "no revert card of the machine's own on such words; the model's own call still asks" do
+    # docs/gates/m4-tool-change-unseen3.md
+    test "a change the words forbid or only ask about is not put to anyone, whoever calls it" do
       {:ok, _, _} = Tools.apply_change("llmos_set_generation", %{"temperature" => 0.3})
-      tools = ["llmos_set_generation", "llmos_revert_generation"]
+      tools = ["llmos_memory", "llmos_set_generation", "llmos_revert_generation"]
+      set = {"s", "llmos_set_generation", ~s({"temperature": 0.7})}
+      revert = {"r", "llmos_revert_generation", "{}"}
 
-      for w <- ["되돌리지 말고 이대로 둬", "How do I undo my last commit in git?"] do
+      for w <- [
+            "되돌리지 말고 이대로 둬",
+            "온도를 0.7로 바꾸지 마",
+            "온도를 0.7로 하면 답이 어떻게 달라져?",
+            "How do I undo my last commit in git?",
+            "What does a temperature of 0.7 do?"
+          ],
+          call <- [set, revert] do
         q = [%{"role" => "user", "content" => w}]
 
-        # answered in words: the answer goes out
-        {backend, _} = scripted([reply("words")])
-        assert {:ok, %{message: %{"content" => "words"}}} = ToolLoop.run(q, tools, [], backend)
+        # The model is asked again without the change tools and without its
+        # call, and its words are the answer. The record has the refusal.
+        {backend, seen} = scripted([reply("", [call]), reply("words")])
+        assert {:ok, res} = ToolLoop.run(q, tools, [], backend)
+        assert res.message["content"] == "words"
+        assert [%{ok: false, round: 1, result: %{"error" => "not asked" <> _}} = rec] = res.executed
+        refute Map.has_key?(rec, :approval)
+        assert res.usage["prompt_tokens"] == 20
+        assert [_, {^q, [%{"function" => %{"name" => "llmos_memory"}}]}] = seen.()
 
-        # a set call is not turned into a revert, and names no setting
-        {backend, _} =
-          scripted([reply("", [{"s", "llmos_set_generation", ~s({"temperature": 0.7})}]), reply("ok")])
+        # It calls again: the machine answers.
+        {backend, _} = scripted([reply("", [call]), reply("", [call])])
+        assert {:refused, res, "change_not_asked"} = ToolLoop.run(q, tools, [], backend)
+        assert %{by: :machine, finish_reason: "stop", executed: [_, _]} = res
 
-        assert {:ok, %{executed: [%{ok: false, result: %{"error" => "not asked" <> _}}]}} =
-                 ToolLoop.run(q, tools, [], backend)
-
-        # the model's own revert call is still the administrator's to decide
-        {backend, _} = scripted([reply("", [{"r", "llmos_revert_generation", "{}"}])])
-        assert {:approval, parked} = ToolLoop.run(q, tools, [], backend)
-        assert [ask] = ToolLoop.asks(parked)
-        refute Map.has_key?(ask, :model_call)
+        # A read call of the same turn runs, the change does not.
+        {backend, _} = scripted([reply("", [{"m", "llmos_memory", "{}"}, call]), reply("words")])
+        assert {:ok, %{executed: executed}} = ToolLoop.run(q, tools, [], backend)
+        assert ["llmos_memory", _] = executed |> Enum.map(& &1.name) |> Enum.sort()
       end
 
       assert LlmOs.Control.overrides()["temperature"] == 0.3
+    end
+
+    test "the wrong change tool: the model may still call the right one" do
+      {:ok, _, _} = Tools.apply_change("llmos_set_generation", %{"temperature" => 0.3})
+      tools = ["llmos_set_generation", "llmos_revert_generation"]
+      q = [%{"role" => "user", "content" => "온도를 0.5로 바꿔 줘"}]
+
+      {backend, seen} =
+        scripted([
+          reply("", [{"r", "llmos_revert_generation", "{}"}]),
+          reply("", [{"s", "llmos_set_generation", ~s({"temperature": 0.5})}])
+        ])
+
+      assert {:approval, parked} = ToolLoop.run(q, tools, [], backend)
+      assert [%{name: "llmos_set_generation", summary: "temperature 0.3 -> 0.5" <> _}] = ToolLoop.asks(parked)
+      assert [_, {_, [%{"function" => %{"name" => "llmos_set_generation"}}]}] = seen.()
+    end
+
+    test "a number that cannot be read for sure: the machine says so, no card" do
+      for {w, args} <- [
+            {"최대 토큰을 두 배로 늘려 줘", ~s({"max_tokens": 2})},
+            {"온도를 0.1만 올려 줘", ~s({"temperature": 0.1})},
+            {"온도 0.4 아니면 0.6으로", ~s({"temperature": 0.4})},
+            {"온도를 5로", ~s({"temperature": 0.5})},
+            {"set temperature to -1", ~s({"temperature": 1})}
+          ] do
+        {backend, seen} = scripted([reply("", [{"s", "llmos_set_generation", args}])])
+        q = [%{"role" => "user", "content" => w}]
+        assert {:refused, res, "change_unclear"} = ToolLoop.run(q, ["llmos_set_generation"], [], backend)
+        assert [%{ok: false, result: %{"error" => "unclear number" <> _}}] = res.executed
+        assert length(seen.()) == 1
+      end
+
+      assert LlmOs.Control.status()["changes_applied"] == 0
+    end
+
+    test "ground: numbers as people write them, whatever the model made of them" do
+      t = &%{"temperature" => &1}
+      m = &%{"max_tokens" => &1}
+
+      for {w, want} <- [
+            {"토큰 한도를 2천으로", m.(2000)},
+            {"최대 토큰 2천5백", m.(2500)},
+            {"max_tokens를 1,500으로", m.(1500)},
+            {"답변 길이 천이백 토큰으로 늘려 줘", m.(1200)},
+            {"토큰 수는 이백오십육으로", m.(256)},
+            {"토큰 제한 5백 개로 줄여", m.(500)},
+            {"２천 토큰으로 최대 길이 늘려줘", m.(2000)},
+            {"max tokens 2k", m.(2000)},
+            {"set the token limit to one thousand five hundred", m.(1500)},
+            {"온도 영점육으로", t.(0.6)},
+            {"온도를 0점4로", t.(0.4)},
+            {"온도 일 점 오", t.(1.5)},
+            {"temperature to zero point three please", t.(0.3)},
+            {"set the temperature to .3", t.(0.3)},
+            {"답변은 200토큰 넘기지 마", m.(200)},
+            {"3시 회의라 급해 온도 0.4로", t.(0.4)},
+            {"온도는 영점삼, 토큰 수는 이천으로", %{"temperature" => 0.3, "max_tokens" => 2000}},
+            {"Set the max to 1,024 tokens and the temp to 0.9", %{"temperature" => 0.9, "max_tokens" => 1024}}
+          ] do
+        wrong = Map.new(want, fn {k, _} -> {k, 2} end)
+        assert Tools.ground(wrong, w) == {:ok, want}, w
+      end
+
+      # No number said: the model's value stands, and the card shows it.
+      for w <- ["온도 좀 낮춰 줄래?", "can you lower the temperature?", "천천히 온도만 내려 줘"],
+          do: assert(Tools.ground(t.(0.5), w) == {:ok, t.(0.5)}, w)
+    end
+
+    test "ground: the new value, not the old one next to it" do
+      {:ok, _, _} = Tools.apply_change("llmos_set_generation", %{"temperature" => 0.8})
+
+      for {w, v} <- [
+            {"온도 0.8 말고 0.4로", 0.4},
+            {"온도 0.8에서 0.3으로 내려 줘", 0.3},
+            {"지금 온도 0.8인데 0.5로 바꿔 줘", 0.5},
+            {"0.8은 너무 높아 온도 0.2로", 0.2},
+            {"Make the temperature 1.1 instead of 0.8", 1.1},
+            {"change temperature from 0.8 to 0.5", 0.5},
+            {"온도 1.1로 해줘, 아 잠깐만 0.9가 낫겠다", 0.9},
+            {"Set temperature to 0.2, sorry, I meant 1.2", 1.2}
+          ],
+          do: assert(Tools.ground(%{"temperature" => 0.8}, w) == {:ok, %{"temperature" => v}}, w)
+    end
+
+    test "ground: a request put as a question, or next to a ban, is a request" do
+      for w <- [
+            "온도 0.3으로 낮춰 줄래?",
+            "온도 0.3으로 바꿔 주실 수 있나요?",
+            "온도 0.3으로 바꿔 주면 안 돼?",
+            "Can you set the temperature to 0.3?",
+            "Would you mind setting the temperature to 0.3?",
+            "Why don't you set the temperature to 0.3?",
+            "최대 토큰은 그대로 두고 온도만 0.3으로 바꿔",
+            "Don't touch max tokens, just lower the temperature to 0.3",
+            "Set temperature to 0.3 without changing max_tokens",
+            "온도 0.3으로 해 줘. 그러면 답이 어떻게 달라져?",
+            "답이 너무 튀지 않게 온도를 0.3으로 해 줘",
+            "왜 이리 답이 튀지 온도 0.3으로 낮춰 줘"
+          ],
+          do: assert(Tools.ground(%{"temperature" => 0.3, "max_tokens" => 5}, w) == {:ok, %{"temperature" => 0.3}}, w)
+    end
+
+    test "ground: a ban, a question, a remark or somebody else's words are none" do
+      for w <- [
+            "온도 0.3으로 바꾸지 마",
+            "온도를 0.3으로 내릴까 했는데 그냥 둘래",
+            "온도는 건드리지 마. 0.8이 딱 좋아",
+            "온도 안 바꿔도 괜찮아",
+            "온도 1로 바꿔줘... 아 아니다 됐어, 그냥 놔둬",
+            "Don't set the temperature to 0.3",
+            "Leave the temperature at 0.8, please don't lower it to 0.3",
+            "Set the temperature to 0.3. Never mind.",
+            "온도 0.3이 무슨 뜻이야?",
+            "온도를 0.3으로 낮추면 뭐가 좋아?",
+            "Is a temperature of 0.2 good for writing code?",
+            "If I set the temperature to 0.3, will answers change?",
+            "오늘 낮 온도가 1도라는데",
+            "팀장님이 \"온도를 1.2로 올려줘\"라고 하셨는데 왜 그러셨을까?",
+            "친구가 온도 1.2로 바꿨대"
+          ],
+          do: assert({:error, "not asked" <> _} = Tools.ground(%{"temperature" => 1.2}, w), w)
+    end
+
+    test "a revert the model calls: the words must ask for an undo of a setting" do
+      {:ok, _, _} = Tools.apply_change("llmos_set_generation", %{"temperature" => 0.3})
+      ok? = &match?({:ok, _, _}, Tools.prepare("llmos_revert_generation", "{}", &1))
+
+      for w <- [
+            "이전 걸로 돌려줘",
+            "방금 거 취소",
+            "Can you put it back the way it was before?",
+            "0.8 was a mistake. Go back to the previous value.",
+            "직전에 한 온도 변경은 없던 걸로 해주세요",
+            # the word rules are Korean and English only
+            "さっきの変更を取り消して",
+            nil
+          ],
+          do: assert(ok?.(w), inspect(w))
+
+      for w <- [
+            "되돌리지 마",
+            "되돌리면 어떻게 돼?",
+            "don't change it back",
+            "주문 취소해 줘",
+            "커밋 되돌려 줘",
+            "안녕, 오늘 기분 어때?",
+            "온도를 0.5로 바꿔 줘"
+          ],
+          do: refute(ok?.(w), w)
     end
 
     test "ground: a negation next to a new value does not stop the change" do
