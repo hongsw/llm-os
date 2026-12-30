@@ -23,6 +23,14 @@ llm-os의 바깥과 맞닿는 약속(계약)과 그 원본 파일, 검사 방법
 
 소유자는 저장소 소유자 한 사람이다. [`.github/CODEOWNERS`](../.github/CODEOWNERS)가 `specs/`, `app/priv/schemas/`, `docs/formal/`, OpenAPI 파일, 그리고 이 관문 자체(CODEOWNERS, `contracts.yml`)를 소유자 리뷰 대상으로 묶는다.
 
+### 음성 실험의 검색 API 제안 (2026-12-30)
+
+[`llmos-retrieval.draft.yaml`](openapi/llmos-retrieval.draft.yaml)은 `/v1/embeddings`와 `/v1/rerank`의 별도 계약 초안이다. 기존 v1 라우터와 기본 OS 이미지를 바꾸지 않는다. 모델 별칭은 운영자가 정한 공급자에만 연결하고 요청에서 주소를 받지 않는다. 공급자 설정 변경은 기존 관리 승인·감사를 따른다. 기존 클라이언트 호환은 유지되며, 승인 후 구현 PR에서 라우터·앱·게이트웨이 검사와 오류·취소·인증 시험을 더해야 한다. 실험 호스트의 직접 TEI 호출은 이 API 구현 또는 llm-os 경유 성공으로 세지 않는다. STT/TTS는 별도 [`llmos-speech.draft.yaml`](openapi/llmos-speech.draft.yaml)에서 명시적 파일 입력과 한영 음성 합성의 크기·시간·취소 한도를 제안한다. 마이크를 서버 요청으로 켤 수 없으며 사용자 작동 클라이언트만 녹음을 시작한다.
+
+### 지속형 지식 작업공간 제안 (2026-12-30)
+
+[`llmos-knowledge.draft.yaml`](openapi/llmos-knowledge.draft.yaml)은 명시적으로 받은 원문·출처 버전·파생 위키·타입이 있는 관계 질의를 제안한다. 기존 v1 API는 바꾸지 않는다. 문서 수정·삭제의 파생 데이터 무효화, 실행 중 답변의 버전 재검사, 쓰기의 관리 승인·감사를 요구한다. 승인 전에는 호스트 실험 환경에서만 동작을 검증하고, 구현 PR에서 인용 무효화·재시작·잘못된 온톨로지 거절 시험을 붙인다.
+
 ## 2. 검사 도구와 버전
 
 | 도구 | 버전 | 어디서 | 라이선스 |
