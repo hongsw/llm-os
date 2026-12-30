@@ -58,7 +58,7 @@ jobs:
           esac
           files=$(git diff --name-only "$base" HEAD -- \
             app/config app/lib app/priv app/mix.exs app/mix.lock builder models \
-            native/flutter_fb native/llama_shim native/llmos_nif scripts \
+            native/confine native/flutter_fb native/llama_shim native/llmos_nif scripts \
             ui/flutter upstream .github/workflows/image.yml)
           echo "${files:-nothing in the image changed}"
           echo "image=$([ -n "$files" ] && echo true || echo false)" >> "$GITHUB_OUTPUT"
