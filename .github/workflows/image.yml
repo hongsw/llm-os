@@ -56,7 +56,7 @@ jobs:
             push) git fetch -q --depth 1 origin "$BEFORE"; base=$BEFORE ;;
             *) echo image=true >> "$GITHUB_OUTPUT"; exit 0 ;;
           esac
-          files=$(git diff --name-only "$base" HEAD -- \
+          files=$(git diff --name-only "$base" HEAD -- no/such/path ; : \
             app/config app/lib app/priv app/mix.exs app/mix.lock builder models \
             native/flutter_fb native/llama_shim native/llmos_nif scripts \
             ui/flutter upstream .github/workflows/image.yml)
