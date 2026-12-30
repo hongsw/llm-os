@@ -31,6 +31,36 @@ paths:
               properties:
                 title: {type: string, minLength: 1, maxLength: 200}
                 text: {type: string, minLength: 1, maxLength: 100000}
+                entities:
+                  type: array
+                  maxItems: 256
+                  items:
+                    type: object
+                    additionalProperties: false
+                    required: [id, label, type]
+                    properties:
+                      id: {type: string, pattern: '^[a-z0-9-]{1,64}$'}
+                      label: {type: string, minLength: 1, maxLength: 128}
+                      type: {enum: [Project, Team, Person, Document]}
+                edges:
+                  description: >-
+                    Triples are subject id, relation, object id. owned_by maps
+                    Project to Team, led_by maps Team to Person, documents maps
+                    Document to Project. Each subject has at most one distinct
+                    outgoing object per relation across active sources. Endpoints
+                    must exist and their labels must occur in the source text.
+                    Updating an entity cannot silently change its type or identity.
+                  type: array
+                  maxItems: 512
+                  items:
+                    type: array
+                    minItems: 3
+                    maxItems: 3
+                    prefixItems:
+                      - {type: string, pattern: '^[a-z0-9-]{1,64}$'}
+                      - {enum: [owned_by, led_by, documents]}
+                      - {type: string, pattern: '^[a-z0-9-]{1,64}$'}
+                    items: false
                 expected_revision:
                   description: Null creates; otherwise compare-and-swap rejects a stale writer
                   type: [string, 'null']
