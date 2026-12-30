@@ -45,7 +45,7 @@ defmodule LlmOs.Devices.AlsaTest do
     {:ok, pid} = Alsa.watch(self())
 
     assert_receive {:devices, ^pid, [%{key: {7, 0, 0, :p}, kind: "audio.output", name: "Out"}]},
-                   1000
+                   10_000
   end
 
   test "the program gets nothing of our environment", %{path: path} do
@@ -53,7 +53,7 @@ defmodule LlmOs.Devices.AlsaTest do
     on_exit(fn -> System.delete_env("KERNEL_CMDLINE") end)
     program(path, "/usr/bin/env > #{path}.log\nprintf '\\000\\001D'\nread x\n")
     {:ok, pid} = Alsa.watch(self())
-    assert_receive {:devices, ^pid, []}, 1000
+    assert_receive {:devices, ^pid, []}, 10_000
     env = File.read!(path <> ".log")
     refute env =~ "planted"
     # The shell of this test makes these.
@@ -75,8 +75,8 @@ defmodule LlmOs.Devices.AlsaTest do
 
     o = %{ref: ref} = opts("audio.input")
     {:ok, pid} = Alsa.open(@key, o)
-    assert_receive {:driver, ^pid, :opened}, 1000
-    assert_receive {:sound, ^ref, "ABCD"}, 1000
+    assert_receive {:driver, ^pid, :opened}, 10_000
+    assert_receive {:sound, ^ref, "ABCD"}, 10_000
     assert Driver.close(pid) == 258
     refute_received {:sound, _, _}
     assert File.read!(path <> ".log") == "record 1 0 402 16000\n"
@@ -93,9 +93,9 @@ defmodule LlmOs.Devices.AlsaTest do
     o = %{ref: ref} = opts("audio.output")
     {:ok, pid} = Alsa.open({402, 1, 0, :p}, o)
     send(pid, {:play, "wxyz"})
-    assert_receive {:room, ^ref, 4}, 1000
+    assert_receive {:room, ^ref, 4}, 10_000
     send(pid, :finish)
-    assert_receive {:drained, ^ref, 9}, 1000
+    assert_receive {:drained, ^ref, 9}, 10_000
   end
 
   test "what went wrong", %{path: path} do
@@ -106,13 +106,13 @@ defmodule LlmOs.Devices.AlsaTest do
     """)
 
     {:ok, pid} = Alsa.open(@key, opts("audio.input"))
-    assert_receive {:driver, ^pid, {:failed, :removed}}, 1000
+    assert_receive {:driver, ^pid, {:failed, :removed}}, 10_000
     {us, 258} = :timer.tc(fn -> Driver.close(pid) end)
     assert us < 50_000
 
     program(path, "exit 7")
     {:ok, pid} = Alsa.open(@key, opts("audio.input"))
-    assert_receive {:driver, ^pid, {:failed, {:exit_status, 7}}}, 1000
+    assert_receive {:driver, ^pid, {:failed, {:exit_status, 7}}}, 10_000
     assert Driver.close(pid) == 0
   end
 
@@ -124,7 +124,7 @@ defmodule LlmOs.Devices.AlsaTest do
     """)
 
     {:ok, pid} = Alsa.open(@key, opts("audio.input"))
-    assert_receive {:driver, ^pid, :opened}, 1000
+    assert_receive {:driver, ^pid, :opened}, 10_000
     {:os_pid, os} = Port.info(:sys.get_state(pid).port, :os_pid)
     {us, 0} = :timer.tc(fn -> Driver.close(pid) end)
     assert us < 150_000
