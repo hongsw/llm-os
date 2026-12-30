@@ -38,6 +38,9 @@ defmodule LlmOs.Devices do
   alias LlmOs.Devices.{Alsa, Driver, Grants, Indicator}
 
   @kinds ["audio.input", "audio.output"]
+  # Not a device: `LlmOs.Apps` asks for it here, so that there is one place
+  # that keeps what a person allowed (docs/security-layers.ko.md 5).
+  @permissions @kinds ++ ["unconfined"]
   @max_devices 32
   @max_listeners 16
   # An event listener that has this many events waiting does not read them.
@@ -53,6 +56,9 @@ defmodule LlmOs.Devices do
   @doc "The kinds of device, which are also the names of the permissions."
   def kinds, do: @kinds
 
+  @doc "The permissions kept here: the kinds of device, and to run unconfined (`LlmOs.Apps`)."
+  def permissions, do: @permissions
+
   @doc "The devices connected now (`llmos-device` v1 `device`)."
   def list, do: call(:list, [])
 
@@ -63,13 +69,20 @@ defmodule LlmOs.Devices do
   Lets an app use a kind of device, or takes it back. `by` is
   `{"console" | "admin" | "none", admin_info | nil}` and goes into the audit
   entry. `{:ok, grant}`, `{:error, :not_found}` (no such app, or it does not
-  ask for this) or `{:error, :persistence_degraded}`.
+  ask for this), `{:error, :persistence_degraded}`, or `{:error, :console_only}`:
+  `unconfined` is given by a person at the machine and nobody else.
   """
   def set_grant(app, permission, granted, by)
-      when is_binary(app) and permission in @kinds and is_boolean(granted) do
+      when is_binary(app) and permission in @permissions and is_boolean(granted) do
     if granted and elem(by, 0) == "none", do: raise(ArgumentError, "a grant needs somebody's authority")
-    call({:set_grant, {app, permission}, granted, by}, {:error, :persistence_degraded}, 60_000)
+
+    if granted and permission == "unconfined" and elem(by, 0) != "console",
+      do: {:error, :console_only},
+      else: call({:set_grant, {app, permission}, granted, by}, {:error, :persistence_degraded}, 60_000)
   end
+
+  @doc "May the app do this now? False also when it cannot be found out."
+  def allowed?(app, permission), do: call({:allowed, {app, permission}}, false)
 
   @doc """
   Stops the use of a device, if there is one. With an app as `by`, only its
@@ -166,6 +179,7 @@ defmodule LlmOs.Devices do
   @impl true
   def handle_call(:list, _from, s), do: {:reply, s.devices, s}
 
+  def handle_call({:allowed, key}, _from, s), do: {:reply, may?(s, key), s}
   def handle_call(:grants, _from, s), do: {:reply, for(k <- asked(), do: grant(s, k)), s}
 
   # The use ends now; what is waiting for the disk is only the record.
@@ -196,7 +210,7 @@ defmodule LlmOs.Devices do
     d = device(s, id)
 
     with true <- (d != nil and d["kind"] == kind) || :not_found,
-         true <- allowed?(s, {app, kind}) || :not_granted,
+         true <- may?(s, {app, kind}) || :not_granted,
          true <- not is_map_key(s.uses, id) || :busy,
          # Shown first, then opened (section 4).
          :ok <- s.indicator.(d, app) do
@@ -419,14 +433,14 @@ defmodule LlmOs.Devices do
 
   # ------------------------------------------------------ the permissions
 
-  # What the apps of this boot ask for in their manifests, in a fixed order.
+  # What the apps of this boot ask for (`LlmOs.Apps.permissions/0`), in a fixed order.
   # A grant of an app that is gone, or no longer asks, has no effect.
   defp asked do
-    for {app, permissions} <- LlmOs.Apps.permissions(), k <- @kinds, k in permissions, do: {app, k}
+    for {app, permissions} <- LlmOs.Apps.permissions(), k <- @permissions, k in permissions, do: {app, k}
   end
 
   # A revoke counts from the moment it came, before it is recorded.
-  defp allowed?(s, key),
+  defp may?(s, key),
     do: Grants.granted?(s.grants, key) and key in asked() and not Enum.any?(s.changes, &match?({^key, false, _, _}, &1))
 
   defp grant(s, {app, permission}),
@@ -459,8 +473,10 @@ defmodule LlmOs.Devices do
     before = Grants.granted?(s.grants, key)
     s = %{s | changes: rest, grants: Grants.keep(grants)}
 
-    if Grants.granted?(grants, key) != before,
-      do: tell(s, %{"type" => "grant_changed", "grant" => grant(s, key)})
+    if Grants.granted?(grants, key) != before do
+      tell(s, %{"type" => "grant_changed", "grant" => grant(s, key)})
+      with {app, "unconfined"} <- key, do: LlmOs.Apps.unconfined_changed(app, Grants.granted?(grants, key))
+    end
 
     GenServer.reply(from, reply)
     write_next(s)

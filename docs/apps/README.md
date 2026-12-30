@@ -90,7 +90,7 @@ llm-os는 다음 두 곳에서 앱을 찾는다. 같은 id가 둘 다 있으면 
 | `screen.assets` | 화면이 있으면 예 | `flutter build bundle`의 `flutter_assets` |
 | `screen.aot` | 아니오 | release 엔진용 `app.so`. 없으면 debug 엔진 이미지에서만 돈다 |
 | `expose` | 아니오 | `true`면 `/apps/<id>/`를 네트워크 포트(`:8080`)에도 연다. 기본 `false` |
-| `permissions` | 아니오 | 앱이 쓰려는 장치: `audio.input`(마이크), `audio.output`(스피커). 적는 것은 요청이고 사람이 한 번 허락해야 쓴다([device-connections](../device-connections.ko.md)). `network`(네트워크)와 `unconfined`(가두지 않고 돌기)는 초안이고 아직 무시한다([security-layers](../security-layers.ko.md)) |
+| `permissions` | 아니오 | 앱이 쓰려는 장치: `audio.input`(마이크), `audio.output`(스피커). 적는 것은 요청이고 사람이 한 번 허락해야 쓴다([device-connections](../device-connections.ko.md)). `unconfined`는 가두지 않고 돌겠다는 요청이다(4장). `otp` 앱과 화면이 있는 앱은 적지 않아도 요청한 것으로 본다. `network`(네트워크)는 초안이고 아직 무시한다([security-layers](../security-layers.ko.md)) |
 | `license` | 아니오 | 앱의 라이선스 (SPDX). `GET /v1/llmos/apps`에 보인다 |
 
 경로는 모두 패키지 안의 상대 경로여야 한다(`..`나 절대 경로는 거부).
@@ -116,8 +116,9 @@ Elixir/Erlang 앱을 llm-os와 같은 VM에서 돌린다. 프로세스 하나, �
 Go, Rust 같은 다른 언어의 앱은 실행 파일 하나로 낸다.
 
 - **정적 링크한 x86-64 리눅스 ELF**가 기본이다(이미지에는 `/lib`도 동적 로더도 없다). 동적 링크가 필요하면 Flutter 화면처럼 로더와 라이브러리를 패키지에 같이 넣고 `exec.loader`를 적는다.
+- **커널이 가둔다**([4장](#4-권한-경계)). 자기 패키지(`/app`, 읽기 전용), 자기 데이터(`/data`), 빈 `/tmp`(메모리), API 소켓만 보이고 네트워크는 없다. 지금은 linux-min 커널에서만 된다. 가둘 수 없는 커널에서는 기계 앞의 사람이 허락해야 뜬다.
 - llm-os가 OS 프로세스로 띄우고(작업 디렉터리 `LLMOS_APP_DATA`), 출력은 시리얼 콘솔에 `LLMOS app <id> | ...`로 나온다. 끝나면 3초 뒤 다시 띄우고, 연달아 5번 끝나면 멈춘다(`state: failed`).
-- **stdin이 닫히면 끝나야 한다.** llm-os가 앱을 멈추는 방법이 이것뿐이다(이미지에 `kill`이 없다).
+- **stdin이 닫히면 끝나야 한다.** 가둔 앱은 2초를 기다린 뒤 자식까지 모두 끝낸다. 가두지 않은 앱을 멈추는 방법은 이것뿐이다.
 - `/apps/<id>/`에 답하려면 `LLMOS_APP_SOCKET`(Unix 소켓 경로)에서 HTTP/1.1로 듣는다. llm-os가 요청을 넘기고([3.5](#35-요청-헤더)의 헤더는 뺀다) 답을 오는 대로 돌려준다(SSE 가능, WebSocket은 안 된다). 요청 본문은 8 MB까지.
 - Asterinas에서 실행 파일이 쓰는 시스템 호출이 다 되는지는 앱마다 확인해야 한다. Go 런타임(시그널 선점, `epoll`, `clone`)은 Asterinas에서 아직 확인하지 않았다.
 
@@ -152,7 +153,17 @@ Go, Rust 같은 다른 언어의 앱은 실행 파일 하나로 낸다.
 
 `exec` 앱의 환경은 이 표의 이름과 `LLMOS_APP_DIR`에 `HOME`(= `LLMOS_APP_DATA`)을 더한 것이 전부다. `PATH`, `LANG`, `TERM`이나 llm-os 자신의 변수(`KERNEL_CMDLINE` 등)는 없다. 앱의 Flutter 화면은 `HOME`과 `LLMOS_APP_TOKEN`만 받는다.
 
-`127.0.0.1:8081`(`llmos.app_port`로 바꿈)은 앱이 있을 때만 열리는 루프백 리스너다. 네트워크 포트 `:8080`과 달리 이미지 안에서만 닿는다.
+**가둔 `exec` 앱**이 받는 값은 이렇다. 경로를 코드에 적지 말고 변수를 읽으면 가두든 아니든 같은 앱이 돈다.
+
+| 이름 | 가둔 앱의 값 |
+|---|---|
+| `LLMOS_APP_DIR` | `/app` |
+| `LLMOS_APP_DATA`, `HOME` | `/data` |
+| `LLMOS_APP_SOCKET` | `/run/app/app.sock` |
+| `LLMOS_API_SOCKET` | `/run/llmos/api.sock` |
+| `LLMOS_API_URL`, `OPENAI_BASE_URL` | **없다.** 네트워크가 없어 `127.0.0.1`에도 닿지 않는다. API는 Unix 소켓으로 부른다 |
+
+`127.0.0.1:8081`(`llmos.app_port`로 바꿈)은 앱이 있을 때만 열리는 루프백 리스너다. 네트워크 포트 `:8080`과 달리 이미지 안에서만 닿고, 가둔 앱은 닿지 못한다.
 
 ### 3.2 HTTP API (OpenAI 호환 + `/v1/llmos/*`)
 
@@ -164,7 +175,7 @@ Go, Rust 같은 다른 언어의 앱은 실행 파일 하나로 낸다.
 | `GET /v1/models` | 지금 답하는 모델 |
 | `GET /v1/llmos/status` | 엔진 상태(`loading`/`ready`/`error`), 메모리, 마지막 생성 속도 |
 | `GET /v1/llmos/tools` | 내장 도구 목록 |
-| `GET /v1/llmos/apps` | 앱 목록과 상태(`running`/`failed`/`restarting`), 화면 유무, 마운트 경로, exec 앱 프로세스의 `rss_kb`(OTP 앱은 `null`: beam.smp를 같이 쓴다) |
+| `GET /v1/llmos/apps` | 앱 목록과 상태(`running`/`failed`/`restarting`), 화면 유무, 마운트 경로, 떠 있는 앱을 무엇이 가두는지(`isolation`), exec 앱 프로세스의 `rss_kb`(OTP 앱은 `null`: beam.smp를 같이 쓴다) |
 | `/apps/<id>/...` | 그 앱의 서버 쪽 |
 
 답을 만드는 쪽이 이 기계의 모델(llama.cpp)이든 게이트웨이(다른 기계의 OpenAI 호환 서버)든 앱은 같은 API를 쓴다. 그래서 OpenRouter 같은 외부 API를 부르던 앱은 base URL과 모델 이름만 바꾸면 된다.
@@ -205,7 +216,37 @@ API 키가 있는 기계의 네트워크에서도 앱이 자기 사용자를 확
 
 ## 4. 권한 경계
 
-설치한 앱은 **기계를 맡긴 것과 같다.** 지금 llm-os는 앱을 격리하지 않는다. 무엇이 막혀 있고 무엇이 아닌지:
+`exec` 앱은 커널이 가둔다. 가둘 수 없는 앱은 **기계를 맡긴 것과 같으므로**, 데이터 디스크에서 온 것이면 기계 앞의 사람이 앱마다 한 번 허락해야 뜬다. 앱이 지금 어느 쪽인지는 `GET /v1/llmos/apps`의 `isolation.level`과 콘솔의 `/apps`에 나온다.
+
+| 앱 | linux-min | Asterinas, riscv64 이미지 |
+|---|---|---|
+| `exec` | 가둔다(`isolated`) | 허락해야 뜬다(`none`) |
+| `exec` + `permissions: ["unconfined"]` | 허락해야 뜬다(`none`) | 허락해야 뜬다(`none`) |
+| `otp`, `screen`, 화면이 있는 `exec` | 허락해야 뜬다(`none`) | 허락해야 뜬다(`none`) |
+| 이미지(`/opt/apps`)에 넣은 앱 | 묻지 않는다. `exec`는 가둘 수 있으면 가둔다 | 묻지 않는다(`none`) |
+
+### 허락하고 거두기
+
+허락은 콘솔(직렬 포함)이나 홈 화면에서만 한다. HTTP로는 관리 토큰이 있어도 `403 console_only`다. 화면도 콘솔도 없는 기계는 앱을 이미지에 넣는다.
+
+- **콘솔:** `/apps`로 앱과 이유를 보고, `/allow <id>`를 입력한 뒤 `y`. 거둘 때는 `/disallow <id>`.
+- **홈 화면:** 기다리는 앱이 앱 목록에 "허락이 필요합니다"로 나온다. 고르고 `Y`를 누른다.
+- 허락은 데이터 디스크에 남아 다시 켜도 그대로고, 감사 로그에 `device_grant`로 남는다. 데이터 디스크에 쓸 수 없으면 허락되지 않는다.
+- 거두면 앱에 멈추라고 하고 다시 띄우지 않는다. 가두지 않은 앱이라 **확실히 끝내려면 다시 켜야 한다.**
+- 허락은 앱 id에 붙는다. 패키지를 같은 id의 다른 것으로 바꿔도 허락이 남는다. 바꾸기 전에 거둔다.
+
+### 전에 쓰던 앱을 옮기기
+
+이 판부터 데이터 디스크의 앱은 다음 가운데 하나를 해야 돈다.
+
+1. **`otp` 앱, 화면이 있는 앱:** 부팅한 뒤 위처럼 한 번 허락한다.
+2. **`exec` 앱을 linux-min에서:** 그대로 가둬진다. TCP(`LLMOS_API_URL`, `OPENAI_BASE_URL`)로 API를 부르던 앱은 `LLMOS_API_SOCKET`을 쓰게 고친다. 인터넷이 필요하거나 데이터 디렉터리의 파일을 실행하는 앱은 아직 가둘 수 없다. 매니페스트에 `"permissions": ["unconfined"]`를 적고 허락한다.
+3. **`exec` 앱을 Asterinas에서:** 한 번 허락한다.
+4. 또는 이미지를 직접 만들 때 `APPS=`로 앱을 넣는다. 묻지 않는다.
+
+앱의 데이터(`/data/app-data/<id>`)는 가둔 앱을 처음 띄울 때 그 앱 전용 사용자의 것으로 바뀐다. 하드 링크가 여럿인 파일은 바꾸지 않는다.
+
+### 무엇이 막혀 있고 무엇이 아닌지
 
 | 경계 | 상태 |
 |---|---|
@@ -215,12 +256,14 @@ API 키가 있는 기계의 네트워크에서도 앱이 자기 사용자를 확
 | 모듈 이름 | llm-os에 이미 있는 모듈을 다시 정의하는 OTP 앱은 띄우지 않는다 |
 | 앱이 죽을 때 | OTP 앱은 temporary라 VM이 살아 있다. exec 앱은 다시 띄우고, 5번 연달아 죽으면 멈춘다 |
 | **OTP 앱의 격리** | **없다.** 같은 VM이라 어떤 모듈이든 부를 수 있고 llm-os의 상태와 파일(`/data/llmos/upstream_api_key` 포함)에 닿는다 |
-| **exec 앱의 격리** | **프로세스 경계뿐이다.** 같은 사용자(이미지에는 사용자가 하나)로 돌고 파일 시스템 전체를 본다. llm-os의 환경 변수는 받지 않는다(3.1) |
-| **로컬 API의 권한** | 토큰으로 홈 화면과 앱을 구별하고, 앱은 3.2의 것만 할 수 있다. 토큰이 없으면 401이다. 다만 격리가 없는 동안에는 남의 토큰을 훔치려는 앱까지 막지는 못한다 |
-| 마이크·스피커 | 허락받은 앱만 API로 쓴다. 토큰으로 앱을 가리므로 다른 앱의 이름으로 요청할 수 없다. 다만 격리가 없어서 **믿는 앱의 실수를 막을 뿐이다** |
+| **가둔 `exec` 앱** | 남의 파일과 데이터, `/data/llmos`, 다른 프로세스, 장치, 네트워크(루프백 포함), 마운트가 막힌다. 앱마다 전용 사용자다. 시작할 때마다 막히는지 해 보고, 하나라도 되면 띄우지 않는다. 시험 목록: [`scripts/confine-test.py`](../../scripts/confine-test.py) |
+| 가둔 앱의 사용량 | 앱 전체에 기계 메모리의 1/4(적어도 128 MB)과 프로세스 512개, 앱 하나에 그 절반과 128개. 넘으면 그 앱만 끝나거나 거절된다. `/tmp`도 이 메모리에 든다. CPU는 llm-os보다 뒤에 받는다. **데이터 디스크 용량에는 한도가 없다** |
+| 가두지 않은 `exec` 앱 | **프로세스 경계뿐이다.** root로 돌고 모든 것에 닿는다. llm-os의 환경 변수는 받지 않는다(3.1) |
+| **로컬 API의 권한** | 토큰으로 홈 화면과 앱을 구별하고, 앱은 3.2의 것만 할 수 있다. 토큰이 없으면 401이다. 가두지 않은 앱이 남의 토큰을 훔치는 것까지 막지는 못한다 |
+| 마이크·스피커 | 허락받은 앱만 API로 쓴다. 토큰으로 앱을 가리므로 다른 앱의 이름으로 요청할 수 없다. 가두지 않은 앱에는 **실수를 막을 뿐이다** |
 | 데이터 볼륨 | 데이터 볼륨에 쓸 수 있는 사람은 앱을 넣을 수 있다. 앱을 끄려면 `llmos.apps=off` |
 
-그래서 계약 v1은 **믿는 앱만 넣는다**는 전제다. 남은 일(아래 7장)의 격리가 이 표의 굵은 줄을 줄인다.
+그래서 가두지 않은 앱은 **믿는 것만 넣는다.** 커널 자체의 취약점은 어느 쪽도 막지 못한다.
 
 ## 5. 빌드와 설치
 
@@ -228,7 +271,7 @@ API 키가 있는 기계의 네트워크에서도 앱이 자기 사용자를 확
 # 1) 패키지 만들기: 앱 저장소의 체크아웃을 가리킨다. 이 저장소에 복사하지 않는다.
 scripts/build-app.sh /path/to/app-checkout build/apps        # -> build/apps/<id>/
 
-# 2a) 데이터 볼륨에 넣기 (모델과 같은 볼륨)
+# 2a) 데이터 볼륨에 넣기 (모델과 같은 볼륨). 가둘 수 없는 앱은 부팅한 뒤 /allow <id>로 한 번 허락한다(4장)
 APPS=build/apps scripts/mkmodel-volume.sh build/models build/model.raw
 
 # 2b) 또는 이미지에 넣기
@@ -240,10 +283,10 @@ APPS=build/apps scripts/build.sh initramfs
 부팅하면 시리얼 콘솔에 앱마다 한 줄이 나온다:
 
 ```text
-LLMOS app          hello  kind=otp  version=0.1.0  screen=yes
+LLMOS app          hello  kind=otp  version=0.1.0  screen=yes  isolation=none
 ```
 
-실패하면 `app_failed`와 이유, 잘못된 패키지는 `app_skipped`와 이유가 나온다. `GET /v1/llmos/apps`에도 같은 상태가 있다.
+허락을 기다리거나 실패하면 `app_failed`와 이유, 잘못된 패키지는 `app_skipped`와 이유가 나온다. `GET /v1/llmos/apps`에도 같은 상태가 있다.
 
 ## 6. 예제: hello
 
@@ -264,5 +307,5 @@ QEMU(Asterinas, 데이터 볼륨에 hello와 Qwen2.5 0.5B)에서 찍은 화면�
 
 1. **앱별 권한 늘리기.** `permissions`의 `network`와 `unconfined`([security-layers](../security-layers.ko.md)).
 2. **앱 설치·삭제 API.** 지금은 데이터 볼륨에 파일을 넣고 다시 부팅한다.
-3. **exec 앱 격리.** 앱마다 다른 사용자와 파일 시스템 뷰를 준다. 커널별로 되는 것과 순서는 [계약 초안](../security-layers.ko.md)에 있다.
+3. **가둔 앱의 `network` 허락**, 한 번에 끊기, 화면 프로세스 가두기. 순서는 [security-layers](../security-layers.ko.md) 6절에 있다.
 4. **마이크의 허락 질문과 사용 중 표시**(3.4, [device-connections](../device-connections.ko.md) 9절), 마우스·터치 입력.

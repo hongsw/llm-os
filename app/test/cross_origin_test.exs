@@ -25,6 +25,11 @@ defmodule LlmOs.CrossOriginTest do
     conn = conn(:post, path, body)
     conn = %{conn | req_headers: [{"host", "192.0.2.7:8080"}, {"content-type", "text/plain"} | headers]}
     conn = if opts[:local], do: put_private(conn, :llmos_local, true), else: conn
+    conn = case opts[:private] do
+      {k, v} -> put_private(conn, k, v)
+      nil -> conn
+    end
+
     LlmOs.Router.call(conn, LlmOs.Router.init([]))
   end
 
@@ -67,5 +72,10 @@ defmodule LlmOs.CrossOriginTest do
 
   test "the local listeners do not look" do
     refute refused?(post("/v1/chat/completions", [{"origin", "http://other.example"}], local: true))
+
+    # The home screen, and an app (LlmOs.AppToken).
+    for caller <- [:home, {:app, "alpha"}] do
+      refute refused?(post("/v1/chat/completions", [{"origin", "http://other.example"}], private: {:llmos_caller, caller}))
+    end
   end
 end

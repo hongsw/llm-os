@@ -95,7 +95,7 @@ flowchart TB
 | 시스템 서비스 | API 서버, 상태 조회, 작업 판정기 | 일부. 추적 내보내기 없음 | Bandit, Plug |
 | 셸 | 에이전트 루프 | 일부. 한 요청 안에서 도구를 4번까지 이어 부름. 스스로 계획을 세워 여러 턴을 도는 루프는 없음 | `LlmOs.ToolLoop` |
 | UI | 채팅 페이지, 기계 화면(Flutter), 글자 콘솔 | 텍스트만. 음성·화면 공유 없음 | HTML, SSE, Flutter |
-| 보안 모델 | bearer 키, 불변 이미지, 도구 표, 서명된 관리 토큰, 감사 로그 | 일부. 앱은 격리되지 않고 앱별 권한도 없음 | [admin-token](admin-token.ko.md), [앱 계약 4장](apps/README.md#4-권한-경계) |
+| 보안 모델 | bearer 키, 불변 이미지, 도구 표, 서명된 관리 토큰, 감사 로그 | 일부. `exec` 앱은 linux-min에서만 가두고, 로컬 API에 앱별 권한이 없음([security-layers](security-layers.ko.md)) | [admin-token](admin-token.ko.md), [앱 계약 4장](apps/README.md#4-권한-경계) |
 | 커널 추적 | 시리얼 로그, 응답의 `llmos` 통계, 변경 감사 로그 | 일부. 스팬 없음 | 예정: 링 버퍼 + OTel |
 
 ### 2.3 왜 맞고 어디서 깨지는가

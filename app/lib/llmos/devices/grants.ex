@@ -19,8 +19,8 @@ defmodule LlmOs.Devices.Grants do
   alias LlmOs.{Control, State, Store}
 
   @file_name "device_grants.json"
-  # The names of llmos-state v1 `deviceGrant`. `LlmOs.Devices` gives the two of
-  # sound; the others belong to docs/security-layers.ko.md and are only kept.
+  # The names of llmos-state v1 `deviceGrant`. Nothing gives `network` yet
+  # (docs/security-layers.ko.md); it is only kept.
   @permissions ["audio.input", "audio.output", "network", "unconfined"]
 
   # granted: {app, permission} that work now. unrecorded: changes the disk may

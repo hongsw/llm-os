@@ -45,7 +45,7 @@ defmodule LlmOs.Console do
   use GenServer
   require Logger
 
-  alias LlmOs.{ApiKey, Chat, Engine, KeyScreen, Lang, Setup, TimeZone, Upstream}
+  alias LlmOs.{ApiKey, Apps, Chat, Devices, Engine, KeyScreen, Lang, Setup, TimeZone, Upstream}
   alias LlmOs.Console.LineEditor
 
   @keyboard "/dev/tty1"
@@ -511,6 +511,14 @@ defmodule LlmOs.Console do
     end
   end
 
+  defp handle_line({:allow, id}, line, st) do
+    st = %{st | stage: :chat}
+
+    if String.downcase(line) in ["y", "yes", "예", "네", "ㅛ"],
+      do: set_unconfined(id, true, st),
+      else: said(st, "app_kept")
+  end
+
   defp handle_line(:chat, "", st), do: prompt(st)
 
   defp handle_line(:chat, "/" <> cmd, st) do
@@ -519,6 +527,12 @@ defmodule LlmOs.Console do
     case List.first(words) do
       "key" ->
         key_command(tl(words), ApiKey.info(), st)
+
+      "apps" ->
+        apps(st)
+
+      c when c in ["allow", "disallow"] and length(words) == 2 ->
+        unconfined(c, List.last(words), st)
 
       c when c in ["setup", "backend"] ->
         if Setup.cmdline_configured?() do
@@ -572,6 +586,71 @@ defmodule LlmOs.Console do
 
   defp key_command(_, _info, st), do: help(st)
 
+  # ------------------------------------------------------------------ apps
+
+  # What runs and what holds it. Never "safe": only whether it is confined.
+  defp apps(st) do
+    case Apps.list() do
+      [] ->
+        said(st, "apps_none")
+
+      list ->
+        ask = for %{"permission" => "unconfined", "app" => id} = g <- Devices.grants(), into: %{}, do: {id, g["granted"]}
+
+        for a <- list do
+          held = if a.state == :running, do: t(st, "app_" <> a.isolation.level), else: a.error || ""
+
+          todo =
+            case ask[a.id] do
+              false -> "    /allow #{a.id}\n"
+              true -> "    /disallow #{a.id}\n"
+              nil -> ""
+            end
+
+          out(["\n", a.id, "  ", printable(a.name), "  ", to_string(a.state), "  ", held, "\n", todo])
+        end
+
+        prompt(st)
+    end
+  end
+
+  # The person at the machine, and nobody else, lets an app run unconfined
+  # (docs/security-layers.ko.md 5). The app's name is what the app says of
+  # itself: its id is there too, and the rest of the words are ours.
+  defp unconfined(command, id, st) do
+    asked? = Enum.any?(Devices.grants(), &match?(%{"app" => ^id, "permission" => "unconfined"}, &1))
+    name = Enum.find_value(Apps.list(), "", &(&1.id == id && &1.name))
+
+    cond do
+      not asked? ->
+        said(st, "app_not_asked")
+
+      command == "disallow" ->
+        set_unconfined(id, false, st)
+
+      true ->
+        out(["\n", id, "  ", printable(name), "\n", t(st, "app_allow_ask"), "\n"])
+        prompt(%{st | stage: {:allow, id}})
+    end
+  end
+
+  defp set_unconfined(id, granted, st) do
+    by = if granted, do: {"console", nil}, else: {"none", nil}
+
+    case Devices.set_grant(id, "unconfined", granted, by) do
+      {:ok, _} -> said(st, if(granted, do: "app_allowed", else: "app_taken_back"))
+      {:error, :not_found} -> said(st, "app_not_asked")
+      {:error, _} -> said(st, if(granted, do: "app_not_recorded", else: "app_back_not_recorded"))
+    end
+  end
+
+  defp said(st, key) do
+    say(st, key)
+    prompt(st)
+  end
+
+  defp printable(text), do: text |> String.replace(~r/[^[:print:]]+/u, " ") |> String.slice(0, 60)
+
   # On the screen of the machine, whichever of the two draws it.
   defp show_key(st) do
     case LlmOs.Display.show_key() do
@@ -615,9 +694,11 @@ defmodule LlmOs.Console do
   end
 
   defp help(st) do
-    out([t(st, "chat_help"), "\n", key_help(st)])
+    out([t(st, "chat_help"), "\n", key_help(st), apps_help(st)])
     prompt(st)
   end
+
+  defp apps_help(st), do: if(Process.whereis(Apps), do: [t(st, "apps_help"), "\n"], else: [])
 
   defp key_help(st), do: if(ApiKey.auto?(), do: [t(st, "key_help"), "\n"], else: [])
 
@@ -928,6 +1009,24 @@ defmodule LlmOs.Console do
       "key_not_recorded" => "The API key was not changed: the change could not be recorded on the data disk.",
       "key_no_random" => "No new key: this machine has nothing to make a random key from.",
       "key_help" => "/key API key   /key new new API key",
+      "apps_help" => "/apps apps",
+      "apps_none" => "There are no apps on this machine.",
+      "app_isolated" => "confined",
+      "app_partial" => "partly confined: no boundary",
+      "app_none" => "not confined: it can reach everything on this machine",
+      "app_allow_ask" =>
+        "This app can reach everything on this machine, including the microphone, the keys and your conversations.\n" <>
+          "It keeps this permission until you take it back with /disallow.\n" <>
+          "Type y and press Enter to let it run. Empty line: back.",
+      "app_allowed" => "Allowed. The app is starting; /apps shows how it goes.",
+      "app_taken_back" =>
+        "Taken back. The app was told to stop and will not start again.\n" <>
+          "It was not confined, so restart the machine to be sure that it is gone.",
+      "app_kept" => "Not allowed. The app does not run.",
+      "app_not_asked" => "No app with that id asks to run unconfined.",
+      "app_not_recorded" => "Not allowed: it could not be recorded on the data disk.",
+      "app_back_not_recorded" =>
+        "The app was told to stop, but this could not be recorded on the data disk: after a restart it may be allowed again.",
       "new_chat" => "New conversation.",
       "stopped" => "stopped",
       "error" => "Error: "
@@ -986,6 +1085,24 @@ defmodule LlmOs.Console do
       "key_not_recorded" => "API 키를 바꾸지 않았습니다. 바꾼 기록을 데이터 디스크에 남길 수 없습니다.",
       "key_no_random" => "새 키를 만들지 못했습니다. 이 기계에는 무작위 키를 만들 재료가 없습니다.",
       "key_help" => "/key API 키 보기   /key new 새 API 키",
+      "apps_help" => "/apps 앱 보기",
+      "apps_none" => "이 기계에는 앱이 없습니다.",
+      "app_isolated" => "가두고 있음",
+      "app_partial" => "일부만 가둠: 경계가 아님",
+      "app_none" => "가두지 않음: 이 기계의 모든 것에 닿을 수 있음",
+      "app_allow_ask" =>
+        "이 앱은 마이크, 키, 대화를 포함해 이 기계의 모든 것에 닿을 수 있습니다.\n" <>
+          "/disallow로 거둘 때까지 이 허락이 남습니다.\n" <>
+          "띄우려면 y를 입력하고 Enter를 누르세요. 빈 줄이면 뒤로.",
+      "app_allowed" => "허락했습니다. 앱을 띄우는 중입니다. /apps로 볼 수 있습니다.",
+      "app_taken_back" =>
+        "허락을 거뒀습니다. 앱에 멈추라고 했고 다시 뜨지 않습니다.\n" <>
+          "가두지 않은 앱이라, 확실히 끝내려면 기계를 다시 켜세요.",
+      "app_kept" => "허락하지 않았습니다. 앱은 뜨지 않습니다.",
+      "app_not_asked" => "가두지 않고 돌겠다고 요청한 앱 가운데 그런 id가 없습니다.",
+      "app_not_recorded" => "허락하지 않았습니다. 데이터 디스크에 기록할 수 없습니다.",
+      "app_back_not_recorded" =>
+        "앱에 멈추라고 했지만 데이터 디스크에 기록하지 못했습니다. 다시 켜면 허락된 채일 수 있습니다.",
       "new_chat" => "새 대화를 시작합니다.",
       "stopped" => "중지됨",
       "error" => "오류: "

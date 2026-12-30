@@ -23,7 +23,8 @@ defmodule LlmOs.Apps do
       it exits, up to a limit). It gets its settings in environment variables
       and, to answer under `/apps/<id>/`, listens for HTTP on the Unix socket
       `LLMOS_APP_SOCKET`. It must exit when its stdin closes. The rest of
-      beam.smp's environment is not handed on (`only/1`).
+      beam.smp's environment is not handed on (`only/1`). The kernel shuts it
+      in (`LlmOs.Apps.Confine`), or it does not run.
     * `screen` (and any kind with a `screen`) - a Flutter screen the home
       screen lists; `LlmOs.Display` runs it in place of the home screen.
 
@@ -33,17 +34,25 @@ defmodule LlmOs.Apps do
   Each start of an app makes a new random token for it, `LLMOS_APP_TOKEN`
   (`LlmOs.AppToken`). Without one the local listeners answer nobody, and with
   it an app gets no more than an app may (`LlmOs.Apps.Access`).
+
+  What cannot be shut in reaches everything on the machine: an `otp` app, an
+  app's screen, an `exec` app that asks for `unconfined`, and any `exec` app on
+  a kernel that lacks what `Confine` needs. From the image it runs, for whoever
+  made the image chose it. From the data disk it runs only after a person at
+  the machine allowed it once (`unconfined`, `LlmOs.Devices`), and `isolation`
+  in `list/0` says what holds each app (docs/security-layers.ko.md 3.2 and 5).
   """
   use GenServer
   require Logger
 
   alias LlmOs.AppToken
-  alias LlmOs.Apps.Manifest
+  alias LlmOs.Apps.{Confine, Manifest}
 
   @image_root "/opt/apps"
   @sockets "/tmp/apps"
   @exec_restart_ms 3_000
   @exec_max_failures 5
+  @needs_person "runs only unconfined, and nobody has allowed that yet"
 
   # ------------------------------------------------------------- discovery
 
@@ -120,7 +129,11 @@ defmodule LlmOs.Apps do
     if Process.whereis(__MODULE__), do: GenServer.call(__MODULE__, {:get, id}), else: nil
   end
 
-  @doc "`[{id, permissions}]`: what each app of this boot asks for in its manifest, in their order."
+  @doc """
+  `[{id, permissions}]`: what each app of this boot asks for, in their order:
+  its manifest's, with `unconfined` when it cannot run otherwise and without it
+  when it need not ask (an app of the image).
+  """
   def permissions do
     case :ets.lookup(__MODULE__, :permissions) do
       [{_, list}] -> list
@@ -129,6 +142,9 @@ defmodule LlmOs.Apps do
   rescue
     ArgumentError -> []
   end
+
+  @doc "A person allowed an app to run unconfined, or took it back (`LlmOs.Devices`)."
+  def unconfined_changed(id, granted), do: GenServer.cast(__MODULE__, {:unconfined, id, granted})
 
   # Its token is no longer good, and what it was using is closed.
   defp ended(id) do
@@ -168,8 +184,11 @@ defmodule LlmOs.Apps do
   @doc "Port of the loopback listener for apps (`llmos.app_port`, default 8081)."
   def app_port, do: LlmOs.Cmdline.int("llmos.app_port", 8081)
 
-  @doc "Where an `exec` app listens for the requests under `/apps/<id>/`."
+  @doc "Where an `exec` app that is not confined listens for the requests under `/apps/<id>/`."
   def socket(id), do: Path.join(@sockets, id <> ".sock")
+
+  # A confined app's: `api/api.sock` for the API and `run/app.sock` for its own.
+  defp base(id), do: Path.join(@sockets, id)
 
   @doc "The app's writable directory (created on start)."
   def app_data(id) do
@@ -188,11 +207,27 @@ defmodule LlmOs.Apps do
     # Those of an `LlmOs.Apps` that crashed: its apps are started again.
     AppToken.drop_servers()
     :ets.new(__MODULE__, [:named_table, :protected, :set, read_concurrency: true])
-    :ets.insert(__MODULE__, {:permissions, for(m <- apps, do: {m.id, Map.get(m, :permissions, [])})})
+    :ets.insert(__MODULE__, {:permissions, for(m <- apps, do: {m.id, asks(m)})})
 
     state =
       Map.new(apps, fn m ->
-        {m.id, %{manifest: m, state: :loaded, error: nil, port: nil, failures: 0, monitor: nil}}
+        {m.id,
+         %{
+           manifest: m,
+           state: :loaded,
+           error: nil,
+           port: nil,
+           failures: 0,
+           monitor: nil,
+           # What was tried and found to hold: %{level, enforced}, while it runs.
+           isolation: nil,
+           # The launcher has not said yet whether it could shut the app in.
+           waiting: false,
+           # Why it could not.
+           refused: nil,
+           socket: nil,
+           api: nil
+         }}
       end)
 
     send(self(), :start_all)
@@ -205,15 +240,21 @@ defmodule LlmOs.Apps do
     {:noreply, Enum.reduce(s.order, s, &start_app/2)}
   end
 
-  def handle_info({:restart, id}, s), do: {:noreply, start_app(id, s)}
+  # Unless its permission was taken back meanwhile.
+  def handle_info({:restart, id}, s),
+    do: {:noreply, if(s.apps[id].state == :restarting, do: start_app(id, s), else: s)}
 
   def handle_info({port, {:data, {_, line}}}, s) when is_port(port) do
     case find_port(s, port) do
-      nil -> :ok
-      id -> IO.puts("LLMOS app #{id} | " <> AppToken.redact(line))
+      nil -> {:noreply, s}
+      id ->
+        if s.apps[id].waiting do
+          {:noreply, shut_in(s, id, Confine.answer(line), line)}
+        else
+          IO.puts("LLMOS app #{id} | " <> AppToken.redact(line))
+          {:noreply, s}
+        end
     end
-
-    {:noreply, s}
   end
 
   def handle_info({port, {:exit_status, code}}, s) when is_port(port) do
@@ -223,25 +264,11 @@ defmodule LlmOs.Apps do
 
       id ->
         ended(id)
-        a = s.apps[id]
-        failures = a.failures + 1
+        a = %{s.apps[id] | port: nil, isolation: nil}
 
-        if failures >= @exec_max_failures do
-          LlmOs.System.say("app_failed", [id, exit: code, starts: failures])
-
-          {:noreply,
-           put_app(s, id, %{
-             a
-             | port: nil,
-               failures: failures,
-               state: :failed,
-               error: "exited #{code}"
-           })}
-        else
-          LlmOs.System.say("app_exited", [id, exit: code, again_ms: @exec_restart_ms])
-          Process.send_after(self(), {:restart, id}, @exec_restart_ms)
-          {:noreply, put_app(s, id, %{a | port: nil, failures: failures, state: :restarting})}
-        end
+        if a.waiting,
+          do: {:noreply, not_shut_in(put_app(s, id, %{a | waiting: false}), id)},
+          else: {:noreply, exited(put_app(s, id, a), id, code)}
     end
   end
 
@@ -259,14 +286,144 @@ defmodule LlmOs.Apps do
   end
 
   def handle_call({:get, id}, _from, s) do
-    {:reply, s.apps[id] && Map.put(s.apps[id].manifest, :state, s.apps[id].state), s}
+    {:reply, s.apps[id] && Map.merge(s.apps[id].manifest, Map.take(s.apps[id], [:state, :socket])), s}
+  end
+
+  @impl true
+  def handle_cast({:unconfined, id, true}, s) do
+    # One that waited for it. An app that runs is left alone.
+    if match?(%{state: :failed}, s.apps[id]),
+      do: {:noreply, start_app(id, put_app(s, id, %{s.apps[id] | failures: 0}))},
+      else: {:noreply, s}
+  end
+
+  def handle_cast({:unconfined, id, false}, s) do
+    a = s.apps[id]
+
+    if a && not trusted?(a.manifest) && a.state in [:running, :restarting] && not shut_in?(a),
+      do: {:noreply, take_back(s, id)},
+      else: {:noreply, s}
+  end
+
+  defp exited(s, id, code) do
+    a = s.apps[id]
+    failures = a.failures + 1
+
+    if failures >= @exec_max_failures do
+      LlmOs.System.say("app_failed", [id, exit: code, starts: failures])
+      put_app(s, id, %{a | failures: failures, state: :failed, error: "exited #{code}"})
+    else
+      LlmOs.System.say("app_exited", [id, exit: code, again_ms: @exec_restart_ms])
+      Process.send_after(self(), {:restart, id}, @exec_restart_ms)
+      put_app(s, id, %{a | failures: failures, state: :restarting})
+    end
+  end
+
+  # -------------------------------------------------- who runs unconfined
+
+  # From the image, or from where a developer points this machine at; the data
+  # disk is where apps come from later.
+  defp trusted?(%{dir: dir}) do
+    data = LlmOs.Setup.data_dir()
+    is_nil(data) or not String.starts_with?(Path.expand(dir), Path.expand(Path.join(data, "apps")) <> "/")
+  end
+
+  # Nothing can shut in an app inside beam.smp, or the screen's process.
+  defp never_shut_in?(m), do: m.kind != :exec or m.screen != nil or wants_unconfined?(m)
+  defp wants_unconfined?(m), do: "unconfined" in Map.get(m, :permissions, [])
+
+  defp asks(m) do
+    asked = Map.get(m, :permissions, []) -- ["unconfined"]
+    if never_shut_in?(m) and not trusted?(m), do: asked ++ ["unconfined"], else: asked
+  end
+
+  # An app that turned out to need it: now it asks.
+  defp ask_too(id) do
+    list = for {i, p} <- permissions(), do: {i, if(i == id, do: Enum.uniq(p ++ ["unconfined"]), else: p)}
+    :ets.insert(__MODULE__, {:permissions, list})
+  end
+
+  defp may_run_unconfined?(m), do: trusted?(m) or LlmOs.Devices.allowed?(m.id, "unconfined")
+
+  defp shut_in?(%{manifest: m, isolation: i, waiting: waiting}),
+    do: m.screen == nil and (waiting or match?(%{level: "isolated"}, i))
+
+  # The launcher's first line.
+  defp shut_in(s, id, {:ok, enforced}, _line) do
+    a = s.apps[id]
+    # The part of an app that draws runs in the screen's process.
+    level = if a.manifest.screen, do: "partial", else: "isolated"
+    running(put_app(s, id, %{a | waiting: false, isolation: %{level: level, enforced: enforced}}), id)
+  end
+
+  defp shut_in(s, id, {:error, why}, _line), do: put_app(s, id, %{s.apps[id] | refused: AppToken.redact(why)})
+
+  defp shut_in(s, id, :other, line) do
+    a = s.apps[id]
+    put_app(s, id, %{a | refused: a.refused || AppToken.redact(line)})
+  end
+
+  # It ended without running the app, for this kernel cannot hold it: as it is
+  # only for whom it was allowed.
+  defp not_shut_in(s, id) do
+    a = s.apps[id]
+    why = a.refused || "the launcher said nothing"
+    LlmOs.System.say("app", [id, "cannot be confined", why: why])
+    if not trusted?(a.manifest), do: ask_too(id)
+
+    if may_run_unconfined?(a.manifest),
+      do: start_app(id, s, :open),
+      else: failed(s, id, "cannot be confined on this machine (#{why}); #{@needs_person}")
+  end
+
+  # Its stdin closes, or its processes in this VM are stopped; nothing makes
+  # sure of either, for it was not shut in.
+  defp take_back(s, id) do
+    a = s.apps[id]
+    if is_port(a.port), do: close(a.port)
+
+    if a.manifest.kind == :otp do
+      if a.monitor, do: Process.demonitor(a.monitor, [:flush])
+      _ = Application.stop(a.manifest.otp.app)
+    end
+
+    if a.manifest.screen, do: LlmOs.Display.home_from(id)
+    failed(put_app(s, id, %{a | port: nil, monitor: nil}), id, "#{@needs_person}; restart the machine to be sure that it is gone")
+  end
+
+  defp close(port) do
+    Port.close(port)
+  rescue
+    ArgumentError -> true
+  end
+
+  defp failed(s, id, msg) do
+    ended(id)
+    msg = AppToken.redact(msg)
+    LlmOs.System.say("app_failed", [id, msg])
+    put_app(s, id, %{s.apps[id] | state: :failed, error: msg, isolation: nil, waiting: false})
+  end
+
+  defp running(s, id) do
+    a = s.apps[id]
+    m = a.manifest
+
+    LlmOs.System.say("app", [
+      id,
+      kind: m.kind,
+      version: m.version,
+      screen: if(m.screen, do: "yes", else: "no"),
+      isolation: a.isolation.level
+    ])
+
+    put_app(s, id, %{a | state: :running, error: nil, monitor: monitor(m)})
   end
 
   defp find_port(s, port), do: Enum.find_value(s.apps, fn {id, a} -> a.port == port && id end)
   defp put_app(s, id, a), do: %{s | apps: Map.put(s.apps, id, a)}
 
   defp public(%{manifest: m, state: st, error: err} = a) do
-    %{
+    app = %{
       id: m.id,
       name: m.name,
       version: m.version,
@@ -277,8 +434,11 @@ defmodule LlmOs.Apps do
       mount: if((m.kind == :otp and m.otp.plug) || m.kind == :exec, do: "/apps/#{m.id}/"),
       expose: m.expose,
       license: m.license,
-      rss_kb: exec_rss_kb(a[:port])
+      rss_kb: if(a.isolation && a.isolation.enforced != [], do: Confine.rss_kb(m.id), else: exec_rss_kb(a.port))
     }
+
+    # Not there: not known, for it does not run.
+    if st == :running, do: Map.put(app, :isolation, a.isolation), else: app
   end
 
   # Memory of a running exec app's process; OTP apps share beam.smp's.
@@ -293,7 +453,12 @@ defmodule LlmOs.Apps do
 
   # --------------------------------------------------------------- starting
 
-  defp start_app(id, s) do
+  # `how`: `:confined`, or `:open` for what cannot be or need not be.
+  defp start_app(id, s), do: start_app(id, s, how(s.apps[id].manifest))
+
+  defp start_app(id, s, :ask), do: failed(s, id, @needs_person)
+
+  defp start_app(id, s, how) do
     a = s.apps[id]
     m = a.manifest
     File.mkdir_p(app_data(id))
@@ -303,6 +468,7 @@ defmodule LlmOs.Apps do
       try do
         case m.kind do
           :otp -> start_otp(m, token)
+          :exec when how == :confined -> start_confined(s, a, token)
           :exec -> start_exec(m, token)
           :screen -> {:ok, nil}
         end
@@ -311,21 +477,28 @@ defmodule LlmOs.Apps do
       end
 
     case result do
-      {:ok, port} ->
-        LlmOs.System.say("app", [
-          id,
-          kind: m.kind,
-          version: m.version,
-          screen: if(m.screen, do: "yes", else: "no")
-        ])
+      # The app runs when the launcher has said so.
+      {:ok, port, api} ->
+        socket = Path.join(base(id), "run/app.sock")
+        put_app(s, id, %{a | port: port, api: api, socket: socket, waiting: true, refused: nil})
 
-        put_app(s, id, %{a | state: :running, port: port, error: nil, monitor: monitor(m)})
+      {:ok, port} ->
+        open = %{level: "none", enforced: []}
+        running(put_app(s, id, %{a | port: port, socket: socket(id), isolation: open}), id)
+
+      {:error, :no_launcher} ->
+        not_shut_in(put_app(s, id, %{a | refused: "this image has no launcher for it"}), id)
 
       {:error, msg} ->
-        ended(id)
-        msg = AppToken.redact(msg)
-        LlmOs.System.say("app_failed", [id, msg])
-        put_app(s, id, %{a | state: :failed, error: msg})
+        failed(s, id, msg)
+    end
+  end
+
+  defp how(m) do
+    cond do
+      never_shut_in?(m) and not may_run_unconfined?(m) -> :ask
+      m.kind == :exec and not wants_unconfined?(m) -> :confined
+      true -> :open
     end
   end
 
@@ -420,6 +593,60 @@ defmodule LlmOs.Apps do
       nil -> :ok
       mod -> {:error, "#{name}: module #{inspect(mod)} already exists in llm-os"}
     end
+  end
+
+  # The API on a socket of the app's own, which nobody else may open, and the
+  # launcher. `{:ok, port, api}`.
+  defp start_confined(s, %{manifest: m} = a, token) do
+    uid = Confine.uid(m.id)
+
+    cond do
+      not File.regular?(m.exec.path) ->
+        {:error, "#{Path.relative_to(m.exec.path, m.dir)} is missing"}
+
+      Confine.launcher() == nil ->
+        {:error, :no_launcher}
+
+      other = Enum.find(s.order, &(&1 != m.id and s.apps[&1].api != nil and Confine.uid(&1) == uid)) ->
+        {:error, "has the same user as the app #{other}: give it another id"}
+
+      true ->
+        api = a.api || start_api(m.id, uid)
+        env = m |> env() |> Confine.env() |> Map.merge(token_env(token))
+
+        port =
+          Port.open({:spawn_executable, Confine.launcher()}, [
+            :binary,
+            :exit_status,
+            :stderr_to_stdout,
+            {:line, 4096},
+            args: Confine.args(m, base(m.id), app_data(m.id)),
+            env: env |> Enum.map(fn {k, v} -> {String.to_charlist(k), String.to_charlist(v)} end) |> only()
+          ])
+
+        {:ok, port, api}
+    end
+  end
+
+  defp start_api(id, uid) do
+    dir = Path.join(base(id), "api")
+    sock = Path.join(dir, "api.sock")
+    File.rm(sock)
+    File.mkdir_p!(dir)
+
+    {:ok, pid} =
+      Bandit.start_link(
+        plug: LlmOs.Display.Local,
+        scheme: :http,
+        ip: {:local, sock},
+        port: 0,
+        startup_log: false
+      )
+
+    # Until here only root could connect.
+    File.chmod!(sock, 0o600)
+    with {:error, reason} <- Confine.give(sock, uid), do: raise("#{sock}: #{reason}")
+    pid
   end
 
   defp start_exec(m, token) do

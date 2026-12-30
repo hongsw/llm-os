@@ -257,6 +257,7 @@ defmodule LlmOs.Router do
   post "/v1/llmos/apps/:id/open" do
     with true <- local?(conn) || :forbidden,
          %{screen: %{}} = app <- LlmOs.Apps.get(id) || :not_found,
+         :ok <- if(app.state == :running, do: :ok, else: {:error, "the app is #{app.state}"}),
          :ok <- LlmOs.Display.open(app) do
       json(conn, 200, %{ok: true, screen: id})
     else
@@ -1287,6 +1288,7 @@ defmodule LlmOs.Router do
   # browser is no reason to act. With a key it cannot send the key, so
   # nothing is looked at: behind a proxy the Host is not always the page's.
   # Programs that are not browsers send neither header.
+  # Only the network port: who asks on the local listeners has shown a token.
   defp own_pages(%{private: %{llmos_caller: _}} = conn, _opts), do: conn
   defp own_pages(%{private: %{llmos_local: true}} = conn, _opts), do: conn
   defp own_pages(%{method: m} = conn, _opts) when m in ["GET", "HEAD", "OPTIONS"], do: conn

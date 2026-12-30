@@ -34,12 +34,23 @@ class Delta {
 
 /// An app installed on the machine (GET /v1/llmos/apps, docs/apps/README.md).
 class AppInfo {
-  AppInfo({required this.id, required this.name, required this.state, required this.screen});
+  AppInfo({required this.id, required this.name, required this.state, required this.screen, this.waits = false});
   final String id;
   final String name;
   final String state;
   final bool screen;
+
+  /// It does not run: it cannot be confined, and nobody has allowed that yet
+  /// (docs/apps/README.md 4).
+  final bool waits;
 }
+
+/// Tells the BEAM that the person at the machine allowed the app to run
+/// unconfined. Not over HTTP, where every app could say it, but on this
+/// process's stdout (LlmOs.Display), with a word that only the home screen was
+/// given: other text that ends up there is not a permission.
+void allowUnconfined(String id) =>
+    stdout.writeln('llmos-req:allow ${Platform.environment['LLMOS_SCREEN_REQUEST'] ?? '-'} $id');
 
 class Api {
   /// [target] is "unix:/path/to.sock" or an http:// base URL.
@@ -171,19 +182,32 @@ class Api {
     try {
       final (code, body) = await _json('GET', '/v1/llmos/apps');
       if (code != 200 || body is! Map || body['data'] is! List) return const [];
+      final list = body['data'] as List;
+      final waits = list.any((a) => a is Map && a['state'] == 'failed') ? await _notAllowed() : const <String>{};
       return [
-        for (final a in body['data'] as List)
+        for (final a in list)
           if (a is Map)
             AppInfo(
               id: '${a['id']}',
               name: '${a['name'] ?? a['id']}',
               state: '${a['state']}',
               screen: a['screen'] == true,
+              waits: a['state'] == 'failed' && waits.contains('${a['id']}'),
             ),
       ];
     } catch (_) {
       return const [];
     }
+  }
+
+  /// The apps that ask to run unconfined and may not.
+  Future<Set<String>> _notAllowed() async {
+    final (code, body) = await _json('GET', '/v1/llmos/devices/grants');
+    if (code != 200 || body is! Map || body['data'] is! List) return const {};
+    return {
+      for (final g in body['data'] as List)
+        if (g is Map && g['permission'] == 'unconfined' && g['granted'] == false) '${g['app']}',
+    };
   }
 
   /// Asks the OS to show an app's screen in place of this one. On success

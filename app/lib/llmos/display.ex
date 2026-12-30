@@ -26,6 +26,11 @@ defmodule LlmOs.Display do
   never in this server's state, and what `flutter_fb` prints goes to the log,
   so it does not print `a:` lines.
 
+  A person at the home screen lets an app run unconfined the same way
+  (`LlmOs.Devices`): `llmos-req:allow <word> <app id>`, where `<word>` is what
+  that start of the home screen got in `LLMOS_SCREEN_REQUEST`. An app's screen
+  gets none, and text of others that the home screen prints cannot say it.
+
   The screen reaches the API on a Unix socket, `/tmp/llmos.sock`, served by
   a second Bandit listener with the same router. Not on `127.0.0.1:8080`:
   Asterinas (`ec5bb9e`) binds `0.0.0.0` to one interface only, the NIC when
@@ -100,6 +105,9 @@ defmodule LlmOs.Display do
   @doc "Back to the home screen."
   def home, do: switch(:home)
 
+  @doc "Back to the home screen if the screen of app `id` is shown: it may no longer run."
+  def home_from(id), do: if(Process.whereis(__MODULE__), do: GenServer.cast(__MODULE__, {:home_from, id}), else: :ok)
+
   defp switch(target) do
     if Process.whereis(__MODULE__),
       do: GenServer.call(__MODULE__, {:switch, target}),
@@ -145,6 +153,7 @@ defmodule LlmOs.Display do
        failures: 0,
        screen: :home,
        next: nil,
+       word: nil,
        key: LlmOs.ApiKey.show_at_boot?()
      }}
   end
@@ -171,6 +180,9 @@ defmodule LlmOs.Display do
         if(LlmOs.Cmdline.get("llmos.ui_stats") == "1", do: ["--stats"], else: []) ++
         engine_switches()
 
+    word = if state.screen == :home, do: Base.url_encode64(:crypto.strong_rand_bytes(18))
+    env = [{~c"HOME", ~c"/tmp"}, {~c"LLMOS_APP_TOKEN", String.to_charlist(token)}] ++ if(word, do: [{~c"LLMOS_SCREEN_REQUEST", String.to_charlist(word)}], else: [])
+
     port =
       Port.open({:spawn_executable, loader}, [
         :binary,
@@ -180,12 +192,12 @@ defmodule LlmOs.Display do
         args: args,
         cd: @root,
         # An app's screen is the app's code: beam.smp's environment is not for it.
-        env: LlmOs.Apps.only([{~c"HOME", ~c"/tmp"}, {~c"LLMOS_APP_TOKEN", String.to_charlist(token)}])
+        env: LlmOs.Apps.only(env)
       ])
 
     IO.puts("LLMOS ui=flutter started screen=#{screen_name(state.screen)} uptime=#{LlmOs.System.uptime()}")
     Process.send_after(self(), {:memory, port}, 20_000)
-    {:noreply, %{state | port: port, starts: state.starts + 1, drawn: false}}
+    {:noreply, %{state | port: port, starts: state.starts + 1, drawn: false, word: word}}
   end
 
   # One line with the screen's memory, once it has settled (docs/flutter-ui.md).
@@ -228,6 +240,11 @@ defmodule LlmOs.Display do
         :ok
     end
 
+    {:noreply, state}
+  end
+
+  def handle_info({port, {:data, {_, "llmos-req:allow " <> rest}}}, %{port: port, screen: :home} = state) do
+    allow(String.split(rest), state.word)
     {:noreply, state}
   end
 
@@ -326,6 +343,14 @@ defmodule LlmOs.Display do
     {:reply, :ok, state}
   end
 
+  @doc false
+  def allow([word, id], word) when is_binary(word) do
+    with {:error, reason} <- LlmOs.Devices.set_grant(id, "unconfined", true, {"console", nil}),
+         do: LlmOs.System.say("app", [id, "not allowed", reason: inspect(reason)])
+  end
+
+  def allow(_, _), do: LlmOs.System.say("app", ["not allowed", reason: "not from the home screen"])
+
   # Nothing for a key from the command line: the lines have no word for it.
   defp send_key(%{port: port, screen: :home}) when port != nil do
     case {LlmOs.ApiKey.info(), LlmOs.ApiKey.reveal()} do
@@ -336,6 +361,18 @@ defmodule LlmOs.Display do
   end
 
   defp send_key(_), do: :ok
+
+  @impl true
+  def handle_cast({:home_from, id}, state) do
+    cond do
+      match?({:app, %{id: ^id}}, state.next) -> {:noreply, %{state | next: :home}}
+      state.next != nil or not match?({:app, %{id: ^id}}, state.screen) -> {:noreply, state}
+      state.port == nil -> {:noreply, %{state | screen: :home}}
+      true ->
+        Port.command(state.port, "q:\n")
+        {:noreply, %{state | next: :home}}
+    end
+  end
 
   defp same?(:home, :home), do: true
   defp same?({:app, %{id: a}}, {:app, %{id: a}}), do: true
