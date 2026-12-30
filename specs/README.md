@@ -55,3 +55,5 @@ llm-os의 바깥과 맞닿는 약속(계약)과 그 원본 파일, 검사 방법
 
 - `main`에 브랜치 보호가 없다(2026-12-21 확인). 그래서 CODEOWNERS는 리뷰를 **요청**할 뿐 머지를 막지 않는다. 막으려면 소유자가 `main`에 "Require a pull request", "Require review from Code Owners", 필수 상태 검사 `contracts / schemas`, `test / mix-test`를 켜야 한다. 소유자 혼자인 저장소에서는 자기 PR을 스스로 승인할 수 없으므로, 켜면 작성자가 소유자 본인일 때 관리자 우회(bypass)가 필요하다.
 - 표준입력 줄 형식(`c:`/`k:`/`q:`)과 TLA+ 모델 ↔ Elixir 코드의 대응은 사람이 맞춘다.
+
+Implementation staging: speech/retrieval and read-only knowledge routes from the approved drafts are mirrored in `llmos.v1.yaml`. Knowledge PUT/DELETE remain fail-closed pending the scoped write/audit addendum (#121); see `examples/voice-knowledge/README.md` for the explicitly limited snapshot reader and client RAG.

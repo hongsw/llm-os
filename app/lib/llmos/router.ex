@@ -78,6 +78,35 @@ defmodule LlmOs.Router do
     send_resp(conn, 200, "ok\n")
   end
 
+  get "/v1/llmos/knowledge/sources/:id" do
+    LlmOs.KnowledgeRead.get(conn, id, :source)
+  end
+  get "/v1/llmos/knowledge/wiki/:id" do
+    LlmOs.KnowledgeRead.get(conn, id, :wiki)
+  end
+  post "/v1/llmos/knowledge/graph/query" do
+    LlmOs.KnowledgeRead.graph(conn)
+  end
+  put "/v1/llmos/knowledge/sources/:id" do
+    error(conn, 403, "Knowledge writes require approved authority and audit support", "approval_required", "approval_required")
+  end
+  delete "/v1/llmos/knowledge/sources/:id" do
+    error(conn, 403, "Knowledge writes require approved authority and audit support", "approval_required", "approval_required")
+  end
+
+  post "/v1/embeddings" do
+    LlmOs.Providers.Api.handle(conn, "embed")
+  end
+  post "/v1/rerank" do
+    LlmOs.Providers.Api.handle(conn, "rerank")
+  end
+  post "/v1/llmos/speech/transcribe" do
+    LlmOs.Providers.Api.handle(conn, "stt")
+  end
+  post "/v1/llmos/speech/synthesize" do
+    LlmOs.Providers.Api.handle(conn, "tts")
+  end
+
   get "/v1/models" do
     if gateway?(), do: LlmOs.Gateway.models(conn), else: builtin_models(conn)
   end
