@@ -1,0 +1,83 @@
+openapi: 3.1.0
+info:
+  title: llm-os bounded speech provider proposal
+  version: 0.1.0-draft
+  description: >-
+    Explicit uploaded speech only; a request never activates a microphone.
+    A client obtains microphone permission through an explicit user action.
+    Operator-configured model aliases select isolated providers, never arbitrary
+    URLs or filesystem paths. No audio is retained by default. One in-flight
+    request per provider, 30 seconds input audio, 12 MB JSON body, 120 second timeout.
+    Cancellation discards pending output and requests provider cancellation; CPU
+    inference may finish internally and must not be advertised as a hard interrupt.
+security:
+  - bearer: []
+paths:
+  /v1/llmos/speech/transcribe:
+    post:
+      operationId: transcribeSpeech
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [model, audio, language]
+              properties:
+                model: {type: string, minLength: 1, maxLength: 128}
+                audio: {type: string, contentEncoding: base64, minLength: 1, maxLength: 11000000}
+                language: {enum: [ko, en]}
+      responses:
+        '200':
+          description: Recognized text; never a claimed LLM answer
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [text, model, language]
+                properties:
+                  text: {type: string}
+                  model: {type: string}
+                  language: {enum: [ko, en]}
+        default: {$ref: '#/components/responses/Error'}
+  /v1/llmos/speech/synthesize:
+    post:
+      operationId: synthesizeSpeech
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [model, text, language, voice]
+              properties:
+                model: {type: string, minLength: 1, maxLength: 128}
+                text: {type: string, minLength: 1, maxLength: 1000}
+                language: {enum: [ko, en]}
+                voice: {type: string, minLength: 1, maxLength: 64}
+      responses:
+        '200':
+          description: Playable WAV speech; client playback remains explicit or user-enabled
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [audio, format, sample_rate, model]
+                properties:
+                  audio: {type: string, contentEncoding: base64}
+                  format: {const: wav}
+                  sample_rate: {type: integer, minimum: 8000, maximum: 96000}
+                  model: {type: string}
+        default: {$ref: '#/components/responses/Error'}
+components:
+  securitySchemes:
+    bearer: {type: http, scheme: bearer}
+  responses:
+    Error:
+      description: >-
+        400 invalid_request or unsupported_audio (including unknown model/voice);
+        401 authentication_error; 413 input_too_large; 429 busy;
+        502 upstream_error; 503 provider_unavailable; 504 upstream_timeout.
+        Never return internal provider addresses, paths, credentials or raw exceptions.
