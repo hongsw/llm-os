@@ -34,7 +34,7 @@
 | 감사 로그 | 기록과 해시 사슬은 **host가 강제.** 파일을 직접 고치는 앱은 못 막는다 | [persistence](persistence.ko.md) |
 | 업스트림 키 | API 응답에 값이 나오지 않는다. 파일은 0600이지만 앱도 같은 사용자다 | [`setup.ex`](../app/lib/llmos/setup.ex), [앱 4장](apps/README.md#4-권한-경계) |
 | 관리 토큰 | 서명 방식이면 기계에 공개 키만 있다. 전환 기간의 공유 비밀은 기계에 있다 | [`admin_token.ex`](../app/lib/llmos/admin_token.ex) |
-| 네트워크의 API 키 | 키가 있으면 **host가 강제.** 없으면 열려 있다. 모든 주소에서 HTTP로 듣는다 | [`router.ex`](../app/lib/llmos/router.ex)의 `api_key`, [`application.ex`](../app/lib/llmos/application.ex) |
+| 네트워크의 API 키 | **host가 강제.** 키를 받지 못한 기계는 스스로 만든다. `llmos.api_key_auto=0`을 적은 기계만 열려 있다([first-boot-key 13절](first-boot-key.ko.md#13-기본값으로-바꾸기-2026-12-28)). 모든 주소에서 HTTP로 듣는다 | [`router.ex`](../app/lib/llmos/router.ex)의 `api_key`, [`application.ex`](../app/lib/llmos/application.ex) |
 | 앱 경로의 네트워크 공개 | **host가 강제.** `expose: true`만 | [`mount.ex`](../app/lib/llmos/apps/mount.ex) |
 | `otp` 앱의 격리 | **없다.** 같은 VM | [`apps.ex`](../app/lib/llmos/apps.ex)의 `start_otp` |
 | `exec` 앱의 격리 | **프로세스가 나뉜 것뿐.** 같은 사용자, 한도 없음 | [`apps.ex`](../app/lib/llmos/apps.ex)의 `start_exec` |

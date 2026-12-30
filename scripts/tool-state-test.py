@@ -63,7 +63,7 @@ def http(method, path, body=None, timeout=900):
 
 
 def boot(mode, args):
-    env = dict(os.environ, LLMOS_QEMU_NAME=NAME)
+    env = dict(os.environ, NO_KEY="1", LLMOS_QEMU_NAME=NAME)
     extra = []
     if mode == "gateway":
         env["MODEL_IMG"] = ""

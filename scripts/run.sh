@@ -9,6 +9,8 @@
 #   MEM=2G  SMP=2            guest memory and vCPUs
 #   CPU=host                 QEMU -cpu model (KVM); with TCG a fixed model is used
 #   HTTP_PORT=18080          host port forwarded to the guest's 8080
+#   API_KEY=... | NO_KEY=1   the network API's key, or none (open); neither: the
+#                            machine's own key (scripts/key-args.sh)
 #   MODEL_IMG=build/model.raw  ext2 volume with /models/*.gguf; attached and
 #                            mounted on /data when the file exists
 #   DISK=nvme|virtio         how the volume is attached (default: nvme on
@@ -21,6 +23,7 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 BUILD=${BUILD:-build}; KERNEL=${KERNEL:-asterinas}; MODE=${MODE:-app}
 [ "$KERNEL" = tyn ] && exec scripts/run-tyn.sh "$@"
+. scripts/key-args.sh; KEY_ARGS=$(key_args "$@")
 MEM=${MEM:-2G}; SMP=${SMP:-2}; HTTP_PORT=${HTTP_PORT:-18080}
 MODEL_IMG=${MODEL_IMG-$BUILD/model.raw}
 ACCEL=${ACCEL:-$([ -w /dev/kvm ] && echo kvm || echo tcg)}
@@ -59,4 +62,4 @@ exec scripts/qemu.sh \
   -rtc "${QEMU_RTC:-base=utc}" \
   "${DATA[@]}" \
   -kernel "$KIMG" -initrd "$BUILD/initramfs.cpio.gz" \
-  -append "$CMD uniapp.mode=$MODE $*"
+  -append "$CMD uniapp.mode=$MODE $KEY_ARGS $*"
