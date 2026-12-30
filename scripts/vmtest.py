@@ -171,6 +171,11 @@ def free_port():
         return s.getsockname()[1]
 
 
+# The tests use the API without a key, on 127.0.0.1. Said for both kernels: left
+# alone the machine makes itself a key, except from an image of mkusb.sh.
+OPEN = "llmos.api_key_auto=0"
+
+
 def make_iso(kernel, out, cmdline):
     """The boot image for Asterinas; None for linux-min, which needs none."""
     if kernel != "asterinas":
@@ -178,7 +183,7 @@ def make_iso(kernel, out, cmdline):
     path = os.path.join(out, "boot.iso")
     r = subprocess.run([ROOT + "/scripts/mkusb.sh", path], stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                        env=dict(os.environ, BUILD=BUILD, KERNEL=os.path.join(BUILD, KERNELS[kernel]),
-                                MODEL="", DATA="auto", TIMEOUT="0", THREADS="1", API_KEY="", EXTRA=cmdline))
+                                MODEL="", DATA="auto", TIMEOUT="0", THREADS="1", API_KEY="", EXTRA=f"{OPEN} {cmdline}"))
     check(r.returncode == 0, "mkusb.sh: " + r.stdout.decode(errors="replace")[-800:])
     return path
 
@@ -212,7 +217,7 @@ class Vm:
         else:
             args += ["-kernel", os.path.join(BUILD, KERNELS[kernel]), "-initrd", os.path.join(BUILD, "initramfs.cpio.gz"),
                      "-append", "console=ttyS0 quiet loglevel=3 rdinit=/init vga=0x343 uniapp.mode=app uniapp.data=auto "
-                                "llmos.threads=1 " + cmdline]
+                                f"llmos.threads=1 {OPEN} {cmdline}"]
         self.monport = mon
         self.log = open(os.path.join(out, tag + ".serial.log"), "wb")
         self.t0 = time.time()

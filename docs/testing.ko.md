@@ -113,7 +113,7 @@ scripts/native-test.sh                  # C++ (1분, 처음에 llama.cpp를 빌�
 순서대로, 하나에 PR 하나.
 
 1. **앱 E2E**: `examples/apps`의 앱을 볼륨에 넣고 홈에서 열고 돌아온다. 앱 격리의 부정 시험이 붙을 자리가 된다.
-2. **글자 콘솔과 첫 부팅 키를 CI로**: 있는 `console-test.py`와 `first-boot-key-test.py`를 공통 도구(`scripts/vmtest.py`) 위로 옮긴다. 지금 열려 있는 PR(#90)이 같은 파일을 고치고 있어 그 뒤에 한다.
+2. **글자 콘솔과 첫 부팅 키를 CI로**: 있는 `console-test.py`와 `first-boot-key-test.py`를 공통 도구(`scripts/vmtest.py`) 위로 옮긴다. 지금 열려 있는 PR(#90)이 같은 파일을 고치고 있어 그 뒤에 한다. 지금 CI의 부팅 시험은 `llmos.api_key_auto=0`으로 키 없이 돈다. 기본값인 "기계가 키를 만든다"를 부팅해서 보는 것은 `first-boot-key-test.py`뿐이다.
 3. **USB 이미지의 UEFI 부팅을 CI로**: 두 커널. `mkusb.sh`가 linux-min 이미지를 만들 수 있게 된 뒤에.
 4. **`/init`의 단위 시험**: 인자 해석과 마운트 순서를 부팅 없이.
 5. **Asterinas의 메모리 하한**: 7절의 패닉을 고치는 PR이 스모크에 2048 MB 부팅을 더한다.
