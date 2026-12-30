@@ -610,6 +610,14 @@ defmodule LlmOs.Router do
             park(conn, req, parked, reply, task_now)
         end
 
+      # A change call nobody asked for: the machine answers, with the values
+      # it has, instead of a model that would say it changed them.
+      {:refused, result, note} ->
+        lang = conn |> get_resp_header("x-llmos-lang") |> List.first() || "en"
+        text = settings_note(LlmOs.Lang.strings(lang), note, LlmOs.Control.effective())
+        result = put_in(result.message["content"], text)
+        tool_outcome(conn, req, {:ok, result}, reply)
+
       {:error, status, msg, type} ->
         error(conn, status, msg, type)
     end
@@ -830,16 +838,17 @@ defmodule LlmOs.Router do
 
   defp note(lang, seqs, cur) do
     t = LlmOs.Lang.strings(lang)
+    done = if seqs == [], do: t["none"], else: Enum.map_join(seqs, ", ", &"##{&1}")
+    t |> settings_note("claim_unverified", cur) |> String.replace("{done}", done)
+  end
 
+  defp settings_note(t, key, cur) do
     show = fn
       nil -> t["upstream_default"]
       v -> to_string(v)
     end
 
-    done = if seqs == [], do: t["none"], else: Enum.map_join(seqs, ", ", &"##{&1}")
-
-    t["claim_unverified"]
-    |> String.replace("{done}", done)
+    t[key]
     |> String.replace("{t}", show.(cur["temperature"]))
     |> String.replace("{m}", show.(cur["max_tokens"]))
   end
