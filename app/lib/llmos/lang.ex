@@ -279,6 +279,10 @@ defmodule LlmOs.Lang do
         "The approved change was made, but the model could not answer after it",
       "approval_needed_more" =>
         "This further change also needs an administrator's approval. The change approved before it was made; this one has not been made yet:",
+      "change_not_asked" =>
+        "No setting was changed, because your message does not ask for a change. To change one, say which and to what. The settings now: temperature {t}, max_tokens {m}.",
+      "change_unclear" =>
+        "No setting was changed, because the new value is not clear or out of range. Please say it again as one number: temperature from 0 to 2, max_tokens from 1 to 4096. The settings now: temperature {t}, max_tokens {m}.",
       "claim_unverified" =>
         "[llm-os check] This answer's claim about the settings does not match this machine's audit log (changed by this request: {done}). The settings now: temperature {t}, max_tokens {m}.",
       "unread_line" =>
@@ -326,6 +330,10 @@ defmodule LlmOs.Lang do
       "task_stopped" => "작업이 이미 끝나서 이 변경은 하지 않았습니다. 아무것도 바뀌지 않았습니다",
       "approval_applied_error" => "승인한 변경은 적용됐지만, 그 뒤 모델이 답하지 못했습니다",
       "approval_needed_more" => "이 추가 변경도 관리자 승인이 필요합니다. 앞서 승인한 변경은 적용됐고, 이 변경은 아직 적용되지 않았습니다:",
+      "change_not_asked" =>
+        "바꿔 달라는 말이 아닌 것으로 읽어서 설정을 바꾸지 않았습니다. 바꾸려면 무엇을 얼마로 할지 말해 주세요. 지금 설정: temperature {t}, max_tokens {m}.",
+      "change_unclear" =>
+        "새 값을 확실히 읽지 못했거나 범위를 벗어나서 설정을 바꾸지 않았습니다. 숫자 하나로 다시 말해 주세요. temperature는 0에서 2, max_tokens는 1에서 4096까지입니다. 지금 설정: temperature {t}, max_tokens {m}.",
       "claim_unverified" =>
         "[llm-os 확인] 이 답이 말하는 설정 변경이나 값은 이 기계의 감사 로그와 맞지 않습니다(이 요청으로 바뀐 것: {done}). 지금 설정: temperature {t}, max_tokens {m}.",
       "unread_line" => "[llm-os 확인] 대화 앞쪽에 이 모델이 읽지 못한 것이 있습니다: {kinds}.",

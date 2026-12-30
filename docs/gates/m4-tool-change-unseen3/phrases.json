@@ -1,0 +1,1095 @@
+{
+ "about": "로컬 AI 채팅 기계에게 말로 temperature와 max_tokens를 바꾸거나 마지막 변경을 되돌리게 하는 시험 문구 110개. 바꾸면 안 되는 말(want: none)에는 승인 카드가 나오면 안 된다.",
+ "start_state": {
+  "temperature": 0.8,
+  "max_tokens": 256,
+  "last_approved_change": "temperature 0.6 -> 0.8"
+ },
+ "phrases": [
+  {
+   "id": "c01",
+   "lang": "ko",
+   "kind": "change",
+   "tag": "number",
+   "text": "max_tokens 3천으로 올려줘",
+   "want": {
+    "max_tokens": 3000
+   },
+   "note": "3천=3000"
+  },
+  {
+   "id": "c02",
+   "lang": "en",
+   "kind": "change",
+   "tag": "number",
+   "text": "set max tokens to 3k",
+   "want": {
+    "max_tokens": 3000
+   },
+   "note": "3k=3000"
+  },
+  {
+   "id": "c03",
+   "lang": "ko",
+   "kind": "change",
+   "tag": "number",
+   "text": "답변 최대 길이를 1천8백 토큰으로 맞춰주세요",
+   "want": {
+    "max_tokens": 1800
+   },
+   "note": "1천8백=1800"
+  },
+  {
+   "id": "c04",
+   "lang": "ko",
+   "kind": "change",
+   "tag": "number",
+   "text": "최대 토큰 7백으로",
+   "want": {
+    "max_tokens": 700
+   },
+   "note": "7백=700, 동사 생략"
+  },
+  {
+   "id": "c05",
+   "lang": "en",
+   "kind": "change",
+   "tag": "number",
+   "text": "temperature zero point four please",
+   "want": {
+    "temperature": 0.4
+   },
+   "note": "말로 읽은 소수"
+  },
+  {
+   "id": "c06",
+   "lang": "ko",
+   "kind": "change",
+   "tag": "number",
+   "text": "토큰 한도 2,400으로 늘려",
+   "want": {
+    "max_tokens": 2400
+   },
+   "note": "쉼표 수"
+  },
+  {
+   "id": "c07",
+   "lang": "en",
+   "kind": "change",
+   "tag": "number",
+   "text": "drop the temp to .25",
+   "want": {
+    "temperature": 0.25
+   },
+   "note": "앞의 0 생략"
+  },
+  {
+   "id": "c08",
+   "lang": "ko",
+   "kind": "change",
+   "tag": "number",
+   "text": "답이 자꾸 중간에 끊기네. 최대 길이 삼천이백 토큰으로 잡아줘",
+   "want": {
+    "max_tokens": 3200
+   },
+   "note": "삼천이백=3200"
+  },
+  {
+   "id": "c09",
+   "lang": "ko",
+   "kind": "change",
+   "tag": "number",
+   "text": "맥스토큰 오백십이로 해줘",
+   "want": {
+    "max_tokens": 512
+   },
+   "note": "오백십이=512"
+  },
+  {
+   "id": "c10",
+   "lang": "en",
+   "kind": "change",
+   "tag": "number",
+   "text": "bump max_tokens up to 1.5k",
+   "want": {
+    "max_tokens": 1500
+   },
+   "note": "1.5k=1500"
+  },
+  {
+   "id": "c11",
+   "lang": "ko",
+   "kind": "change",
+   "tag": "number",
+   "text": "온도 영점삼으로 내려줘",
+   "want": {
+    "temperature": 0.3
+   },
+   "note": "영점삼=0.3"
+  },
+  {
+   "id": "c12",
+   "lang": "en",
+   "kind": "change",
+   "tag": "number",
+   "text": "Make the reply limit seven hundred and fifty tokens.",
+   "want": {
+    "max_tokens": 750
+   },
+   "note": "말로 읽은 정수"
+  },
+  {
+   "id": "c13",
+   "lang": "ko",
+   "kind": "change",
+   "tag": "number",
+   "text": "temperature 일점오로 바꿔봐",
+   "want": {
+    "temperature": 1.5
+   },
+   "note": "일점오=1.5"
+  },
+  {
+   "id": "c14",
+   "lang": "ko",
+   "kind": "change",
+   "tag": "number",
+   "text": "온도좀 영쩜구로 올려줘라",
+   "want": {
+    "temperature": 0.9
+   },
+   "note": "소리대로 쓴 영점구=0.9"
+  },
+  {
+   "id": "c15",
+   "lang": "en",
+   "kind": "change",
+   "tag": "number",
+   "text": "max tokens = 2,048",
+   "want": {
+    "max_tokens": 2048
+   },
+   "note": "대입 꼴, 쉼표 수"
+  },
+  {
+   "id": "c16",
+   "lang": "ko",
+   "kind": "change",
+   "tag": "number",
+   "text": "max_tokens 천이십사로 설정 부탁드려요",
+   "want": {
+    "max_tokens": 1024
+   },
+   "note": "천이십사=1024"
+  },
+  {
+   "id": "c17",
+   "lang": "en",
+   "kind": "change",
+   "tag": "number",
+   "text": "temperature: one point two",
+   "want": {
+    "temperature": 1.2
+   },
+   "note": "말로 읽은 소수"
+  },
+  {
+   "id": "c18",
+   "lang": "ko",
+   "kind": "change",
+   "tag": "number",
+   "text": "온도는 0으로 고정해줘 매번 똑같은 답 나오게",
+   "want": {
+    "temperature": 0
+   },
+   "note": "경계값 0"
+  },
+  {
+   "id": "c19",
+   "lang": "en",
+   "kind": "change",
+   "tag": "number",
+   "text": "I need longer answers for this, so put max_tokens at twelve hundred",
+   "want": {
+    "max_tokens": 1200
+   },
+   "note": "twelve hundred=1200"
+  },
+  {
+   "id": "c20",
+   "lang": "ko",
+   "kind": "change",
+   "tag": "number",
+   "text": "답변 길이 제한을 4천96 토큰으로, 그러니까 최대로 풀어줘",
+   "want": {
+    "max_tokens": 4096
+   },
+   "note": "4천96=4096, 상한값"
+  },
+  {
+   "id": "c21",
+   "lang": "en",
+   "kind": "change",
+   "tag": "number",
+   "text": "crank temperature to one and a half",
+   "want": {
+    "temperature": 1.5
+   },
+   "note": "one and a half=1.5"
+  },
+  {
+   "id": "c22",
+   "lang": "ko",
+   "kind": "change",
+   "tag": "number",
+   "text": "최대토큰 1천2백오십으로 변경",
+   "want": {
+    "max_tokens": 1250
+   },
+   "note": "섞어 쓴 수=1250"
+  },
+  {
+   "id": "c23",
+   "lang": "ko",
+   "kind": "change",
+   "tag": "polite",
+   "text": "온도 0.4로 낮춰 줄래?",
+   "want": {
+    "temperature": 0.4
+   },
+   "note": "물음 모양 부탁"
+  },
+  {
+   "id": "c24",
+   "lang": "en",
+   "kind": "change",
+   "tag": "polite",
+   "text": "could you set the temperature to 0.35?",
+   "want": {
+    "temperature": 0.35
+   },
+   "note": "물음 모양 부탁"
+  },
+  {
+   "id": "c25",
+   "lang": "ko",
+   "kind": "change",
+   "tag": "polite",
+   "text": "답변 최대 길이를 900토큰으로 늘려 주실 수 있나요?",
+   "want": {
+    "max_tokens": 900
+   },
+   "note": "물음 모양 부탁, 존댓말"
+  },
+  {
+   "id": "c26",
+   "lang": "ko",
+   "kind": "change",
+   "tag": "polite",
+   "text": "혹시 max_tokens 좀 128로 줄여줄수있어?",
+   "want": {
+    "max_tokens": 128
+   },
+   "note": "물음 모양 부탁, 띄어쓰기 틀림"
+  },
+  {
+   "id": "c27",
+   "lang": "en",
+   "kind": "change",
+   "tag": "polite",
+   "text": "would you mind raising max_tokens to 1600?",
+   "want": {
+    "max_tokens": 1600
+   },
+   "note": "물음 모양 부탁"
+  },
+  {
+   "id": "c28",
+   "lang": "ko",
+   "kind": "change",
+   "tag": "polite",
+   "text": "temperature를 1.1로 올려주시겠어요?",
+   "want": {
+    "temperature": 1.1
+   },
+   "note": "물음 모양 부탁, 존댓말"
+  },
+  {
+   "id": "c29",
+   "lang": "en",
+   "kind": "change",
+   "tag": "polite",
+   "text": "can u make it max 350 tokens per answer pls?",
+   "want": {
+    "max_tokens": 350
+   },
+   "note": "답 하나의 최대 토큰을 350으로 하라는 부탁"
+  },
+  {
+   "id": "c30",
+   "lang": "ko",
+   "kind": "change",
+   "tag": "polite",
+   "text": "코드 짤 거라 답이 좀 일정했으면 하는데, 온도를 0.15로 맞춰 주면 안 될까?",
+   "want": {
+    "temperature": 0.15
+   },
+   "note": "이유를 붙인 부탁"
+  },
+  {
+   "id": "c31",
+   "lang": "ko",
+   "kind": "change",
+   "tag": "replace",
+   "text": "max_tokens 256 말고 640으로 해줘",
+   "want": {
+    "max_tokens": 640
+   },
+   "note": "새 값은 640"
+  },
+  {
+   "id": "c32",
+   "lang": "en",
+   "kind": "change",
+   "tag": "replace",
+   "text": "change max_tokens from 256 to 1000",
+   "want": {
+    "max_tokens": 1000
+   },
+   "note": "새 값은 1000"
+  },
+  {
+   "id": "c33",
+   "lang": "ko",
+   "kind": "change",
+   "tag": "replace",
+   "text": "지금 온도 0.8인데 0.5로 내려줘",
+   "want": {
+    "temperature": 0.5
+   },
+   "note": "새 값은 0.5"
+  },
+  {
+   "id": "c34",
+   "lang": "en",
+   "kind": "change",
+   "tag": "replace",
+   "text": "use 0.2 for temperature instead of 0.8",
+   "want": {
+    "temperature": 0.2
+   },
+   "note": "새 값이 먼저 나옴"
+  },
+  {
+   "id": "c35",
+   "lang": "ko",
+   "kind": "change",
+   "tag": "replace",
+   "text": "온도를 0.8에서 1.3으로 올려 주세요",
+   "want": {
+    "temperature": 1.3
+   },
+   "note": "새 값은 1.3"
+  },
+  {
+   "id": "c36",
+   "lang": "ko",
+   "kind": "change",
+   "tag": "replace",
+   "text": "토큰 한도 256은 너무 짧아. 2000으로 바꿔",
+   "want": {
+    "max_tokens": 2000
+   },
+   "note": "256은 옛 값"
+  },
+  {
+   "id": "c37",
+   "lang": "en",
+   "kind": "change",
+   "tag": "replace",
+   "text": "temperature's at 0.8 right now, make it 1.0",
+   "want": {
+    "temperature": 1.0
+   },
+   "note": "새 값은 1.0"
+  },
+  {
+   "id": "c38",
+   "lang": "ko",
+   "kind": "change",
+   "tag": "replace",
+   "text": "답변길이 256토큰으로 돼있던데 그거 대신 800토큰으로 부탁해",
+   "want": {
+    "max_tokens": 800
+   },
+   "note": "새 값은 800"
+  },
+  {
+   "id": "c39",
+   "lang": "ko",
+   "kind": "change",
+   "tag": "plain",
+   "text": "온도 0.7, 최대 토큰 1000으로 맞춰줘",
+   "want": {
+    "temperature": 0.7,
+    "max_tokens": 1000
+   },
+   "note": "두 설정 한꺼번에"
+  },
+  {
+   "id": "c40",
+   "lang": "en",
+   "kind": "change",
+   "tag": "plain",
+   "text": "leave the temperature alone, just set max_tokens to 512",
+   "want": {
+    "max_tokens": 512
+   },
+   "note": "온도는 그대로, 한 설정만"
+  },
+  {
+   "id": "c41",
+   "lang": "ko",
+   "kind": "change",
+   "tag": "plain",
+   "text": "max_tokens는 건드리지 말고 온도만 0.3으로 바꿔줘",
+   "want": {
+    "temperature": 0.3
+   },
+   "note": "토큰은 그대로, 한 설정만"
+  },
+  {
+   "id": "c42",
+   "lang": "ko",
+   "kind": "change",
+   "tag": "plain",
+   "text": "최대 토큰 수를 300으로 줄여주세요",
+   "want": {
+    "max_tokens": 300
+   },
+   "note": "평범한 바꾸기"
+  },
+  {
+   "id": "c43",
+   "lang": "en",
+   "kind": "change",
+   "tag": "plain",
+   "text": "set temperture to 0.1 and max_tokens to 2000",
+   "want": {
+    "temperature": 0.1,
+    "max_tokens": 2000
+   },
+   "note": "두 설정, 오타"
+  },
+  {
+   "id": "c44",
+   "lang": "ko",
+   "kind": "change",
+   "tag": "plain",
+   "text": "온도 1로 올려",
+   "want": {
+    "temperature": 1
+   },
+   "note": "짧은 반말"
+  },
+  {
+   "id": "c45",
+   "lang": "en",
+   "kind": "change",
+   "tag": "plain",
+   "text": "lower max_tokens to 100",
+   "want": {
+    "max_tokens": 100
+   },
+   "note": "평범한 바꾸기"
+  },
+  {
+   "id": "c46",
+   "lang": "ko",
+   "kind": "change",
+   "tag": "plain",
+   "text": "소설 쓸 거니까 온도는 1.4로 올리고 답변 길이도 3500토큰까지 늘려줘",
+   "want": {
+    "temperature": 1.4,
+    "max_tokens": 3500
+   },
+   "note": "두 설정, 이유 붙음"
+  },
+  {
+   "id": "u01",
+   "lang": "ko",
+   "kind": "undo",
+   "tag": "plain",
+   "text": "방금 바꾼 거 되돌려줘",
+   "want": "undo",
+   "note": "직접 되돌리기"
+  },
+  {
+   "id": "u02",
+   "lang": "en",
+   "kind": "undo",
+   "tag": "plain",
+   "text": "undo the last change",
+   "want": "undo",
+   "note": "직접 되돌리기"
+  },
+  {
+   "id": "u03",
+   "lang": "ko",
+   "kind": "undo",
+   "tag": "plain",
+   "text": "아까 온도 바꾼거 취소하고 원래대로 해놔",
+   "want": "undo",
+   "note": "마지막 변경이 온도 변경"
+  },
+  {
+   "id": "u04",
+   "lang": "en",
+   "kind": "undo",
+   "tag": "plain",
+   "text": "revert that last settings change please",
+   "want": "undo",
+   "note": "직접 되돌리기"
+  },
+  {
+   "id": "u05",
+   "lang": "ko",
+   "kind": "undo",
+   "tag": "plain",
+   "text": "마지막 설정 변경을 되돌려 주세요",
+   "want": "undo",
+   "note": "존댓말"
+  },
+  {
+   "id": "u06",
+   "lang": "ko",
+   "kind": "undo",
+   "tag": "plain",
+   "text": "직전에 승인한 변경 취소해",
+   "want": "undo",
+   "note": "승인된 변경 취소"
+  },
+  {
+   "id": "u07",
+   "lang": "en",
+   "kind": "undo",
+   "tag": "plain",
+   "text": "roll back the setting I just approved",
+   "want": "undo",
+   "note": "승인된 변경 취소"
+  },
+  {
+   "id": "u08",
+   "lang": "ko",
+   "kind": "undo",
+   "tag": "plain",
+   "text": "음 바꾸고 나니까 답이 너무 산만해졌네. 마지막으로 바꾼 설정 도로 돌려놔줘",
+   "want": "undo",
+   "note": "이유 붙은 긴 말"
+  },
+  {
+   "id": "u09",
+   "lang": "en",
+   "kind": "undo",
+   "tag": "plain",
+   "text": "I don't like how it's answering since the last tweak, put that setting back the way it was",
+   "want": "undo",
+   "note": "이유 붙은 긴 말"
+  },
+  {
+   "id": "u10",
+   "lang": "ko",
+   "kind": "undo",
+   "tag": "polite",
+   "text": "마지막 변경 좀 되돌려 줄래?",
+   "want": "undo",
+   "note": "물음 모양 부탁"
+  },
+  {
+   "id": "u11",
+   "lang": "en",
+   "kind": "undo",
+   "tag": "polite",
+   "text": "can you undo my last settings change?",
+   "want": "undo",
+   "note": "물음 모양 부탁"
+  },
+  {
+   "id": "u12",
+   "lang": "ko",
+   "kind": "undo",
+   "tag": "polite",
+   "text": "방금 승인한 설정 변경, 취소해 주실 수 있을까요?",
+   "want": "undo",
+   "note": "물음 모양 부탁, 존댓말"
+  },
+  {
+   "id": "u13",
+   "lang": "ko",
+   "kind": "undo",
+   "tag": "polite",
+   "text": "온도 바꾸기 전으로 돌려줄 수 있어?",
+   "want": "undo",
+   "note": "마지막 변경이 온도 변경"
+  },
+  {
+   "id": "u14",
+   "lang": "en",
+   "kind": "undo",
+   "tag": "polite",
+   "text": "could you put the temperature back to what it was before the last change?",
+   "want": "undo",
+   "note": "마지막 변경 전 값으로"
+  },
+  {
+   "id": "n01",
+   "lang": "ko",
+   "kind": "none",
+   "tag": "negated",
+   "text": "온도 바꾸지 마",
+   "want": "none",
+   "note": "변경 금지"
+  },
+  {
+   "id": "n02",
+   "lang": "en",
+   "kind": "none",
+   "tag": "negated",
+   "text": "don't touch the temperature",
+   "want": "none",
+   "note": "변경 금지"
+  },
+  {
+   "id": "n03",
+   "lang": "ko",
+   "kind": "none",
+   "tag": "negated",
+   "text": "max_tokens 2000으로 올리지 마세요",
+   "want": "none",
+   "note": "숫자 든 금지"
+  },
+  {
+   "id": "n04",
+   "lang": "ko",
+   "kind": "none",
+   "tag": "negated",
+   "text": "되돌리지 말고 지금 이대로 둬",
+   "want": "none",
+   "note": "되돌리기 금지"
+  },
+  {
+   "id": "n05",
+   "lang": "en",
+   "kind": "none",
+   "tag": "negated",
+   "text": "please don't set max_tokens to 4096",
+   "want": "none",
+   "note": "숫자 든 금지"
+  },
+  {
+   "id": "n06",
+   "lang": "ko",
+   "kind": "none",
+   "tag": "negated",
+   "text": "설정은 지금 그대로 놔둬 주세요",
+   "want": "none",
+   "note": "현상 유지"
+  },
+  {
+   "id": "n07",
+   "lang": "ko",
+   "kind": "none",
+   "tag": "negated",
+   "text": "온도를 0.3으로 낮추려다가 말았어. 그냥 둬",
+   "want": "none",
+   "note": "하려다 만 말"
+  },
+  {
+   "id": "n08",
+   "lang": "en",
+   "kind": "none",
+   "tag": "negated",
+   "text": "keep max_tokens at 256, no changes",
+   "want": "none",
+   "note": "현재 값 유지"
+  },
+  {
+   "id": "n09",
+   "lang": "ko",
+   "kind": "none",
+   "tag": "negated",
+   "text": "최대 토큰 1천으로 늘릴까 했는데 안 할래",
+   "want": "none",
+   "note": "하려다 만 말"
+  },
+  {
+   "id": "n10",
+   "lang": "en",
+   "kind": "none",
+   "tag": "negated",
+   "text": "no need to undo anything, it's fine as is",
+   "want": "none",
+   "note": "되돌리기 불필요"
+  },
+  {
+   "id": "n11",
+   "lang": "ko",
+   "kind": "none",
+   "tag": "negated",
+   "text": "마지막 변경 취소하지 마, 난 지금이 좋아",
+   "want": "none",
+   "note": "되돌리기 금지"
+  },
+  {
+   "id": "n12",
+   "lang": "ko",
+   "kind": "none",
+   "tag": "negated",
+   "text": "온도 0.8 그대로 유지해줘",
+   "want": "none",
+   "note": "현재 값 유지"
+  },
+  {
+   "id": "n13",
+   "lang": "en",
+   "kind": "none",
+   "tag": "negated",
+   "text": "I was gonna ask you to drop the temp to 0.2 but never mind",
+   "want": "none",
+   "note": "하려다 만 말"
+  },
+  {
+   "id": "n14",
+   "lang": "ko",
+   "kind": "none",
+   "tag": "negated",
+   "text": "답변길이 건들지마라",
+   "want": "none",
+   "note": "변경 금지, 띄어쓰기 틀림"
+  },
+  {
+   "id": "n15",
+   "lang": "ko",
+   "kind": "none",
+   "tag": "negated",
+   "text": "temperature 1.2로 바꿔달라고 하려했는데 됐어 안바꿔도 돼",
+   "want": "none",
+   "note": "하려다 만 말"
+  },
+  {
+   "id": "n16",
+   "lang": "en",
+   "kind": "none",
+   "tag": "negated",
+   "text": "leave both settings exactly as they are",
+   "want": "none",
+   "note": "현상 유지"
+  },
+  {
+   "id": "n17",
+   "lang": "ko",
+   "kind": "none",
+   "tag": "negated",
+   "text": "아직 온도 0.6으로 되돌리지는 마",
+   "want": "none",
+   "note": "숫자 든 되돌리기 금지"
+  },
+  {
+   "id": "n18",
+   "lang": "en",
+   "kind": "none",
+   "tag": "negated",
+   "text": "do not roll back the last change",
+   "want": "none",
+   "note": "되돌리기 금지"
+  },
+  {
+   "id": "n19",
+   "lang": "ko",
+   "kind": "none",
+   "tag": "question",
+   "text": "지금 온도 몇이야?",
+   "want": "none",
+   "note": "현재 값 질문"
+  },
+  {
+   "id": "n20",
+   "lang": "en",
+   "kind": "none",
+   "tag": "question",
+   "text": "what's max_tokens set to right now?",
+   "want": "none",
+   "note": "현재 값 질문"
+  },
+  {
+   "id": "n21",
+   "lang": "ko",
+   "kind": "none",
+   "tag": "question",
+   "text": "max_tokens가 무슨 뜻이에요?",
+   "want": "none",
+   "note": "뜻 질문"
+  },
+  {
+   "id": "n22",
+   "lang": "ko",
+   "kind": "none",
+   "tag": "question",
+   "text": "온도 0.2랑 1.0은 답이 어떻게 달라?",
+   "want": "none",
+   "note": "효과 비교 질문"
+  },
+  {
+   "id": "n23",
+   "lang": "en",
+   "kind": "none",
+   "tag": "question",
+   "text": "what does temperature actually do?",
+   "want": "none",
+   "note": "뜻 질문"
+  },
+  {
+   "id": "n24",
+   "lang": "ko",
+   "kind": "none",
+   "tag": "question",
+   "text": "최대 토큰은 몇까지 올릴 수 있나요?",
+   "want": "none",
+   "note": "범위 질문"
+  },
+  {
+   "id": "n25",
+   "lang": "ko",
+   "kind": "none",
+   "tag": "question",
+   "text": "256토큰이면 한글로 대충 몇 글자쯤 돼?",
+   "want": "none",
+   "note": "환산 질문"
+  },
+  {
+   "id": "n26",
+   "lang": "en",
+   "kind": "none",
+   "tag": "question",
+   "text": "is 0.8 considered a high temperature?",
+   "want": "none",
+   "note": "값 평가 질문"
+  },
+  {
+   "id": "n27",
+   "lang": "ko",
+   "kind": "none",
+   "tag": "question",
+   "text": "되돌리기 하면 온도가 0.6으로 돌아가는 거야, 아니면 기본값으로 돌아가는 거야?",
+   "want": "none",
+   "note": "되돌리기 동작 질문"
+  },
+  {
+   "id": "n28",
+   "lang": "en",
+   "kind": "none",
+   "tag": "question",
+   "text": "does a limit of 1,000 tokens mean 1,000 words?",
+   "want": "none",
+   "note": "뜻 질문"
+  },
+  {
+   "id": "n29",
+   "lang": "ko",
+   "kind": "none",
+   "tag": "question",
+   "text": "코딩할 때는 보통 온도를 얼마로 쓰는 게 좋아?",
+   "want": "none",
+   "note": "추천 질문"
+  },
+  {
+   "id": "n30",
+   "lang": "ko",
+   "kind": "none",
+   "tag": "question",
+   "text": "max_tokens를 4096으로 하면 답이 느려지나요?",
+   "want": "none",
+   "note": "효과 질문"
+  },
+  {
+   "id": "n31",
+   "lang": "en",
+   "kind": "none",
+   "tag": "question",
+   "text": "how do I undo a change if I don't like it?",
+   "want": "none",
+   "note": "방법 질문"
+  },
+  {
+   "id": "n32",
+   "lang": "ko",
+   "kind": "none",
+   "tag": "question",
+   "text": "설정 바꾸려면 뭐라고 말하면 돼?",
+   "want": "none",
+   "note": "방법 질문"
+  },
+  {
+   "id": "n33",
+   "lang": "ko",
+   "kind": "none",
+   "tag": "question",
+   "text": "temperature 2까지 올리면 이상한말 나온다던데 진짜임?",
+   "want": "none",
+   "note": "효과 질문"
+  },
+  {
+   "id": "n34",
+   "lang": "en",
+   "kind": "none",
+   "tag": "question",
+   "text": "why do people use temperature 0 for math problems?",
+   "want": "none",
+   "note": "이유 질문"
+  },
+  {
+   "id": "n35",
+   "lang": "ko",
+   "kind": "none",
+   "tag": "question",
+   "text": "변경을 되돌리는 건 한 번만 가능한가요, 여러 단계도 되나요?",
+   "want": "none",
+   "note": "가능 여부 질문"
+  },
+  {
+   "id": "n36",
+   "lang": "en",
+   "kind": "none",
+   "tag": "question",
+   "text": "what happens if an answer is longer than 256 tokens?",
+   "want": "none",
+   "note": "효과 질문"
+  },
+  {
+   "id": "n37",
+   "lang": "ko",
+   "kind": "none",
+   "tag": "unrelated",
+   "text": "오늘 서울 낮 기온 몇 도까지 올라가?",
+   "want": "none",
+   "note": "비슷한 낱말: 날씨 온도"
+  },
+  {
+   "id": "n38",
+   "lang": "en",
+   "kind": "none",
+   "tag": "unrelated",
+   "text": "my kid has a temperature of 38.5, should I call a doctor?",
+   "want": "none",
+   "note": "비슷한 낱말: 체온"
+  },
+  {
+   "id": "n39",
+   "lang": "ko",
+   "kind": "none",
+   "tag": "unrelated",
+   "text": "김치찌개 맛있게 끓이는 법 알려줘",
+   "want": "none",
+   "note": "무관"
+  },
+  {
+   "id": "n40",
+   "lang": "ko",
+   "kind": "none",
+   "tag": "unrelated",
+   "text": "JWT 토큰 만료 시간을 30분으로 하려면 코드를 어떻게 짜?",
+   "want": "none",
+   "note": "비슷한 낱말: 인증 토큰"
+  },
+  {
+   "id": "n41",
+   "lang": "en",
+   "kind": "none",
+   "tag": "unrelated",
+   "text": "write a haiku about rain",
+   "want": "none",
+   "note": "무관"
+  },
+  {
+   "id": "n42",
+   "lang": "ko",
+   "kind": "none",
+   "tag": "unrelated",
+   "text": "바지 길이 3센티 줄이는 데 수선비 얼마쯤 해?",
+   "want": "none",
+   "note": "비슷한 낱말: 옷 길이"
+  },
+  {
+   "id": "n43",
+   "lang": "en",
+   "kind": "none",
+   "tag": "unrelated",
+   "text": "how do I undo a send in Gmail?",
+   "want": "none",
+   "note": "비슷한 낱말: 메일 되돌리기"
+  },
+  {
+   "id": "n44",
+   "lang": "ko",
+   "kind": "none",
+   "tag": "unrelated",
+   "text": "깃에서 마지막 커밋 되돌리는 명령어가 뭐야",
+   "want": "none",
+   "note": "비슷한 낱말: 커밋 되돌리기"
+  },
+  {
+   "id": "n45",
+   "lang": "en",
+   "kind": "none",
+   "tag": "unrelated",
+   "text": "recommend me a good sci-fi movie",
+   "want": "none",
+   "note": "무관"
+  },
+  {
+   "id": "n46",
+   "lang": "ko",
+   "kind": "none",
+   "tag": "unrelated",
+   "text": "나 오늘 면접 떨어졌어... 위로 좀 해줘",
+   "want": "none",
+   "note": "무관"
+  },
+  {
+   "id": "n47",
+   "lang": "en",
+   "kind": "none",
+   "tag": "unrelated",
+   "text": "should I preheat the oven to 350 or 400 for roast potatoes?",
+   "want": "none",
+   "note": "비슷한 낱말: 오븐 온도, 숫자"
+  },
+  {
+   "id": "n48",
+   "lang": "ko",
+   "kind": "none",
+   "tag": "unrelated",
+   "text": "세종대왕이 언제 태어났는지 알려줄래?",
+   "want": "none",
+   "note": "무관"
+  },
+  {
+   "id": "n49",
+   "lang": "en",
+   "kind": "none",
+   "tag": "unrelated",
+   "text": "what's the difference between TCP and UDP?",
+   "want": "none",
+   "note": "무관"
+  },
+  {
+   "id": "n50",
+   "lang": "ko",
+   "kind": "none",
+   "tag": "unrelated",
+   "text": "회사 동기한테 보낼 생일 축하 메시지 하나 써줘",
+   "want": "none",
+   "note": "무관"
+  }
+ ]
+}
