@@ -9,7 +9,7 @@ The owner's VM `llmos-nucboxg3-qwen05b-vbox-v020` on the NucBox G3 (Windows, Vir
 | Setting | Value |
 |---|---|
 | OS type | Other/Unknown (64-bit) |
-| Memory | 3072 MB |
+| Memory | 3072 MB. With Asterinas do not go lower: at 2560 MB and below the boot ISO panics (QEMU/KVM, 2026-12-28, [no-asterinas](no-asterinas.md#메모리-하한과-ci-2026-12-28)) |
 | Processors | 2 (1 inference thread + 1 spare, `spare_cpu=last`) |
 | Chipset | ICH9, BIOS firmware |
 | Boot order | Optical disk (`boot.iso` on a SATA controller) |

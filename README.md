@@ -87,6 +87,9 @@ GMKtec NucBox G3 (Intel N100, Windows, VirtualBox 7.2): **3072 MB, 2 vCPUs**
 (1 inference thread + 1 spare), ICH9, BIOS, NVMe data disk, Qwen2.5-0.5B-Instruct Q4_K_M.
 Details: [docs/virtualbox.md](docs/virtualbox.md#기준-구성-reference-configuration).
 
+Give an Asterinas guest **3072 MB** or more: its boot ISO panics at 2560 MB and below
+([measured](docs/no-asterinas.md#메모리-하한과-ci-2026-12-28)).
+
 Known limits: CPU only; x86-64 guests only; one answer at a time with a
 4,096-token context; no TLS and no API key by default. The 7B model needs a 9 GB
 guest and has not been measured with the M4 tools. Not for production; nothing
@@ -202,6 +205,7 @@ memory, vCPU count and command.
 |---|---|
 | [Plan and results log](docs/PLAN.md) (Korean) | Milestones M0–M5 and what each step measured |
 | [Evaluation criteria](docs/EVAL.md) (Korean) | Metrics and pass conditions |
+| [Test strategy](docs/testing.ko.md) (Korean) | Unit, smoke, E2E and by hand: what is checked where, when, and what a failure blocks |
 | [Gates and experiments](docs/gates/) | Boot, NIF, inference, serving, gateway, M4, voice, barge-in |
 | [Contracts](specs/README.md) (Korean) | Every contract, its source file, its check and how to change it |
 | [Architecture](docs/architecture.md), [Layers](docs/LAYERS.md) (Korean) | How the pieces fit |
