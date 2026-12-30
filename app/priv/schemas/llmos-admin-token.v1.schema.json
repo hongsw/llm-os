@@ -24,7 +24,7 @@
       "pattern": "^[A-Za-z0-9._-]{1,32}$"
     },
     "scope": {
-      "description": "What the token may do. approve: POST /v1/llmos/approvals/{id} with decision approve. setup: POST /v1/llmos/setup over the network. tasks.submit: POST /v1/llmos/tasks over the network. tasks.verdict: POST /v1/llmos/tasks/{id}/external_verdict (contract PR #52). devices (draft, not implemented): POST /v1/llmos/devices/grants with granted true (docs/device-connections.ko.md). Denying an approval needs no token at all.",
+      "description": "What the token may do. approve: POST /v1/llmos/approvals/{id} with decision approve. setup: POST /v1/llmos/setup over the network. tasks.submit: POST /v1/llmos/tasks over the network. tasks.verdict: POST /v1/llmos/tasks/{id}/external_verdict (contract PR #52). devices: POST /v1/llmos/devices/grants with granted true (docs/device-connections.ko.md). Denying an approval needs no token at all.",
       "type": "array",
       "minItems": 1,
       "uniqueItems": true,

@@ -54,6 +54,7 @@ defmodule LlmOs.Application do
         pressure ++
         engine ++
         [
+          LlmOs.Devices,
           {Bandit,
            plug: LlmOs.Router, scheme: :http, ip: {0, 0, 0, 0}, port: port, startup_log: false},
           {Task, &LlmOs.SelfTest.generation/0}

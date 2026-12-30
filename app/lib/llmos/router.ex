@@ -21,6 +21,13 @@ defmodule LlmOs.Router do
       GET  /v1/llmos/apps          the apps on this machine (LlmOs.Apps)
       POST /v1/llmos/apps/:id/open show an app's screen (local only)
       POST /v1/llmos/screen/home   back to the home screen (local only)
+      GET  /v1/llmos/devices       microphones and speakers (LlmOs.Devices)
+      GET  /v1/llmos/devices/events  their changes, as they happen
+      GET  /v1/llmos/devices/grants  which app may use which kind
+      POST /v1/llmos/devices/grants  allow it (admin token, local too) or take it back
+      GET  /v1/llmos/devices/:id/stream  listen (an app's token, local only)
+      POST /v1/llmos/devices/:id/stream  speak (the same)
+      POST /v1/llmos/devices/:id/stop    stop its use now
       *    /apps/:id/...           served by that app (LlmOs.Apps.Mount)
 
   Chat replies follow the language the person writes in (`LlmOs.Lang`): the
@@ -288,6 +295,35 @@ defmodule LlmOs.Router do
       {:error, why} ->
         error(conn, 409, "cannot show the home screen: #{why}", "screen_unavailable")
     end
+  end
+
+  get "/v1/llmos/devices" do
+    LlmOs.Devices.Http.list(conn)
+  end
+
+  get "/v1/llmos/devices/events" do
+    LlmOs.Devices.Http.events(conn)
+  end
+
+  get "/v1/llmos/devices/grants" do
+    LlmOs.Devices.Http.grants(conn)
+  end
+
+  # Allowing needs the admin token on the local listeners too: apps are there.
+  post "/v1/llmos/devices/grants" do
+    LlmOs.Devices.Http.set_grant(conn, fn -> admin_ok(conn, "devices", nil) end)
+  end
+
+  get "/v1/llmos/devices/:id/stream" do
+    LlmOs.Devices.Http.listen(conn, id)
+  end
+
+  post "/v1/llmos/devices/:id/stream" do
+    LlmOs.Devices.Http.speak(conn, id)
+  end
+
+  post "/v1/llmos/devices/:id/stop" do
+    LlmOs.Devices.Http.stop(conn, id)
   end
 
   match "/apps/:id/*_rest" do

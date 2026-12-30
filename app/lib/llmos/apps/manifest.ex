@@ -12,13 +12,15 @@ defmodule LlmOs.Apps.Manifest do
         "otp": {"app": "hello", "plug": "Hello.Router"},
         "screen": {"aot": "screen/app.so", "assets": "screen/flutter_assets"},
         "expose": false,
+        "permissions": ["audio.input"],
         "license": "Apache-2.0"
       }
 
   `kind` is `"otp"` (an OTP application loaded into the machine's BEAM),
   `"exec"` (one executable run as its own OS process) or `"screen"` (only a
   Flutter screen, no server part). Paths are relative to the package and may
-  not leave it.
+  not leave it. `permissions` is what the app asks for, not what it gets
+  (`LlmOs.Devices`).
   """
 
   @contract 1
@@ -66,7 +68,8 @@ defmodule LlmOs.Apps.Manifest do
   """
   def parse(m, dir) do
     with :ok <- LlmOs.Schema.validate_text(@schema, m),
-         :ok <- same_as_dir(m["id"], dir) do
+         :ok <- same_as_dir(m["id"], dir),
+         :ok <- not_reserved(m["id"]) do
       kind = String.to_atom(m["kind"])
 
       with {:ok, exec} <- exec(kind, m["exec"], dir),
@@ -81,6 +84,7 @@ defmodule LlmOs.Apps.Manifest do
            exec: exec,
            screen: screen,
            expose: m["expose"] == true,
+           permissions: m["permissions"] || [],
            license: str(m["license"]),
            dir: dir
          }}
@@ -93,6 +97,11 @@ defmodule LlmOs.Apps.Manifest do
       do: {:error, "id #{id} differs from the directory name #{Path.basename(dir)}"},
       else: :ok
   end
+
+  # The machine's own home screen, where permissions are given to an app id
+  # (docs/device-connections.ko.md section 4).
+  defp not_reserved("home"), do: {:error, "id home is reserved for the machine's home screen"}
+  defp not_reserved(_), do: :ok
 
   defp otp(:otp, o),
     do: %{app: String.to_atom(o["app"]), plug: o["plug"] && Module.concat([o["plug"]])}

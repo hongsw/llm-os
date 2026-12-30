@@ -62,6 +62,12 @@ tags:
     description: llm-os's own API under /v1/llmos
   - name: machine
     description: page, liveness and apps
+  - name: devices
+    description: |
+      Microphones and speakers (docs/device-connections.ko.md). Using one is
+      one HTTP request: it starts when the request is accepted and lasts as
+      long as the connection, so a use cannot outlive the app that began it.
+      A model has no tool for any of this.
 paths:
   /:
     get:
@@ -983,6 +989,253 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/Error"
+  /v1/llmos/devices:
+    get:
+      tags: [devices]
+      operationId: listDevices
+      summary: The devices connected now, and who is using them
+      responses:
+        "200":
+          description: Device list.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [object, data]
+                properties:
+                  object:
+                    const: list
+                  data:
+                    type: array
+                    items:
+                      $ref: "../../app/priv/schemas/llmos-device.v1.schema.json#/$defs/device"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+  /v1/llmos/devices/events:
+    get:
+      tags: [devices]
+      operationId: deviceEvents
+      summary: Changes of the devices and permissions, as they happen
+      description: |
+        Server-sent events; the `data` of each is one `event` of
+        `llmos-device` v1. Nothing is replayed: connect first, then read the
+        list, and do both again after a broken connection. A listener that
+        does not read is cut off.
+      responses:
+        "200":
+          description: The stream, open until the client closes it.
+          content:
+            text/event-stream:
+              schema:
+                type: string
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "429":
+          description: 16 clients are listening already.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+  /v1/llmos/devices/grants:
+    get:
+      tags: [devices]
+      operationId: listDeviceGrants
+      summary: What the installed apps ask for, and what a person allowed
+      responses:
+        "200":
+          description: One item for each app and device permission it asks for (`network` and `unconfined`, docs/security-layers.ko.md, are not listed yet).
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [object, data]
+                properties:
+                  object:
+                    const: list
+                  data:
+                    type: array
+                    items:
+                      $ref: "../../app/priv/schemas/llmos-device.v1.schema.json#/$defs/grant"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+    post:
+      tags: [devices]
+      operationId: setDeviceGrant
+      summary: Let an app use a kind of device, or take it back
+      description: |
+        `granted: true` needs the admin token on the local listeners too,
+        because apps reach them (a signed token needs scope `devices`).
+        Only the device kinds for now: `network` and `unconfined` (draft,
+        docs/security-layers.ko.md) are refused with 400. The
+        audit entry `device_grant` is on disk before the permission works.
+        A person at the machine's own screen allows it there, without HTTP.
+
+        `granted: false` needs no token, as denying an approval. A use that
+        is going on is stopped first, then the entry is written, then this
+        is answered: after the answer no more sound reaches the app or the
+        speaker. Asking for what is already so changes and records nothing.
+      parameters:
+        - $ref: "#/components/parameters/AdminToken"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "../../app/priv/schemas/llmos-device.v1.schema.json#/$defs/grant"
+      responses:
+        "200":
+          description: The permission as it is now.
+          content:
+            application/json:
+              schema:
+                $ref: "../../app/priv/schemas/llmos-device.v1.schema.json#/$defs/grant"
+        "400":
+          $ref: "#/components/responses/Error"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          description: No admin token that allows it (`permission_error`, the codes of `llmos.v1.yaml`).
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "404":
+          description: No such app, or its manifest does not ask for this.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "503":
+          description: |
+            `persistence_degraded`: the audit entry cannot be written. A
+            grant did not happen. A revoke did stop the use and holds until
+            the next restart, but the disk still says granted.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+  /v1/llmos/devices/{id}/stream:
+    parameters:
+      - $ref: "#/components/parameters/DeviceId"
+    get:
+      tags: [devices]
+      operationId: listen
+      summary: Listen to a microphone (local, apps only)
+      description: |
+        The body is the sound from now on, until either side closes it. The
+        machine shows on its screen that the microphone is on before it
+        opens it. A stop, a revoke or an unplugged device ends the body; the
+        reason is the `use_stopped` event. A reader that is more than 200 ms
+        behind loses sound; it is not kept for it.
+      security:
+        - appToken: []
+      responses:
+        "200":
+          description: "16-bit PCM, network byte order (RFC 2586), always `rate=16000;channels=1`."
+          content:
+            audio/L16:
+              schema: {}
+        "400":
+          description: Not over HTTP/1.1.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "401":
+          $ref: "#/components/responses/AppTokenNeeded"
+        "403":
+          $ref: "#/components/responses/DeviceRefused"
+        "404":
+          $ref: "#/components/responses/Error"
+        "409":
+          $ref: "#/components/responses/DeviceBusy"
+        "503":
+          $ref: "#/components/responses/DeviceFailed"
+    post:
+      tags: [devices]
+      operationId: speak
+      summary: Play on a speaker (local, apps only)
+      description: |
+        Send the sound as it is made. When the body ends, what was sent is
+        played to its end and then answered. When the connection breaks, or
+        on a stop, a revoke or an unplugged device, what was not played yet
+        is dropped. An app that breaks its connection may still be heard
+        for what it had sent before; when its process ends, all is dropped.
+
+        Read as it is played: at most 200 ms are taken ahead, the rest waits
+        in the connection.
+      security:
+        - appToken: []
+      requestBody:
+        required: true
+        description: "16-bit PCM, network byte order (RFC 2586), `channels=1` and `rate=16000` or `rate=24000`."
+        content:
+          audio/L16:
+            schema: {}
+      responses:
+        "200":
+          description: All of it was played, or it was stopped before.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [played_ms, stopped]
+                properties:
+                  played_ms:
+                    type: integer
+                    minimum: 0
+                    description: How much was heard, so a conversation keeps only what the person heard.
+                  stopped:
+                    description: |
+                      null: played to the end. The others are the `reason`
+                      of the `use_stopped` event; `closed`: the app was
+                      stopped while its connection was still open.
+                    enum: [null, stopped, revoked, removed, failed, closed]
+        "400":
+          description: Another format than the two above, or not over HTTP/1.1.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "401":
+          $ref: "#/components/responses/AppTokenNeeded"
+        "403":
+          $ref: "#/components/responses/DeviceRefused"
+        "404":
+          $ref: "#/components/responses/Error"
+        "408":
+          description: Nothing came for 30 s. The device is free again.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "409":
+          $ref: "#/components/responses/DeviceBusy"
+        "503":
+          $ref: "#/components/responses/DeviceFailed"
+  /v1/llmos/devices/{id}/stop:
+    post:
+      tags: [devices]
+      operationId: stopDevice
+      summary: Stop the use of a device now
+      description: |
+        Needs no token, as denying an approval: it can only make the machine
+        quieter. The permission stays, so the app may start again; to
+        prevent that, take the permission back. Answered after the sound has
+        stopped, also when nothing was using the device.
+      parameters:
+        - $ref: "#/components/parameters/DeviceId"
+      responses:
+        "200":
+          description: The device, no longer in use.
+          content:
+            application/json:
+              schema:
+                $ref: "../../app/priv/schemas/llmos-device.v1.schema.json#/$defs/device"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "404":
+          $ref: "#/components/responses/Error"
   /apps/{id}/{path}:
     description: |
       Served by the app `id` (`LlmOs.Apps.Mount`), any method; the router
@@ -1041,6 +1294,13 @@ components:
         when there is a data disk, else in memory until the next boot. It
         is shown on the machine's own screen only: no response, audit entry
         or serial output carries it.
+    appToken:
+      type: http
+      scheme: bearer
+      description: |
+        `LLMOS_APP_TOKEN`, given to each app when it starts: random, new at
+        every start, in memory only. It says which app is asking. It does
+        not isolate apps (docs/apps/README.md, section 4).
   parameters:
     AdminToken:
       name: x-llmos-admin-token
@@ -1063,8 +1323,8 @@ components:
           for a change of the destination on the local listeners),
           `tasks.submit` (POST /v1/llmos/tasks over the network),
           `tasks.verdict` (external verdicts, contract PR #52),
-          `devices` (draft, not implemented: let an app use a microphone
-          or speaker, docs/device-connections.ko.md).
+          `devices` (let an app use a microphone or speaker, on the local
+          listeners too, docs/device-connections.ko.md).
         - **Shared secret** (deprecated, accepted during the transition):
           `llmos.admin_token` or `/data/llmos/admin_token`, compared in
           constant time; allows every scope. `llmos.admin_auth=signed`
@@ -1090,6 +1350,13 @@ components:
       schema:
         type: string
         pattern: "^[a-z][a-z0-9_]{0,31}$"
+    DeviceId:
+      name: id
+      in: path
+      required: true
+      description: "`id` from the device list."
+      schema:
+        type: string
   headers:
     Lang:
       description: |
@@ -1117,6 +1384,33 @@ components:
         www-authenticate:
           schema:
             const: Bearer
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/Error"
+    AppTokenNeeded:
+      description: No app token, or not one of an app that runs now.
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/Error"
+    DeviceRefused:
+      description: |
+        `error.code`: `device_not_granted` (nobody allowed this app yet),
+        `local_only` (asked over the network), `indicator_unavailable` (the
+        machine cannot show that the microphone is on, so it stays off).
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/Error"
+    DeviceBusy:
+      description: "`error.code` `device_busy`: another app, or this one, is using it."
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/Error"
+    DeviceFailed:
+      description: "`error.code` `device_failed`: the device did not open."
       content:
         application/json:
           schema:
@@ -1535,8 +1829,8 @@ components:
         it, never the key), or a key the machine made for its own network
         port (`api_key`, draft, docs/first-boot-key.ko.md: that it was made
         or replaced, never the key), or an app's permission for a kind of
-        device (`device_grant`, draft, not implemented,
-        docs/device-connections.ko.md: which app, microphone or speaker,
+        device (`device_grant`, docs/device-connections.ko.md: which app,
+        microphone or speaker,
         allowed or taken back, and who did it). Audit predicates of
         tasks and claim checks read only `set` and `revert` entries.
       required: [seq, at, change]
@@ -1723,9 +2017,10 @@ components:
         device_grant:
           type: object
           description: |
-            `device_grant` (draft, not implemented): an app may use a kind
-            of device or the network, or run without isolation, or no
-            longer (llmos-state v1 `deviceGrant`).
+            `device_grant`: an app may use a kind of device, or no longer
+            (llmos-state v1 `deviceGrant`). `network` and `unconfined`
+            (run without isolation) are a draft, not implemented:
+            docs/security-layers.ko.md.
             `authorized_by: none` is a revoke without a token.
           required: [event, app, permission, authorized_by]
           properties:

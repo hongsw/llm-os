@@ -192,6 +192,19 @@ defmodule LlmOs.Control do
         {:note, %{"change" => "api_key", "api_key" => %{"event" => event, "kept" => kept}}}
       )
 
+  @doc """
+  Writes the `device_grant` audit entry: an app may use a kind of device, or
+  no longer (docs/device-connections.ko.md). `grant` is the entry's
+  `device_grant` object, `admin` the token's record or nil. `{:ok, seq}` or
+  `{:error, :persistence_degraded}`. An exit means that nobody knows whether
+  it was written.
+  """
+  def note_device_grant(grant, admin \\ nil) when is_map(grant) do
+    fields = %{"change" => "device_grant", "device_grant" => grant}
+    fields = if admin, do: Map.put(fields, "admin", admin), else: fields
+    GenServer.call(__MODULE__, {:note, fields}, 35_000)
+  end
+
   @doc "The entries that changed a setting (`set`, `revert`), as audit predicates read them."
   def change_entry?(%{"change" => c}), do: c in ["set", "revert"]
   def change_entry?(_), do: false

@@ -90,7 +90,7 @@ OpenSSL 3으로도 만들 수 있다(`openssl genpkey -algorithm ed25519`, `open
 | `setup` | 네트워크에서의 `POST /v1/llmos/setup`. 로컬에서도 업스트림 주소나 키를 바꿀 때([setup-approval](setup-approval.ko.md), 계약 초안) | 쓸 수 없음 |
 | `tasks.submit` | 네트워크에서의 `POST /v1/llmos/tasks` | 쓸 수 없음 |
 | `tasks.verdict` | `POST /v1/llmos/tasks/{id}/external_verdict` (계약 PR #52) | 있으면 그 작업 `{id}`만 |
-| `devices` | `POST /v1/llmos/devices/grants`의 `granted: true`(로컬에서도). **초안, 구현 없음**([device-connections](device-connections.ko.md)) | 쓸 수 없음 |
+| `devices` | `POST /v1/llmos/devices/grants`의 `granted: true`(로컬에서도, [device-connections](device-connections.ko.md)) | 쓸 수 없음 |
 
 바뀌지 않는 것:
 

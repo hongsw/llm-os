@@ -87,7 +87,7 @@ flowchart TB
 | 파일시스템 | 모델 볼륨, 설정·상태 볼륨 | **있음.** 모델은 읽기 전용. 설정, 감사 로그, 작업은 데이터 디스크에 쓰고 재부팅 뒤 되살림. 대화 내용은 저장하지 않음 | ext2, mmap, [`LlmOs.Store`](persistence.ko.md) |
 | 시스템 콜 | 모델의 도구 호출 | **있음**(M4). 내장 도구 5개(조회 3, 바꾸기 2). 바꾸는 도구는 관리 토큰 승인 뒤에만 실행 | `LlmOs.ToolLoop`, [도구 표](schemas.md) |
 | 드라이버: 장치 | 디스크, 랜, 키보드, 화면, 소리 | 일부. 소리는 두 커널 모두 없음 | 커널 드라이버 |
-| 드라이버: 실시간 흐름 | 마이크, 스피커, 카메라, 화면 공유 | **없음.** 소리의 계약 초안만 있음 | 예정: ALSA, WebRTC([device-connections](device-connections.ko.md)) |
+| 드라이버: 실시간 흐름 | 마이크, 스피커, 카메라, 화면 공유 | **일부.** 소리의 목록·권한·흐름 API와 멈춤은 있음. 기본 이미지에 소리 드라이버와 소리 프로세스는 없음 | [`LlmOs.Devices`](device-connections.ko.md), 예정: ALSA, WebRTC |
 | 드라이버: 상태와 사건 | 센서, 조명, 버튼 | **없음** | 예정: MQTT, Matter, 블루투스 |
 | 드라이버: 기능 호출 | 내장 도구, MCP 클라이언트 | 일부. 내장 도구는 있음. MCP는 없음 | `LlmOs.Tools`, 예정: MCP |
 | IPC | 프로세스 사이 메시지 | 있음 | BEAM 메시지 |
@@ -148,7 +148,7 @@ flowchart TB
 | 상태와 사건 | 센서, 조명, 버튼 | 장치가 먼저 알린다. 이미 쓰는 표준이 있다 | MQTT, Matter, 블루투스 |
 | 기능 호출 | 캘린더, 파일 저장소, 사내 시스템 | (맞는다) | **MCP** |
 
-어느 갈래든 목록, 권한, 승인, 감사는 llm-os 한 곳에서 본다. 약속은 [device-connections](device-connections.ko.md)(초안, 구현 없음)에 있다. 아래 3.1~3.4절의 "드라이버"는 이 기능 호출 갈래를 말한다.
+어느 갈래든 목록, 권한, 승인, 감사는 llm-os 한 곳에서 본다. 약속은 [device-connections](device-connections.ko.md)(초안, 소리의 API만 구현)에 있다. 아래 3.1~3.4절의 "드라이버"는 이 기능 호출 갈래를 말한다.
 
 확인한 사양은 [MCP 2026-07-28](https://modelcontextprotocol.io/specification/2026-07-28)이다. 직전 2025-11-25판과 크게 다르다. 세션과 `initialize` 절차가 없어졌고 모든 요청이 스스로 완결된다([변경 목록](https://modelcontextprotocol.io/specification/2026-07-28/changelog)).
 
