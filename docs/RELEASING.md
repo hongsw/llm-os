@@ -88,8 +88,9 @@ A release never carries a contract change that has not gone through steps 1–2.
 3. **Verify from the release PR's source**: `scripts/build.sh all` (or
    `make all`), boot it (`make run` or the VirtualBox reference VM in
    [virtualbox.md](virtualbox.md#기준-구성-reference-configuration)), see
-   `LLMOS model_ready` and one chat answer. Record anything that deviates in the
-   release notes.
+   `LLMOS model_ready` and one chat answer. `make smoke` and `make e2e` do this
+   and more for both kernels ([testing.ko.md](testing.ko.md)); what only a person
+   can see is still looked at. Record anything that deviates in the release notes.
 4. **Owner merges** the release PR.
 5. **Owner tags the merge commit** (annotated): `git tag -a vX.Y.Z -m "llm-os vX.Y.Z" <merge-commit>`
    and pushes the tag. Agents and contributors do not create or push tags.
