@@ -7,6 +7,7 @@
 #                      memory up to 3 GiB, so the guest needs 3072 MiB below 4 GiB:
 #                      -machine pc (q35 keeps only 2 GiB low above 2.75 GiB).
 #   HTTP_PORT=18080    host port forwarded to the guest's 8080
+#   API_KEY=... | NO_KEY=1   the network API's key, or none (scripts/key-args.sh)
 #   BUILD=build
 #   QEMU_EXTRA         more QEMU arguments (e.g. -monitor unix:/path,server,nowait)
 # Defaults appended after the caller's arguments (LlmOs.Cmdline takes the first
@@ -18,6 +19,7 @@
 # See docs/base-tyn.md.
 set -euo pipefail
 cd "$(dirname "$0")/.."
+. scripts/key-args.sh; KEY_ARGS=$(key_args "$@")
 BUILD=${BUILD:-build}; MEM=${MEM:-3072M}; SMP=${SMP:-2}; HTTP_PORT=${HTTP_PORT:-18080}
 K=$BUILD/tyn/tyn-kernel; M=$BUILD/tyn/module.cpio
 [ -s "$K" ] && [ -s "$M" ] || { echo "missing $K or $M: run scripts/build-tyn.sh" >&2; exit 1; }
@@ -28,4 +30,4 @@ exec scripts/qemu.sh \
   -device virtio-net-pci,netdev=n0,disable-legacy=on,disable-modern=off \
   ${QEMU_EXTRA:-} \
   -kernel "$K" -initrd "$M" \
-  -append "$* llmos.load=read llmos.threads=1"
+  -append "$KEY_ARGS $* llmos.load=read llmos.threads=1"

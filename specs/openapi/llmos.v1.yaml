@@ -18,16 +18,21 @@ info:
     three listeners:
 
     - the network port `http://<host>:8080` (`llmos.port`). `/v1/*` and
-      `/apps/*` need `Authorization: Bearer <llmos.api_key>` when an API key
-      is configured; without one they are open. Draft
-      (docs/first-boot-key.ko.md): with `llmos.api_key_auto=1` a machine
-      that was given no key makes one before it opens this port, so it is
-      never open.
+      `/apps/*` need `Authorization: Bearer <llmos.api_key>`. A machine
+      that was given no key makes one before it opens this port
+      (docs/first-boot-key.ko.md). Only with `llmos.api_key_auto=0` and no
+      key are they open.
     - the screen's Unix socket `/tmp/llmos.sock` (`LlmOs.Display.Local`):
       the same routes, marked local, no API key. The Flutter screen
       (`ui/flutter/lib/api.dart`) and apps use it.
     - the apps' loopback listener `http://127.0.0.1:8081` (`llmos.app_port`),
       also local, for app clients that cannot speak HTTP over a Unix socket.
+
+    On a machine without an API key, a request under `/v1/*` that is not a
+    GET and that a browser says comes from the page of another site
+    (`Sec-Fetch-Site`, else an `Origin` that is not the request's `Host`) is
+    answered 403 `cross_origin` on the network port. Clients that are not
+    browsers send neither header.
 
     Some routes behave differently when local (see each operation).
 
@@ -1282,9 +1287,8 @@ components:
         Guards `/v1/*` and `/apps/*` on the network port when set. Not used
         on the local socket or the apps' loopback listener.
 
-        Draft (docs/first-boot-key.ko.md, not implemented): with
-        `llmos.api_key_auto=1` and neither of the two, the machine makes a
-        random key at boot, four groups of four from
+        With neither of the two, and unless `llmos.api_key_auto=0`
+        (docs/first-boot-key.ko.md), the machine makes a random key at boot, four groups of four from
         `abcdefghijkmnpqrstuvwxyz23456789` joined by `-` (80 bits). The
         hyphens are part of the key. It is kept in `/data/llmos/api_key`
         when there is a data disk, else in memory until the next boot. It

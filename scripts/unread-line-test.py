@@ -100,7 +100,7 @@ def rows(part):
 def run(part, out):
     serial = bytearray()
     vm = subprocess.Popen([P.ROOT + "/scripts/run.sh"], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
-                          stderr=subprocess.STDOUT, env=dict(os.environ, HTTP_PORT=str(P.PORT), LLMOS_QEMU_NAME=P.NAME))
+                          stderr=subprocess.STDOUT, env=dict(os.environ, NO_KEY="1", HTTP_PORT=str(P.PORT), LLMOS_QEMU_NAME=P.NAME))
     threading.Thread(target=lambda: [serial.extend(b) for b in iter(lambda: vm.stdout.read1(4096), b"")],
                      daemon=True).start()
     try:
