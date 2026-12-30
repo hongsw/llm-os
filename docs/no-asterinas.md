@@ -176,6 +176,21 @@ VirtualBox·N100의 장치를 QEMU에 있는 것으로 대신 붙여 linux-min �
 3. **기본 커널을 바꿀지는 ①②의 결과를 보고 주인이 정한다.** 판단 기준은 "커널도 Rust"라는 차별점을 실물 드라이버 수개월치와 바꿀 가치가 있는가이다. Asterinas는 클라우드 VM(virtio·ENA) 경로와 업스트림 기여 용도로 남길 수 있다.
 4. Unikraft·Nanos는 지금 목표(실물, Flutter 별도 프로세스)에 맞지 않아 더 보지 않는다.
 
+## 메모리 하한과 CI (2026-12-28)
+
+기본 커널을 정할 때([#37](https://github.com/hongsw/llm-os/pull/37)) 볼 근거를 더한다. 같은 initramfs와 같은 판정(`scripts/smoke-test.py`)으로 GitHub 러너의 KVM에서 쟀다(QEMU q35, vCPU 2개, 추론 스레드 1개, 0.5B, Flutter 화면). 화면을 얻으려고 Asterinas는 `mkusb.sh`의 BIOS GRUB ISO로, linux-min은 QEMU `-kernel`로 부팅했다. 시험은 같지만 부팅 경로는 다르다.
+
+| | Asterinas | linux-min |
+|---|---|---|
+| 메모리 1024, 1536, 2048, 2560 MB(각 1회) | **모두 커널 로드 직후 패닉**(page fault) | 모두 통과 |
+| 3072 MB | 통과 | 통과 |
+| 스모크·`first-boot`·`approval` 8번씩(3072 MB) | 24/24 | 24/24 |
+| 스모크 한 번(3072 MB, 8번의 범위) | 15~20초 | 11~13초 |
+
+- **Asterinas는 3072 MB를 권장한다**(기준 구성과 같다). 2560 MB와 3072 MB 사이는 재지 않았다.
+- 패닉은 GRUB ISO로 부팅할 때의 일이다. `scripts/run.sh`(QEMU `-kernel`)의 기본값 2 GB에서는 Asterinas도 뜨고, 4절의 메모리 최저치도 그 경로로 쟀다. VirtualBox와 UEFI USB 부팅에서는 메모리를 줄여 보지 않았다. 원인은 모른다.
+- 3072 MB에서는 안정성 차이가 보이지 않았다. 이 측정이 linux-min 쪽에 더하는 근거는 **적은 메모리에서도 뜬다**는 것 하나다. 기본 커널은 여기서 바꾸지 않았고, N100 실물 확인이라는 #37의 조건도 그대로다.
+
 ## 재현
 
 ```sh

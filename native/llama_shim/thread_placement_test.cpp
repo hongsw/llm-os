@@ -1,7 +1,5 @@
-// Host test of thread_placement.h. With L = a llama.cpp checkout built in $L/build:
-//   c++ -std=c++17 -I$L/ggml/include native/llama_shim/thread_placement_test.cpp \
-//     -L$L/build/bin -lggml -lggml-cpu -lggml-base -Wl,-rpath,$L/build/bin -o /tmp/thread_placement_test
-//   /tmp/thread_placement_test
+// Host test of thread_placement.h: scripts/native-test.sh, also in CI
+// (.github/workflows/test.yml).
 #include "thread_placement.h"
 
 #include <cstdio>
