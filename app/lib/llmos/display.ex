@@ -176,7 +176,8 @@ defmodule LlmOs.Display do
         {:line, 4096},
         args: args,
         cd: @root,
-        env: [{~c"HOME", ~c"/tmp"}]
+        # An app's screen is the app's code: beam.smp's environment is not for it.
+        env: LlmOs.Apps.only([{~c"HOME", ~c"/tmp"}])
       ])
 
     IO.puts("LLMOS ui=flutter started screen=#{screen_name(state.screen)} uptime=#{LlmOs.System.uptime()}")

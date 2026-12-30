@@ -107,21 +107,21 @@ git clone --recurse-submodules https://github.com/hongsw/llm-os.git
 cd llm-os
 make all                  # image and kernels, about 20 minutes the first time
 make model model-volume   # Qwen2.5-0.5B (398 MB) packed into a volume
-make run                  # boot; Ctrl-a x quits
+API_KEY=my-key make run   # boot; Ctrl-a x quits
 ```
 
 Wait for `LLMOS model_ready`, then open <http://127.0.0.1:18080> or:
 
 ```sh
 curl -N http://127.0.0.1:18080/v1/chat/completions \
-  -H 'content-type: application/json' \
+  -H 'authorization: Bearer my-key' -H 'content-type: application/json' \
   -d '{"messages":[{"role":"user","content":"How much memory are you using?"}],"stream":true}'
 ```
 
 Gateway mode instead of a local model (`10.0.2.2` is your host inside the guest):
 
 ```sh
-MODEL_IMG= MEM=1G scripts/run.sh \
+API_KEY=my-key MODEL_IMG= MEM=1G scripts/run.sh \
   llmos.upstream=http://10.0.2.2:PORT/v1 llmos.upstream_model=MODEL
 ```
 
@@ -129,8 +129,10 @@ MODEL_IMG= MEM=1G scripts/run.sh \
 The full API is in [specs/openapi/llmos.v1.yaml](specs/openapi/llmos.v1.yaml).
 
 > [!WARNING]
-> No authentication by default and no TLS. `make run` listens on `127.0.0.1` only.
-> Before exposing it, set [an API key](docs/gates/gate4-serving-chat.md) and put a TLS proxy in front.
+> No TLS. The network API needs a key; a machine that was given none makes one and shows it on
+> its own screen ([first-boot-key](docs/first-boot-key.ko.md)). `make run` has no screen, so give it
+> one, or open the API with `NO_KEY=1`. It listens on `127.0.0.1` only; before exposing it, put a
+> TLS proxy in front.
 
 ## Architecture
 

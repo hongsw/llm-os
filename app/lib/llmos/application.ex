@@ -16,6 +16,7 @@ defmodule LlmOs.Application do
       elixir: System.version()
     )
 
+    LlmOs.Setup.close_dir()
     LlmOs.SelfTest.nif()
 
     port = LlmOs.Cmdline.int("llmos.port", 8080)
@@ -36,10 +37,11 @@ defmodule LlmOs.Application do
     apps? = LlmOs.Apps.any?()
     apps = if apps?, do: [LlmOs.Apps], else: []
 
-    # llmos.api_key_auto=1: the machine makes its own API key when it was
-    # given none. After the audit log, before any network port
-    # (docs/first-boot-key.ko.md).
-    api_key = if LlmOs.ApiKey.auto?(), do: [LlmOs.KeyScreen, LlmOs.ApiKey], else: []
+    # The machine makes its own API key when it was given none; with
+    # llmos.api_key_auto=0 it warns that it is open instead. After the audit
+    # log, before any network port (docs/first-boot-key.ko.md).
+    api_key =
+      if LlmOs.ApiKey.auto?(), do: [LlmOs.KeyScreen, LlmOs.ApiKey], else: [LlmOs.ApiKey]
 
     # This process outlives the state servers: what they need to tell a crash
     # of one of them from a boot stays here (LlmOs.State).

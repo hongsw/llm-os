@@ -47,6 +47,40 @@ defmodule LlmOs.Setup do
     end
   end
 
+  @doc """
+  Before anything is read from or written to `<data>/llmos` (keys, settings,
+  the audit log, tasks): root's and closed to everybody else, also where an
+  earlier version, or the tool that made the volume, left it open. Nothing
+  happens without a data volume.
+  """
+  def close_dir do
+    if data = data_dir() do
+      dir = Path.join(data, "llmos")
+
+      with :ok <- File.mkdir_p(dir), :ok <- own(dir), :ok <- File.chmod(dir, 0o700) do
+        :ok
+      else
+        {:error, reason} ->
+          LlmOs.System.say("data_error", ["#{dir} stays readable by others", reason: reason])
+          {:error, reason}
+      end
+    else
+      :ok
+    end
+  end
+
+  # beam.smp is root in the image; on a host (`mix test`) the directory is
+  # the user's own.
+  defp own(dir) do
+    case {File.stat("/proc/self"), File.stat(dir)} do
+      {{:ok, %{uid: 0}}, {:ok, %{uid: uid, gid: gid}}} when uid != 0 or gid != 0 ->
+        with :ok <- File.chown(dir, 0), do: File.chgrp(dir, 0)
+
+      _ ->
+        :ok
+    end
+  end
+
   def path, do: data_dir() && Path.join([data_dir(), "llmos", "setup.json"])
   def key_path, do: data_dir() && Path.join([data_dir(), "llmos", "upstream_api_key"])
 

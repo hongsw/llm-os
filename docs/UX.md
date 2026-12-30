@@ -29,7 +29,7 @@ The machine's own screens, the console and the Flutter screen, start in the chos
 
 ## When the machine has an API key
 
-A machine with an API key (`llmos.api_key`, or `/data/llmos/api_key`) answers 401 on the network port until a request brings it. The page then shows a key box in place of the message box. A machine without a key never shows it, and the page works as before.
+A machine with an API key (`llmos.api_key`, or `/data/llmos/api_key`) answers 401 on the network port until a request brings it; a machine that was given none makes its own. The page then shows a key box in place of the message box. A machine without a key (`llmos.api_key_auto=0`) never shows it, and the page works as before.
 
 | Asks for the key | Wrong or replaced key |
 |---|---|
@@ -109,7 +109,7 @@ llm-os는 OS 수준에서 대화를 제공한다. `/`의 HTML 페이지와 머�
 
 ## 기계에 API 키가 있을 때
 
-API 키가 있는 기계(`llmos.api_key` 또는 `/data/llmos/api_key`)는 키가 없는 네트워크 요청에 401로 답한다. 그러면 페이지는 메시지 칸 자리에 키 입력 칸을 보여 준다([위의 화면](#when-the-machine-has-an-api-key)). 키가 없는 기계에서는 이 칸이 나오지 않고 예전과 똑같이 바로 채팅한다.
+API 키가 있는 기계(`llmos.api_key` 또는 `/data/llmos/api_key`)는 키가 없는 네트워크 요청에 401로 답한다. 그러면 페이지는 메시지 칸 자리에 키 입력 칸을 보여 준다([위의 화면](#when-the-machine-has-an-api-key)). 키를 받지 못한 기계는 스스로 만든다. 키가 없는 기계(`llmos.api_key_auto=0`)에서는 이 칸이 나오지 않고 예전과 똑같이 바로 채팅한다.
 
 - **묻는 때.** 401을 받을 때마다 묻는다. 페이지를 열 때, 메시지를 보낼 때(쓴 글은 입력칸에 돌려준다), 상태를 확인하다가 기계의 키가 바뀐 것을 알았을 때다. 옛 키는 바로 버린다.
 - **언어.** 키를 넣기 전에는 말을 할 수 없으므로, 첫 답이 오기 전까지 안내를 문자열 표의 모든 언어로 보여 준다.
