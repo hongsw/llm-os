@@ -5,6 +5,8 @@
 # the image is built with (LLAMA_CPP_REF in builder/Dockerfile). Linux only:
 # thread_placement.h uses sched_getcpu. No model: the vocabulary is one of
 # llama.cpp's own test files. The llama.cpp build is kept in work-dir.
+# Its instruction set is the image's, not this machine's: CI keeps the build
+# and runs it on another CPU next time (Illegal instruction).
 set -euo pipefail
 cd "$(dirname "$0")/.."
 W=${1:-build/native-test}; SHIM=$PWD/native/llama_shim
@@ -16,6 +18,7 @@ if [ ! -f "$L/.built" ]; then
   git -C "$L" fetch -q --depth 1 "$(pin LLAMA_CPP_REPO)" "$REF"
   git -C "$L" checkout -q FETCH_HEAD
   cmake -S "$L" -B "$L/build" -DCMAKE_BUILD_TYPE=Release -DBUILD_SHARED_LIBS=ON -DGGML_OPENMP=OFF -DGGML_CCACHE=OFF \
+    -DGGML_NATIVE=OFF -DGGML_AVX=ON -DGGML_AVX2=ON -DGGML_FMA=ON -DGGML_F16C=ON -DGGML_BMI2=ON \
     -DLLAMA_BUILD_COMMON=OFF -DLLAMA_BUILD_TESTS=OFF -DLLAMA_BUILD_TOOLS=OFF -DLLAMA_BUILD_EXAMPLES=OFF \
     -DLLAMA_BUILD_SERVER=OFF -DLLAMA_BUILD_APP=OFF -DLLAMA_OPENSSL=OFF >"$W/cmake.log" 2>&1 || { tail -40 "$W/cmake.log"; exit 1; }
   cmake --build "$L/build" -j"${JOBS:-4}" --target llama >"$W/build.log" 2>&1 || { tail -60 "$W/build.log"; exit 1; }

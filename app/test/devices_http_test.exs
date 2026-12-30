@@ -135,6 +135,22 @@ defmodule LlmOs.DevicesHttpTest do
     end
   end
 
+  test "an app that is already sending sound still reads why it was refused" do
+    c = ready([{"alpha", @both}, {"beta", @both}])
+    s = speak(c, "alpha", "speaker-2")
+    :ok = say(s, <<0::size(3200)-unit(8)>>)
+    assert until(fn -> code(c |> speak("beta", "speaker-2") |> answer()) == {409, "device_busy"} end)
+
+    b = speak(c, "beta", "speaker-2")
+
+    for _ <- 1..10 do
+      Process.sleep(10)
+      assert say(b, <<0::size(640)-unit(8)>>) == :ok
+    end
+
+    assert code(answer(b)) == {409, "device_busy"}
+  end
+
   test "one app at a time" do
     c = ready()
     s = listen(c, "alpha")

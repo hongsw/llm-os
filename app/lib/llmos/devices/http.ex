@@ -184,7 +184,10 @@ defmodule LlmOs.Devices.Http do
       |> continue()
       |> read_sound(use, sock, Driver.window(rate), "")
     else
-      e -> refused(conn, e)
+      e ->
+        answered = refused(conn, e)
+        with {:ok, sock} <- socket(conn), do: linger(sock)
+        answered
     end
   end
 
@@ -264,16 +267,20 @@ defmodule LlmOs.Devices.Http do
     end
   end
 
-  # The body may still be coming. It is thrown away for a moment after the
+  # The body may still be coming, as after a refusal. It is thrown away for a moment after the
   # answer: closing with unread data would reset the connection, and the
   # client could lose the answer (RFC 9112 section 9.6).
   defp cut_off(conn, use, sock, reason, played) do
     Devices.ended(use)
     conn = json(conn, 200, %{played_ms: played, stopped: reason})
+    linger(sock)
+    conn
+  end
+
+  defp linger(sock) do
     _ = :gen_tcp.shutdown(sock, :write)
     _ = :inet.setopts(sock, active: false)
     throw_away(sock, System.monotonic_time(:millisecond) + 500)
-    conn
   end
 
   defp throw_away(sock, until) do
