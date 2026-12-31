@@ -24,7 +24,7 @@
       "pattern": "^[A-Za-z0-9._-]{1,32}$"
     },
     "scope": {
-      "description": "What the token may do. approve: POST /v1/llmos/approvals/{id} with decision approve. setup: POST /v1/llmos/setup over the network. tasks.submit: POST /v1/llmos/tasks over the network. tasks.verdict: POST /v1/llmos/tasks/{id}/external_verdict (contract PR #52). devices: POST /v1/llmos/devices/grants with granted true (docs/device-connections.ko.md). Denying an approval needs no token at all.",
+      "description": "What the token may do. approve: POST /v1/llmos/approvals/{id} with decision approve. setup: POST /v1/llmos/setup over the network. tasks.submit: POST /v1/llmos/tasks over the network. tasks.verdict: POST /v1/llmos/tasks/{id}/external_verdict (contract PR #52). devices: POST /v1/llmos/devices/grants with granted true (docs/device-connections.ko.md). Denying an approval needs no token at all. knowledge.write: PUT/DELETE knowledge sources with optional source sub binding.",
       "type": "array",
       "minItems": 1,
       "uniqueItems": true,
@@ -34,12 +34,13 @@
           "setup",
           "tasks.submit",
           "tasks.verdict",
-          "devices"
+          "devices",
+          "knowledge.write"
         ]
       }
     },
     "sub": {
-      "description": "Optional. Binds the token to one approval id (scope approve) or one task id (scope tasks.verdict). With sub the scope has exactly that one entry.",
+      "description": "Optional. Binds the token to one approval id (scope approve) or one task id (scope tasks.verdict). With sub the scope has exactly that one entry. May also bind knowledge.write to one source ID.",
       "type": "string",
       "minLength": 1,
       "maxLength": 128
@@ -74,7 +75,8 @@
         "items": {
           "enum": [
             "approve",
-            "tasks.verdict"
+            "tasks.verdict",
+            "knowledge.write"
           ]
         }
       }

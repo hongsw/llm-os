@@ -171,9 +171,27 @@ defmodule LlmOs.AdminTokenTest do
     test "the boot warning says what is wrong" do
       import ExUnit.CaptureLog
       assert capture_log(fn -> AdminToken.warn_clock(1_000) end) =~ "clock_unset"
-      assert capture_log(fn -> AdminToken.warn_clock(AdminToken.built_at() - 60) end) =~ "at least 60 s behind"
+
+      assert capture_log(fn -> AdminToken.warn_clock(AdminToken.built_at() - 60) end) =~
+               "at least 60 s behind"
+
       assert capture_log(fn -> AdminToken.warn_clock(System.os_time(:second)) end) == ""
     end
+  end
+
+  test "knowledge writes require their own scope and honor source binding", %{priv: p, config: c} do
+    t = token(p, %{"scope" => ["knowledge.write"], "sub" => "aurora"})
+    assert {:ok, _} = AdminToken.check([t], "knowledge.write", "aurora", c)
+    assert {:error, :token_scope, _} = AdminToken.check([t], "knowledge.write", "hanbit", c)
+    assert {:error, :token_scope, _} = AdminToken.check([t], "devices", nil, c)
+
+    for scope <- ["setup", "devices", "approve"] do
+      other = token(p, %{"scope" => [scope]})
+      assert {:error, :token_scope, _} = AdminToken.check([other], "knowledge.write", "aurora", c)
+    end
+
+    any = token(p, %{"scope" => ["knowledge.write"]})
+    assert {:ok, _} = AdminToken.check([any], "knowledge.write", "hanbit", c)
   end
 
   describe "scope" do
@@ -290,6 +308,7 @@ defmodule LlmOs.AdminTokenTest do
       assert AdminToken.keys() == %{}
     end
   end
+
   @tag :tmp_dir
   test "tools/admin-token.exs makes keys and tokens the machine accepts", %{tmp_dir: dir} do
     tool = Path.expand("../../tools/admin-token.exs", __DIR__)
