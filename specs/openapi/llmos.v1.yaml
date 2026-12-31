@@ -238,6 +238,37 @@ paths:
         cannot read is the upstream's to refuse. Its 4xx is passed through
         with its own body; when built-in tools are named it comes back as
         502 `upstream_error`.
+
+        "Yes" to a revert question. Proposed (item 754): owner approval and
+        implementation are pending, the server does not do this yet. In a
+        request that names `llmos_revert_generation`, when the model's final
+        answer is one direct question whether to undo the last change of the
+        generation settings, and there is one to undo, the server records the
+        question in memory and ends the answer with one line of its own: what
+        a "yes" will ask for, the values, and a random one-time code.
+
+        - A bare "yes" ("네", "yes") right after that answer stops with
+          `finish_reason: "approval_required"` and a revert in
+          `llmos.approval`, only if the server's own record matches: the
+          code, the conversation and the caller. The `assistant` message
+          alone is never proof. It asks for approval and approves nothing.
+        - No extra field or header is needed: send the answer's `content`
+          back as it is, with the earlier messages unchanged (`system` and
+          `developer` messages may differ). A client that cuts the line, or
+          trims, summarizes or edits the history, cannot use it.
+        - A record is good for 5 minutes and one card. Any applied settings
+          change and any restart of the server drop it. Of several
+          simultaneous "yes" requests, or retries, one gets the card.
+        - If the server cannot verify the question, the machine answers
+          itself with `finish_reason: "stop"` and no `llmos.approval`: nothing
+          was asked for or changed, and the person can say "undo the last
+          settings change" in their own words. It does not say which check
+          failed.
+        - With `stream: true` the line is part of `content`, before the
+          chunk with `finish_reason`. Its exact words are not promised.
+
+        Rules, limits and the validation gate: item 754 in
+        docs/gates/m4-tool-change.md.
       requestBody:
         required: true
         content:
@@ -1798,20 +1829,10 @@ components:
                   last message ("되돌려 줘", "undo"): null when the model called
                   no tool, else the set call it made instead ({name,
                   arguments}). docs/gates/m4-tool-change.md, 되돌리기 요청.
-                  Proposed contract extension (item 754; owner approval and
-                  implementation pending): a pure affirmative immediately after
-                  one direct, unambiguous assistant question asking whether to
-                  undo the last generation-settings change may also request a
-                  revert approval card. No intervening message, quotation,
-                  reported question, unrelated question, multiple questions or
-                  alternatives, conditional affirmative, or negative qualifies.
-                  Client-supplied assistant history is not proof of a server
-                  question, prior approval, or applied change. It can request a
-                  card only; the server derives the actual revert from its own
-                  state. Existing admin authorization, stale-state checks and
-                  audit behavior remain required. No fields change. See the
-                  item 754 proposal in docs/gates/m4-tool-change.md for exclusions
-                  and the implementation validation gate.
+                  Proposed (item 754; owner approval and implementation
+                  pending): also null on the revert card a "yes" to a question
+                  this server verified asks for; the model is not asked then.
+                  See `POST /v1/chat/completions`.
               summary:
                 type: string
         expires_in_s:
