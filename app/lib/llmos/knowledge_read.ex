@@ -142,6 +142,7 @@ defmodule LlmOs.KnowledgeRead do
         send(owner, {:wiki_ready, self(), id, versions, result})
       end)
 
+    Process.send_after(self(), {:wiki_timeout, pid, ref}, 120_000)
     {:noreply, %{s | indexing: {pid, ref}, queue: rest}}
   end
 
@@ -177,6 +178,13 @@ defmodule LlmOs.KnowledgeRead do
     send(self(), :index_next)
     {:noreply, %{s | indexing: nil}}
   end
+
+  def handle_info({:wiki_timeout, pid, ref}, %{indexing: {pid, ref}} = s) do
+    Process.exit(pid, :kill)
+    {:noreply, s}
+  end
+
+  def handle_info({:wiki_timeout, _, _}, s), do: {:noreply, s}
 
   def terminate(_, %{indexing: {pid, _}}), do: Process.exit(pid, :kill)
   def terminate(_, _), do: :ok
