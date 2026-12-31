@@ -122,6 +122,18 @@ defmodule LlmOs.KnowledgeRead do
 
     {pid, ref} =
       spawn_monitor(fn ->
+        worker = self()
+
+        spawn(fn ->
+          parent_ref = Process.monitor(owner)
+          worker_ref = Process.monitor(worker)
+
+          receive do
+            {:DOWN, ^parent_ref, :process, _, _} -> Process.exit(worker, :kill)
+            {:DOWN, ^worker_ref, :process, _, _} -> :ok
+          end
+        end)
+
         result =
           if is_function(s.generator, 2),
             do: s.generator.(id, source),
