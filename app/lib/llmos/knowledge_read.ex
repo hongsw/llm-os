@@ -20,18 +20,216 @@ defmodule LlmOs.KnowledgeRead do
         _ -> %{path: nil, digest: nil, sources: %{}}
       end
 
+    dir = Keyword.get(opts, :dir, LlmOs.Cmdline.get("llmos.knowledge_dir"))
+
+    state =
+      Map.merge(state, %{
+        dir: dir,
+        degraded: false,
+        indexing: nil,
+        queue: [],
+        generator: Keyword.get(opts, :generator, LlmOs.KnowledgeWiki.config())
+      })
+
+    state =
+      if is_binary(dir) do
+        case LlmOs.KnowledgeDisk.load(dir, state.sources, LlmOs.Control.audit().entries) do
+          {:ok, sources} ->
+            %{
+              state
+              | sources:
+                  Map.new(sources, fn {key, source} -> {key, Map.delete(source, "wiki")} end),
+                path: nil,
+                digest: nil
+            }
+
+          _ ->
+            %{state | degraded: true, sources: %{}}
+        end
+      else
+        state
+      end
+
+    state =
+      if is_binary(dir) and not state.degraded do
+        send(self(), :index_next)
+        %{state | queue: Map.keys(state.sources)}
+      else
+        state
+      end
+
     {:ok, state}
   end
 
+  def mutate(operation, id, input, admin),
+    do: GenServer.call(__MODULE__, {:mutate, operation, id, input, admin}, 60_000)
+
   def handle_call(:snapshot, _, s) do
     unchanged =
-      is_nil(s.path) or
-        case File.read(s.path) do
-          {:ok, bytes} -> :crypto.hash(:sha256, bytes) == s.digest
-          _ -> false
-        end
+      not s.degraded and
+        (is_nil(s.path) or
+           case File.read(s.path) do
+             {:ok, bytes} -> :crypto.hash(:sha256, bytes) == s.digest
+             _ -> false
+           end)
 
     {:reply, if(unchanged, do: {:ok, s.sources}, else: {:error, :index_unavailable}), s}
+  end
+
+  def handle_call({:mutate, operation, id, input, admin}, _, s) do
+    old = s.sources[id]
+    previous = if old, do: old["revision"]
+
+    with true <- is_binary(s.dir) and not s.degraded,
+         true <- id?(id),
+         :ok <- mutation_input(operation, input, previous),
+         {:ok, sources, revision} <- replacement(operation, id, input, s.sources),
+         {:ok, _, _} <- graph_data(sources) do
+      change = %{
+        "operation" => operation,
+        "id" => id,
+        "previous_revision" => previous,
+        "revision" => revision
+      }
+
+      sources = Map.new(sources, fn {key, source} -> {key, Map.delete(source, "wiki")} end)
+
+      case LlmOs.KnowledgeDisk.commit(s.dir, sources, change, admin) do
+        {:ok, _} ->
+          send(self(), :index_next)
+          sources = Map.new(sources, fn {key, source} -> {key, Map.delete(source, "wiki")} end)
+          {:reply, {:ok, revision}, %{s | sources: sources, queue: Map.keys(sources)}}
+
+        _ ->
+          {:reply, {:error, :index_unavailable}, %{s | degraded: true}}
+      end
+    else
+      {:error, reason} -> {:reply, {:error, reason}, s}
+      _ -> {:reply, {:error, :index_unavailable}, s}
+    end
+  end
+
+  def handle_info(:index_next, %{indexing: nil, queue: [id | rest]} = s) do
+    owner = self()
+    versions = Map.new(s.sources, fn {key, source} -> {key, source["revision"]} end)
+    source = s.sources[id]
+
+    {pid, ref} =
+      spawn_monitor(fn ->
+        result =
+          if is_function(s.generator, 2),
+            do: s.generator.(id, source),
+            else: LlmOs.KnowledgeWiki.generate(s.generator, id, source)
+
+        send(owner, {:wiki_ready, self(), id, versions, result})
+      end)
+
+    {:noreply, %{s | indexing: {pid, ref}, queue: rest}}
+  end
+
+  def handle_info(:index_next, s), do: {:noreply, s}
+
+  def handle_info({:wiki_ready, pid, id, versions, result}, %{indexing: {pid, ref}} = s) do
+    Process.demonitor(ref, [:flush])
+    current = Map.new(s.sources, fn {key, source} -> {key, source["revision"]} end)
+
+    sources =
+      case result do
+        {:ok, wiki} when versions == current ->
+          links = for key <- Map.keys(s.sources), key != id, do: "[#{key}](#{key})"
+
+          wiki =
+            Map.update!(
+              wiki,
+              "markdown",
+              &(&1 <> "\n\nRelated sources: " <> Enum.join(links, " "))
+            )
+
+          put_in(s.sources, [id, "wiki"], wiki)
+
+        _ ->
+          s.sources
+      end
+
+    send(self(), :index_next)
+    {:noreply, %{s | indexing: nil, sources: sources}}
+  end
+
+  def handle_info({:DOWN, ref, :process, pid, _}, %{indexing: {pid, ref}} = s) do
+    send(self(), :index_next)
+    {:noreply, %{s | indexing: nil}}
+  end
+
+  defp mutation_input("delete", _, nil), do: {:error, :not_found}
+  defp mutation_input("delete", _, _), do: :ok
+
+  defp mutation_input("put", input, previous) do
+    cond do
+      not is_map(input) ->
+        {:error, :invalid_request}
+
+      not Enum.all?(Map.keys(input), &(&1 in ~w(title text expected_revision entities edges))) ->
+        {:error, :invalid_request}
+
+      not Map.has_key?(input, "expected_revision") ->
+        {:error, :invalid_request}
+
+      input["expected_revision"] != previous ->
+        {:error, :revision_conflict}
+
+      true ->
+        :ok
+    end
+  end
+
+  defp replacement("delete", id, _, sources) do
+    # Remove dependent edges together with their source; no dangling derived graph.
+    remaining = Map.delete(sources, id)
+
+    ids =
+      for {_, source} <- remaining,
+          entity <- source["entities"],
+          into: MapSet.new(),
+          do: entity["id"]
+
+    remaining =
+      Map.new(remaining, fn {key, source} ->
+        {key,
+         Map.update!(
+           source,
+           "edges",
+           &Enum.filter(&1, fn [a, _, b] -> MapSet.member?(ids, a) and MapSet.member?(ids, b) end)
+         )}
+      end)
+
+    {:ok, remaining, nil}
+  end
+
+  defp replacement("put", id, input, sources) do
+    revision = Base.encode16(:crypto.strong_rand_bytes(16), case: :lower)
+
+    source =
+      Map.take(input, ~w(title text entities edges))
+      |> Map.put_new("entities", [])
+      |> Map.put_new("edges", [])
+      |> Map.put("revision", revision)
+
+    identities =
+      for {_, existing} <- sources,
+          entity <- existing["entities"],
+          into: %{},
+          do: {entity["id"], entity}
+
+    stable =
+      valid_source?(id, source) and
+        Enum.all?(source["entities"], fn entity ->
+          not Map.has_key?(identities, entity["id"]) or identities[entity["id"]] == entity
+        end)
+
+    if stable and byte_size(JSON.encode!(Map.put(sources, id, source))) <= 8_000_000 and
+         (Map.has_key?(sources, id) or map_size(sources) < 32),
+       do: {:ok, Map.put(sources, id, source), revision},
+       else: {:error, :ontology_violation}
   end
 
   defp text?(x, max), do: is_binary(x) and String.valid?(x) and String.length(x) in 1..max
