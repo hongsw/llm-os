@@ -28,8 +28,10 @@
 #                                                 machine makes a key and shows it on its own
 #                                                 screen only (docs/first-boot-key.ko.md); one
 #                                                 without a screen needs API_KEY=
-#   NO_KEY=                                       1: no key at all, the network API is open to
-#                                                 everybody on the network
+#   NO_KEY=                                       1: llmos.api_key_auto=0, no key at all, the
+#                                                 network API is open to everybody on the network
+#                                                 (neither word is added when EXTRA has an
+#                                                 llmos.api_key* of its own)
 #   DATA=off                                      uniapp.data=; with DATA=auto and no MODEL
 #                                                 the first entry runs whatever the attached
 #                                                 data disk (NVMe/virtio, /data/models) holds,
@@ -52,11 +54,13 @@ UPSTREAM_MODEL=${UPSTREAM_MODEL:-decision}
 API_KEY=${API_KEY:-}
 NO_KEY=${NO_KEY:-}
 EXTRA=${EXTRA:-}
-case "${API_KEY:+key}:$NO_KEY" in
-  key:1) echo "API_KEY= and NO_KEY=1 are both set: give one of them" >&2; exit 1 ;;
-  key:*) ;;
-  :1) echo "WARNING: NO_KEY=1: anybody on the machine's network can use its API without a key" >&2 ;;
-  *) EXTRA="llmos.api_key_auto=1 $EXTRA" ;;
+case "${API_KEY:+key}:$NO_KEY: $EXTRA" in
+  key:1:*) echo "API_KEY= and NO_KEY=1 are both set: give one of them" >&2; exit 1 ;;
+  key:*) KEY="llmos.api_key=$API_KEY" ;;
+  :1:*) KEY="llmos.api_key_auto=0"
+        echo "WARNING: NO_KEY=1: anybody on the machine's network can use its API without a key" >&2 ;;
+  *" llmos.api_key"*) KEY= ;;
+  *) KEY="llmos.api_key_auto=1" ;;
 esac
 DATA=${DATA:-off}
 TIMEOUT=${TIMEOUT:-5}
@@ -80,7 +84,6 @@ esac
 cp "$INITRAMFS" "$STAGE/initramfs.in.cpio.gz"
 [ -z "$MODEL" ] || cp "$MODEL" "$STAGE/models/"
 
-KEY=; [ -z "$API_KEY" ] || KEY="llmos.api_key=$API_KEY"
 BASE="console=ttyS0 earlycon loglevel=error ip=dhcp uniapp.mode=app $KEY $EXTRA"
 {
   cat <<EOF

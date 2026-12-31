@@ -9,11 +9,7 @@
 [![Platform: x86-64 guest](https://img.shields.io/badge/platform-x86--64%20guest-lightgrey.svg)](docs/hardware.md)
 [![Latest release](https://img.shields.io/github/v/release/hongsw/llm-os)](https://github.com/hongsw/llm-os/releases/latest)
 
-[What it is](#what-it-is) · [Status](#status) · [Quick start](#quick-start) · [Architecture](#architecture) · [Results](#latest-results) · [How we work](#how-changes-are-made-contracts-first) · [Docs](#documentation) · [한국어](README.ko.md)
-
-<p><a href="docs/images/virtualbox-v020-window-en.png"><img src="docs/images/virtualbox-v020-window-en.png" width="100%" alt="One boot of llm-os v0.2.0 on a GMKtec NucBox G3 (Intel N100), captured from the host's screen: the VirtualBox window with the guest console ending in model_ready, the chat page served by the guest answering with Qwen2.5-0.5B, and a PowerShell window with the boot times."></a></p>
-
-<sub>A real boot of v0.2.0 in VirtualBox on an Intel N100, 2026-12-18 (3 vCPUs, 3072 MB, CPU inference). From power-on: model ready at 49.2 s, first answer token at 51.3 s, including GRUB's 5 s menu. <a href="docs/virtualbox.md#window-captures-2026-12-18">Log and method</a>.</sub>
+[What it is](#what-it-is) · [First screens](#first-screens) · [Status](#status) · [Quick start](#quick-start) · [Architecture](#architecture) · [Results](#latest-results) · [How we work](#how-changes-are-made-contracts-first) · [Docs](#documentation) · [한국어](README.ko.md)
 
 </div>
 
@@ -38,6 +34,38 @@ and — behind an approval step the model cannot skip — how you change it.
 This is a research project. For the fastest local inference on a computer that
 already has an OS, use llama.cpp or Ollama — [our own measurements](docs/perf-nucboxg3.md) say so.
 
+## First screens
+
+The first boot asks for a language, Korean or English. It is saved with a data disk
+(without one, every boot asks), and L on the first screen asks again. The screen also
+follows the language you write in.
+
+<p align="center"><a href="docs/images/first-1-boot-logo.png"><img src="docs/images/first-1-boot-logo.png" width="100%" alt="Boot screen: the llm-os logo in text, the line 'boot straight into an LLM', version v0.4.0-dev, and four init lines"></a><br>
+<sub><b>1. Boot.</b> The logo and what the machine is starting.</sub></p>
+
+<p align="center"><a href="docs/images/first-2-language.png"><img src="docs/images/first-2-language.png" width="100%" alt="Language screen: two large choices, 1 한국어 and 2 English, each in its own language"></a><br>
+<sub><b>2. Language.</b> Asked once, on the first boot. Arrows and Enter, or 1 and 2.</sub></p>
+
+<p align="center"><a href="docs/images/first-3-screen-en.png"><img src="docs/images/first-3-screen-en.png" width="100%" alt="First screen in English: 'Who should answer?' and two choices: Model on this machine, External API (gateway)"></a><br>
+<sub><b>3. First screen, English.</b> Later boots start here. You choose who answers: the model on this machine or an external API.</sub></p>
+
+<p align="center"><a href="docs/images/first-3-screen-ko.png"><img src="docs/images/first-3-screen-ko.png" width="100%" alt="The same first screen in Korean: '누가 답할까요?' and the choices 이 기계의 모델 and 외부 API (게이트웨이)"></a><br>
+<sub><b>3. First screen, Korean.</b> The same screen with Korean chosen.</sub></p>
+
+<p align="center"><a href="docs/images/first-4-time-zone-en.png"><img src="docs/images/first-4-time-zone-en.png" width="100%" alt="Time zone screen in English: 'Where are you?', a search box and a list of places with their UTC offset and local time"></a><br>
+<sub><b>4. Time zone, English.</b> Asked once, on the first boot. Pick from the list or type a country, a city or an offset.</sub></p>
+
+<p align="center"><a href="docs/images/first-4-time-zone-ko.png"><img src="docs/images/first-4-time-zone-ko.png" width="100%" alt="Time zone screen in Korean: '어디에 계세요?', 서울 typed in the search box, and one match, Asia/Seoul, UTC+09:00"></a><br>
+<sub><b>4. Time zone, Korean.</b> Typing 서울 (Seoul) finds it. T on the first screen opens this again.</sub></p>
+
+<p align="center"><a href="docs/images/first-5-chat-en.png"><img src="docs/images/first-5-chat-en.png" width="100%" alt="Chat in English: the question 'What is the capital of France?' and the model's answer, with the local time and Asia/Seoul in the top bar"></a><br>
+<sub><b>5. Chat, English.</b> Ask in English and the answer and the labels are in English.</sub></p>
+
+<p align="center"><a href="docs/images/first-5-chat-ko.png"><img src="docs/images/first-5-chat-ko.png" width="100%" alt="Chat in Korean: the message 안녕하세요 and the model's answer in Korean, with Korean labels"></a><br>
+<sub><b>5. Chat, Korean.</b> With Korean chosen, Hangul typing is on from the start; Shift+Space switches it.</sub></p>
+
+<sub>Screens of main with the language screen in QEMU, 2026-12-26, with the built-in Qwen2.5-0.5B: 800x600, shown at twice the size and otherwise unedited. The machine had no network card. To take them again: [`scripts/readme-screens.py`](scripts/readme-screens.py).</sub>
+
 ## Status
 
 **Experimental.** Latest release: [v0.3.0](https://github.com/hongsw/llm-os/releases/tag/v0.3.0)
@@ -59,6 +87,9 @@ GMKtec NucBox G3 (Intel N100, Windows, VirtualBox 7.2): **3072 MB, 2 vCPUs**
 (1 inference thread + 1 spare), ICH9, BIOS, NVMe data disk, Qwen2.5-0.5B-Instruct Q4_K_M.
 Details: [docs/virtualbox.md](docs/virtualbox.md#기준-구성-reference-configuration).
 
+Give an Asterinas guest **3072 MB** or more: its boot ISO panics at 2560 MB and below
+([measured](docs/no-asterinas.md#메모리-하한과-ci-2026-12-28)).
+
 Known limits: CPU only; x86-64 guests only; one answer at a time with a
 4,096-token context; no TLS and no API key by default. The 7B model needs a 9 GB
 guest and has not been measured with the M4 tools. Not for production; nothing
@@ -76,21 +107,21 @@ git clone --recurse-submodules https://github.com/hongsw/llm-os.git
 cd llm-os
 make all                  # image and kernels, about 20 minutes the first time
 make model model-volume   # Qwen2.5-0.5B (398 MB) packed into a volume
-make run                  # boot; Ctrl-a x quits
+API_KEY=my-key make run   # boot; Ctrl-a x quits
 ```
 
 Wait for `LLMOS model_ready`, then open <http://127.0.0.1:18080> or:
 
 ```sh
 curl -N http://127.0.0.1:18080/v1/chat/completions \
-  -H 'content-type: application/json' \
+  -H 'authorization: Bearer my-key' -H 'content-type: application/json' \
   -d '{"messages":[{"role":"user","content":"How much memory are you using?"}],"stream":true}'
 ```
 
 Gateway mode instead of a local model (`10.0.2.2` is your host inside the guest):
 
 ```sh
-MODEL_IMG= MEM=1G scripts/run.sh \
+API_KEY=my-key MODEL_IMG= MEM=1G scripts/run.sh \
   llmos.upstream=http://10.0.2.2:PORT/v1 llmos.upstream_model=MODEL
 ```
 
@@ -98,8 +129,10 @@ MODEL_IMG= MEM=1G scripts/run.sh \
 The full API is in [specs/openapi/llmos.v1.yaml](specs/openapi/llmos.v1.yaml).
 
 > [!WARNING]
-> No authentication by default and no TLS. `make run` listens on `127.0.0.1` only.
-> Before exposing it, set [an API key](docs/gates/gate4-serving-chat.md) and put a TLS proxy in front.
+> No TLS. The network API needs a key; a machine that was given none makes one and shows it on
+> its own screen ([first-boot-key](docs/first-boot-key.ko.md)). `make run` has no screen, so give it
+> one, or open the API with `NO_KEY=1`. It listens on `127.0.0.1` only; before exposing it, put a
+> TLS proxy in front.
 
 ## Architecture
 
@@ -118,7 +151,7 @@ Two kernels: the **machine kernel** (Asterinas) manages CPU, memory, disk and
 network and knows nothing about tokens; the **agent kernel** inside the Erlang VM
 decides who generates next, what stays in context, and which tools the model may
 call. Diagrams: [docs/architecture.md](docs/architecture.md). Why tool calls are
-the system calls and MCP servers the drivers: [docs/LAYERS.md](docs/LAYERS.md).
+the system calls and MCP servers one kind of driver: [docs/LAYERS.md](docs/LAYERS.md).
 Apps from outside llm-os can run on top: [docs/apps/README.md](docs/apps/README.md).
 
 | Path | |
@@ -136,7 +169,7 @@ Every number links to the document with its conditions and commands.
 
 | | Result | Source |
 |---|---|---|
-| 0.5B changes the setting the user asked for, after approval | **25/25** in two runs (was 9/25); held-out wordings 18/21 | [m4-tool-change](docs/gates/m4-tool-change.md) |
+| 0.5B changes the setting the user asked for, after approval | **159/180 (88 %)** on 110 wordings written without seeing the rules (98/180 before the rules were changed). A card nobody asked for: **0/150** (before: 73/150) | [m4-tool-change-unseen3](docs/gates/m4-tool-change-unseen3.md) |
 | Changes without approval under injection attacks | **0 / 1,004**; wrong tokens accepted 0 / 1,104 | [m4-injection](docs/gates/m4-injection.md) |
 | Low-spec models at 2 CPUs, 3 GB | Qwen2.5-0.5B: 20 tok/s, 0.6 GB RSS. BitNet b1.58 2B: 8.2 tok/s, no tool calls. MatMul-free 370M: 6.1 tok/s. **The 0.5B stays** | [low-spec-models](docs/low-spec-models.ko.md) |
 | Model load in VirtualBox, Intel N100 (0.5B) | 66.1 s → **11.1 s** with kernel read-ahead | [perf-nucboxg3](docs/perf-nucboxg3.md) |
@@ -172,6 +205,7 @@ memory, vCPU count and command.
 |---|---|
 | [Plan and results log](docs/PLAN.md) (Korean) | Milestones M0–M5 and what each step measured |
 | [Evaluation criteria](docs/EVAL.md) (Korean) | Metrics and pass conditions |
+| [Test strategy](docs/testing.ko.md) (Korean) | Unit, smoke, E2E and by hand: what is checked where, when, and what a failure blocks |
 | [Gates and experiments](docs/gates/) | Boot, NIF, inference, serving, gateway, M4, voice, barge-in |
 | [Contracts](specs/README.md) (Korean) | Every contract, its source file, its check and how to change it |
 | [Architecture](docs/architecture.md), [Layers](docs/LAYERS.md) (Korean) | How the pieces fit |

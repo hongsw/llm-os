@@ -9,11 +9,15 @@ defmodule LlmOs.Setup do
       {"backend": "gateway", "upstream": "https://host/v1", "model": "name", "lang": "ko", "tz": "Asia/Seoul"}
       {"backend": "builtin", "model": "/data/models/x.gguf", "lang": "en"}
       {"tz": "Europe/Berlin"}
+      {"lang": "ko"}
 
   `tz` is the time zone of the first screen (`LlmOs.TimeZone`,
   docs/timezone.ko.md): only for showing local time and telling the model
-  the current time. A file with `tz` and no backend (the command line
-  chose the backend) keeps the time zone; `current/0` is nil for it.
+  the current time. `lang` is the language the person chose for the
+  machine's screens (docs/language.ko.md); the language a conversation
+  switches to is never written here. A file with only these and no backend
+  (the command line chose it, or it is not chosen yet) keeps them;
+  `current/0` is nil for it.
 
   The API key is not in it. It goes to `<data>/llmos/upstream_api_key`
   (mode 0600), the file `LlmOs.Upstream` already reads.
@@ -43,6 +47,40 @@ defmodule LlmOs.Setup do
     end
   end
 
+  @doc """
+  Before anything is read from or written to `<data>/llmos` (keys, settings,
+  the audit log, tasks): root's and closed to everybody else, also where an
+  earlier version, or the tool that made the volume, left it open. Nothing
+  happens without a data volume.
+  """
+  def close_dir do
+    if data = data_dir() do
+      dir = Path.join(data, "llmos")
+
+      with :ok <- File.mkdir_p(dir), :ok <- own(dir), :ok <- File.chmod(dir, 0o700) do
+        :ok
+      else
+        {:error, reason} ->
+          LlmOs.System.say("data_error", ["#{dir} stays readable by others", reason: reason])
+          {:error, reason}
+      end
+    else
+      :ok
+    end
+  end
+
+  # beam.smp is root in the image; on a host (`mix test`) the directory is
+  # the user's own.
+  defp own(dir) do
+    case {File.stat("/proc/self"), File.stat(dir)} do
+      {{:ok, %{uid: 0}}, {:ok, %{uid: uid, gid: gid}}} when uid != 0 or gid != 0 ->
+        with :ok <- File.chown(dir, 0), do: File.chgrp(dir, 0)
+
+      _ ->
+        :ok
+    end
+  end
+
   def path, do: data_dir() && Path.join([data_dir(), "llmos", "setup.json"])
   def key_path, do: data_dir() && Path.join([data_dir(), "llmos", "upstream_api_key"])
 
@@ -58,6 +96,18 @@ defmodule LlmOs.Setup do
   def tz do
     case file() do
       %{"tz" => tz} -> if LlmOs.TimeZone.valid?(tz), do: tz
+      _ -> nil
+    end
+  end
+
+  @doc """
+  The language chosen for the machine's screens, `"ko"` or `"en"`, or nil
+  when none was. An older console also saved the language it heard in the
+  chat; one that no screen has counts as none.
+  """
+  def lang do
+    case file() do
+      %{"lang" => l} when l in ["ko", "en"] -> l
       _ -> nil
     end
   end
@@ -96,8 +146,8 @@ defmodule LlmOs.Setup do
   Saves a choice and makes it the running one (the caller then calls
   `LlmOs.Application.apply_backend/0`). `api_key` (gateway only): a new key,
   `""` to delete the saved one, `nil` to keep it. It is kept only while the
-  upstream address stays the same. A saved `tz` stays unless `choice` brings
-  one.
+  upstream address stays the same. A saved `tz` or `lang` stays unless
+  `choice` brings one.
 
   When the destination changes (`preview/2`), `authorize` is called with the
   change and answers `{:ok, authorized_by, admin | nil}` or `{:error,
@@ -137,11 +187,14 @@ defmodule LlmOs.Setup do
   end
 
   @doc """
-  Saves the time zone alone, keeping the backend choice (or its absence).
-  `:ok` or `{:error, reason}`; it applies to this boot either way.
+  Saves the time zone (`"tz"`), the screens' language (`"lang"`) or both,
+  keeping the backend choice (or its absence). `:ok` or `{:error, reason}`;
+  it applies to this boot either way.
   """
-  def put_tz(tz) when is_binary(tz),
-    do: locked(fn -> write_choice(Map.put(file() || %{}, "tz", tz)) end)
+  def put(%{} = settings) when map_size(settings) > 0 do
+    settings = Map.take(settings, ["tz", "lang"])
+    locked(fn -> write_choice(Map.merge(file() || %{}, settings)) end)
+  end
 
   # One writer at a time: two changes, or a change and a time zone, must not
   # mix their reads and writes of the file.
@@ -163,7 +216,8 @@ defmodule LlmOs.Setup do
   # guessed the key.
   def plan(choice, api_key) do
     choice = for {k, v} <- choice, v != nil, into: %{}, do: {to_string(k), v}
-    choice = if tz() && not Map.has_key?(choice, "tz"), do: Map.put(choice, "tz", tz()), else: choice
+    kept = for {k, v} when v != nil <- [{"tz", tz()}, {"lang", lang()}], into: %{}, do: {k, v}
+    choice = Map.merge(kept, choice)
     before = Upstream.destination()
 
     with false <- cmdline_configured?(),
@@ -295,22 +349,11 @@ defmodule LlmOs.Setup do
   # and a rename cut in the middle can leave neither name.
   defp spare(path), do: path <> ".new"
 
-  @doc "Forgets the saved choice and deletes the file (the time zone too)."
+  @doc "Forgets the saved choice and deletes the file (the time zone and the language too)."
   def clear do
     :persistent_term.put(@key, nil)
     if p = path(), do: Enum.each([spare(p), p], &File.rm/1)
     :ok
-  end
-
-  @doc "Merges `lang` into the saved choice, if there is one."
-  def put_lang(lang) do
-    locked(fn ->
-      case current() do
-        %{"lang" => ^lang} -> :ok
-        %{} = c -> write_choice(Map.put(c, "lang", lang))
-        nil -> :ok
-      end
-    end)
   end
 
   # Emptied and synced before it is removed: the removal alone may still be
@@ -365,7 +408,7 @@ defmodule LlmOs.Setup do
   defp decode(file) do
     with {:ok, body} <- File.read(file),
          {:ok, %{} = m} <- JSON.decode(body),
-         true <- Map.has_key?(m, "backend") or Map.has_key?(m, "tz") do
+         true <- Enum.any?(["backend", "tz", "lang"], &Map.has_key?(m, &1)) do
       m
     else
       _ -> nil

@@ -88,7 +88,7 @@ def post(token):
 
 
 def run(name, rtc, what, priv, pub):
-    env = dict(os.environ, MODEL_IMG="", QEMU_RTC=rtc, LLMOS_QEMU_NAME="llmos-clock-test-" + PORT)
+    env = dict(os.environ, NO_KEY="1", MODEL_IMG="", QEMU_RTC=rtc, LLMOS_QEMU_NAME="llmos-clock-test-" + PORT)
     vm = subprocess.Popen([ROOT + "/scripts/run.sh", "llmos.admin_key=%s:%s" % (KID, b64(pub))],
                           env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
     up = threading.Event(); log = []

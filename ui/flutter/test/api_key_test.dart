@@ -19,4 +19,16 @@ void main() {
     expect(keyCommand('/key old'), isNull);
     expect(keyCommand('what is /key'), isNull);
   });
+
+  test('a mistyped command, and what only looks like one', () {
+    for (final l in ['/kye', '/keys', '/key old', '/KEY', ' /setup ', '/new', '/usr', '/usr 가 뭐야', '/usr is what?']) {
+      expect(unknownCommand(l), isTrue, reason: l);
+    }
+    for (final l in [
+      '/key', ' /key  new ', '/etc/hosts가 뭐야', '/etc/hosts', '/usr/', '/usr가 뭐야', '/는x', '/', '/ 는 뭐야',
+      '/key2', '/usr?', '//', 'what is /usr', '경로 /usr 설명해 줘', 'kye', '', //
+    ]) {
+      expect(unknownCommand(l), isFalse, reason: l);
+    }
+  });
 }

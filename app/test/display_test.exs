@@ -22,7 +22,9 @@ defmodule LlmOs.DisplayTest do
       assert conn.status == 401
 
       conn =
-        conn(:get, "/v1/llmos/tools") |> LlmOs.Display.Local.call(LlmOs.Display.Local.init([]))
+        conn(:get, "/v1/llmos/tools")
+        |> Plug.Conn.put_req_header("authorization", "Bearer " <> LlmOs.AppToken.issue("home", :screen))
+        |> LlmOs.Display.Local.call(LlmOs.Display.Local.init([]))
 
       assert conn.status == 200
     after

@@ -18,22 +18,40 @@ info:
     three listeners:
 
     - the network port `http://<host>:8080` (`llmos.port`). `/v1/*` and
-      `/apps/*` need `Authorization: Bearer <llmos.api_key>` when an API key
-      is configured; without one they are open. Draft
-      (docs/first-boot-key.ko.md): with `llmos.api_key_auto=1` a machine
-      that was given no key makes one before it opens this port, so it is
-      never open.
+      `/apps/*` need `Authorization: Bearer <llmos.api_key>`. A machine
+      that was given no key makes one before it opens this port
+      (docs/first-boot-key.ko.md). Only with `llmos.api_key_auto=0` and no
+      key are they open.
     - the screen's Unix socket `/tmp/llmos.sock` (`LlmOs.Display.Local`):
-      the same routes, marked local, no API key. The Flutter screen
+      the same routes, marked local, no `llmos.api_key`. The Flutter screen
       (`ui/flutter/lib/api.dart`) and apps use it.
     - the apps' loopback listener `http://127.0.0.1:8081` (`llmos.app_port`),
       also local, for app clients that cannot speak HTTP over a Unix socket.
+
+    On the two local listeners every request but `GET /healthz` carries
+    `Authorization: Bearer <LLMOS_APP_TOKEN>`, the token llm-os started that
+    process with (`appToken`); without a good one it is 401 with
+    `error.code: app_token`. "Local" below means the home screen, which has
+    such a token too. An app may chat, read (every GET), use and stop its
+    own devices, give up its own permissions, and use its own `/apps/<id>/`;
+    of the others' only those with `expose`. For the rest an app needs the
+    admin token, as a client on the network does, also to deny an approval;
+    what the admin token does not open is 403 `app_not_allowed`.
+
+    On a machine without an API key, a request under `/v1/*` that is not a
+    GET and that a browser says comes from the page of another site
+    (`Sec-Fetch-Site`, else an `Origin` that is not the request's `Host`) is
+    answered 403 `cross_origin` on the network port. Clients that are not
+    browsers send neither header.
 
     Some routes behave differently when local (see each operation).
 
     Every error body is `{"error": {"message", "type"}}`. A refused admin
     token also carries `error.code` (see the `AdminToken` parameter), and
-    so does a 401 that no key can satisfy (`api_key_unavailable`).
+    so does a 401 that no key can satisfy (`api_key_unavailable`). A chat
+    request refused for a content part the built-in engine cannot read
+    carries `error.code` and `error.param` (`unsupported_content_part`,
+    see `POST /v1/chat/completions`).
 
     The OpenAI-compatible routes (`/v1/models`, `/v1/chat/completions`) are
     served by the built-in engine or, in gateway mode, proxied to an upstream
@@ -47,6 +65,7 @@ servers:
 security:
   - {}
   - bearer: []
+  - appToken: []
 tags:
   - name: openai
     description: OpenAI-compatible
@@ -54,6 +73,12 @@ tags:
     description: llm-os's own API under /v1/llmos
   - name: machine
     description: page, liveness and apps
+  - name: devices
+    description: |
+      Microphones and speakers (docs/device-connections.ko.md). Using one is
+      one HTTP request: it starts when the request is accepted and lasts as
+      long as the connection, so a use cannot outlive the app that began it.
+      A model has no tool for any of this.
 paths:
   /:
     get:
@@ -126,6 +151,93 @@ paths:
 
         With built-in tools the answer is generated in one piece and, when
         `stream` is true, sent as a short SSE sequence at the end.
+
+        Images and other content parts. The built-in engine reads text only: it
+        cannot read a content part of any other `type` (`image_url`,
+        `input_audio`, `file`, `refusal`, a type it does not know). What
+        happens depends on where the part is. The current turn is the last
+        `user` message and every message after it (tool results, say); in
+        a request without a `user` message it is the whole request.
+
+        In the current turn the request is refused with 400
+        `unsupported_content_part`:
+
+        - with and without `tools`, and with `stream: true`, where the
+          answer is this JSON error and no event stream is opened;
+        - right after the API key and the JSON body are checked, before
+          everything else: no task round starts, no tool runs, nothing is
+          generated, and this 400 is the answer also while the model is
+          loading, missing or busy, or memory is low.
+
+        In an earlier message, whatever its role, the part does not stop
+        the conversation, and it is not dropped without a word either: in
+        its place the model reads a short note that something was there
+        and that this model could not read it, for an image
+        `[An image was here. This model could not read it.]`.
+
+        - There is one note per part, joined to the message's text like a
+          `text` part. A message of such parts only becomes its notes.
+        - The note names the kind (image, audio, file, or just "content"
+          for any other type) and nothing the client sent: no URL, base64,
+          file name or unknown type name. The same part gets the same note
+          in every request, so the cached prefix of a conversation holds.
+          Its exact words are not promised.
+        - The note is the machine's, not the person's words: it does not
+          count for the reply language.
+        - The note does not guarantee that the model admits it: a small
+          model may still answer as if it had seen the image. That is why
+          the machine says it too (below). An image and
+          its question sent as two `user` messages also fall under this
+          rule, since only the last one is the current turn; put them in
+          one message to get the 400.
+
+        The machine's line about them. Whenever an
+        earlier message has such a part, the machine itself ends the
+        answer with one line that says so, whatever the model said and
+        whatever the question was about:
+        `[llm-os check] Earlier in this conversation there is something
+        this model could not read: an image.`
+
+        - It is added as the line of `llmos.claim_check` is: after the
+          model's text and an empty line, in the language of
+          `x-llmos-lang`. It comes last, after that line if both are there.
+        - One line per answer, however many parts there are. It names each
+          kind once (image, audio, file, or "content" for any other type)
+          and nothing the client sent. Its exact words are not promised:
+          programs read `llmos.unread_parts`, which is on every 200 answer
+          to such a request, with or without the line.
+        - Only text the model wrote gets the line, with `finish_reason`
+          `stop` or `length` (which stays `length`). An answer with
+          `tool_calls` or `approval_required`, an empty one, and one the
+          machine wrote itself (after a denial, say) get the field only.
+          The answer of `POST /v1/llmos/approvals/{id}` follows the same
+          rule, for the messages of the request that was stopped.
+        - With `stream: true` the line is one more `content` delta, after
+          the model's last one and before the chunk with `finish_reason`.
+          A stream that ends in an error has no line.
+        - It is not generated: `usage` and the engine statistics do not
+          count it, and `max_tokens` does not cut it.
+        - A client can send the answer back as it is. At the end of an
+          `assistant` message the built-in engine takes this line out
+          before the model reads the message, so lines do not pile up and
+          the model does not learn to write them. It takes out only a line
+          exactly as it writes it, in any of its languages; one that was
+          edited, or that another version wrote in other words, stays as
+          text. The reply language is read from `user` messages only, so
+          the line does not count for it.
+        - There is no switch. A client that wants neither the line nor the
+          note leaves the part out of the messages it sends; one that
+          reads the answer as data (JSON asked for in the prompt, say) can
+          also cut off `llmos.unread_parts.line`. If this API ever takes a
+          request for JSON-only answers (`response_format` is ignored
+          today), those get the field only.
+
+        In gateway mode the parts are neither checked nor replaced, no line
+        or `unread_parts` is added and none is taken out: messages
+        go to the upstream as they came, images included, and what the upstream
+        cannot read is the upstream's to refuse. Its 4xx is passed through
+        with its own body; when built-in tools are named it comes back as
+        502 `upstream_error`.
       requestBody:
         required: true
         content:
@@ -156,10 +268,33 @@ paths:
                 description: |
                   `data: <ChatCompletionChunk JSON>\n\n` events, then
                   `data: [DONE]\n\n`. The last chunk with a `finish_reason`
-                  carries `llmos`. With `stream_options.include_usage` a
+                  carries `llmos`. A line the machine adds to the answer is
+                  a `content` delta before it. With `stream_options.include_usage` a
                   final chunk has empty `choices` and `usage`.
         "400":
-          $ref: "#/components/responses/Error"
+          description: |
+            The request is not valid (`invalid_request_error`). With
+            `error.code: unsupported_content_part` its current turn (the last `user` message and what follows
+            it) has a content part the built-in engine cannot read, and
+            `error.param` names the first one. Such a part in an earlier
+            message is no error. Sending the same request
+            again cannot succeed: take the part out, or use a gateway whose
+            upstream reads it.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+              examples:
+                image:
+                  summary: |
+                    An image in the last user message, the third of the
+                    request, to the built-in engine
+                  value:
+                    error:
+                      message: "This model does not support image input: it reads text only, and nothing was answered. Remove the image_url part (messages.[2].content.[1])."
+                      type: invalid_request_error
+                      param: "messages.[2].content.[1].type"
+                      code: unsupported_content_part
         "401":
           $ref: "#/components/responses/Unauthorized"
         "429":
@@ -243,7 +378,7 @@ paths:
         local socket); a signed token needs scope `approve`, and its `sub`,
         if any, must be this `id`. A wrong or missing token leaves the
         change waiting.
-        `deny` needs no token. The answer is the rest of the chat answer, as
+        `deny` needs no token, but for an app on this machine. The answer is the rest of the chat answer, as
         JSON, in the language of the question; it can ask for another
         approval.
       parameters:
@@ -632,6 +767,17 @@ paths:
                     type: array
                     items:
                       $ref: "#/components/schemas/TimeZone"
+                  lang:
+                    description: |
+                      The language chosen for this machine's screens
+                      (docs/language.ko.md). null: none
+                      chosen yet, so a screen asks for it before anything
+                      else. Unlike `current` it is there before a backend is
+                      chosen, and without a data disk it is what was chosen
+                      on this boot. Absent on a machine that does not ask
+                      (clients do not ask then). `needed` is about the
+                      backend only.
+                    enum: [ko, en, null]
         "401":
           $ref: "#/components/responses/Unauthorized"
     post:
@@ -663,10 +809,15 @@ paths:
         the first screen. It only changes what is shown as local time and
         the current time the model is told; the machine's clock, audit
         times and admin token checks stay UTC (docs/admin-token.ko.md 5절).
-        The third form changes `tz` alone and keeps the backend choice;
-        with no saved choice it is kept until one is made. The kernel
-        command line fixing the backend (409 below) does not stop the
-        third form.
+        The third form changes `tz`, `lang` or both and keeps the backend
+        choice; with no saved choice they are kept until one is made. The
+        kernel command line fixing the backend (409 below) does not stop
+        the third form.
+
+        `lang` (optional in every form, docs/language.ko.md) is the
+        language the person chose for the machine's screens.
+        Absent keeps the saved one. The language of a conversation still
+        follows what the person writes and never changes it.
       parameters:
         - $ref: "#/components/parameters/AdminToken"
       requestBody:
@@ -696,7 +847,7 @@ paths:
                         address it was entered for: a change of `upstream`
                         or to `builtin` without a new key deletes it.
                     lang:
-                      enum: [ko, en]
+                      $ref: "#/components/schemas/ScreenLang"
                     tz:
                       $ref: "#/components/schemas/TimeZoneId"
                 - type: object
@@ -708,17 +859,23 @@ paths:
                       type: string
                       description: One of `models` from GET.
                     lang:
-                      enum: [ko, en]
+                      $ref: "#/components/schemas/ScreenLang"
                     tz:
                       $ref: "#/components/schemas/TimeZoneId"
                   not:
                     required: [api_key]
                 - type: object
-                  required: [tz]
-                  description: Only the time zone; the backend choice stays.
+                  description: |
+                    Only the time zone, the language or both; the backend
+                    choice stays.
                   properties:
                     tz:
                       $ref: "#/components/schemas/TimeZoneId"
+                    lang:
+                      $ref: "#/components/schemas/ScreenLang"
+                  anyOf:
+                    - required: [tz]
+                    - required: [lang]
                   not:
                     anyOf:
                       - required: [backend]
@@ -754,7 +911,7 @@ paths:
         "409":
           description: |
             The kernel command line chooses the backend
-            (`configured_by_cmdline`). Not for the `tz`-only form.
+            (`configured_by_cmdline`). Not for the form without `backend`.
           content:
             application/json:
               schema:
@@ -787,7 +944,7 @@ paths:
     post:
       tags: [llmos]
       operationId: openApp
-      summary: Show an app's screen (local only)
+      summary: Show an app's screen (home screen only)
       parameters:
         - $ref: "#/components/parameters/AppId"
       responses:
@@ -800,7 +957,7 @@ paths:
         "401":
           $ref: "#/components/responses/Unauthorized"
         "403":
-          description: Asked over the network.
+          description: Asked over the network, or by an app (`app_not_allowed`).
           content:
             application/json:
               schema:
@@ -821,7 +978,7 @@ paths:
     post:
       tags: [llmos]
       operationId: screenHome
-      summary: Back to the home screen (local only)
+      summary: Back to the home screen (home screen only; an app's screen ends itself)
       responses:
         "200":
           description: The screen is switching.
@@ -832,7 +989,7 @@ paths:
         "401":
           $ref: "#/components/responses/Unauthorized"
         "403":
-          description: Asked over the network.
+          description: Asked over the network, or by an app (`app_not_allowed`).
           content:
             application/json:
               schema:
@@ -843,6 +1000,263 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/Error"
+  /v1/llmos/devices:
+    get:
+      tags: [devices]
+      operationId: listDevices
+      summary: The devices connected now, and who is using them
+      responses:
+        "200":
+          description: Device list.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [object, data]
+                properties:
+                  object:
+                    const: list
+                  data:
+                    type: array
+                    items:
+                      $ref: "../../app/priv/schemas/llmos-device.v1.schema.json#/$defs/device"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+  /v1/llmos/devices/events:
+    get:
+      tags: [devices]
+      operationId: deviceEvents
+      summary: Changes of the devices and permissions, as they happen
+      description: |
+        Server-sent events; the `data` of each is one `event` of
+        `llmos-device` v1. Nothing is replayed: connect first, then read the
+        list, and do both again after a broken connection. A listener that
+        does not read is cut off.
+      responses:
+        "200":
+          description: The stream, open until the client closes it.
+          content:
+            text/event-stream:
+              schema:
+                type: string
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "429":
+          description: 16 clients are listening already.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+  /v1/llmos/devices/grants:
+    get:
+      tags: [devices]
+      operationId: listDeviceGrants
+      summary: What the installed apps ask for, and what a person allowed
+      responses:
+        "200":
+          description: One item for each app and permission it asks for. `unconfined` (docs/security-layers.ko.md) is there for an app of the data disk that names it, that cannot be confined (an otp app, an app with a screen), or that this kernel could not confine. `network` is not listed yet.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [object, data]
+                properties:
+                  object:
+                    const: list
+                  data:
+                    type: array
+                    items:
+                      $ref: "../../app/priv/schemas/llmos-device.v1.schema.json#/$defs/grant"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+    post:
+      tags: [devices]
+      operationId: setDeviceGrant
+      summary: Let an app use a kind of device, or take it back
+      description: |
+        `granted: true` needs the admin token on the local listeners too,
+        because apps reach them (a signed token needs scope `devices`).
+        `unconfined` (run without isolation, docs/security-layers.ko.md) is
+        never allowed here, only by a person on the machine's console or home
+        screen: 403 `console_only`. It can be taken back here: the app is
+        told to stop and does not start again, but nothing makes sure of it
+        before a restart. `network` (draft) is refused with 400. The audit entry `device_grant` is on disk before the permission works.
+        A person at the machine's own screen allows it there, without HTTP.
+
+        `granted: false` needs no token, as denying an approval; an app
+        takes back its own only. A use that
+        is going on is stopped first, then the entry is written, then this
+        is answered: after the answer no more sound reaches the app or the
+        speaker. Asking for what is already so changes and records nothing.
+      parameters:
+        - $ref: "#/components/parameters/AdminToken"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "../../app/priv/schemas/llmos-device.v1.schema.json#/$defs/grant"
+      responses:
+        "200":
+          description: The permission as it is now.
+          content:
+            application/json:
+              schema:
+                $ref: "../../app/priv/schemas/llmos-device.v1.schema.json#/$defs/grant"
+        "400":
+          $ref: "#/components/responses/Error"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          description: No admin token that allows it (`permission_error`, the codes of `llmos.v1.yaml`), or `console_only` for `unconfined`.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "404":
+          description: No such app, or it does not ask for this.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "503":
+          description: |
+            `persistence_degraded`: the audit entry cannot be written. A
+            grant did not happen. A revoke did stop the use and holds until
+            the next restart, but the disk still says granted.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+  /v1/llmos/devices/{id}/stream:
+    parameters:
+      - $ref: "#/components/parameters/DeviceId"
+    get:
+      tags: [devices]
+      operationId: listen
+      summary: Listen to a microphone (local, apps only)
+      description: |
+        The body is the sound from now on, until either side closes it. The
+        machine shows on its screen that the microphone is on before it
+        opens it. A stop, a revoke or an unplugged device ends the body; the
+        reason is the `use_stopped` event. A reader that is more than 200 ms
+        behind loses sound; it is not kept for it.
+      security:
+        - appToken: []
+      responses:
+        "200":
+          description: "16-bit PCM, network byte order (RFC 2586), always `rate=16000;channels=1`."
+          content:
+            audio/L16:
+              schema: {}
+        "400":
+          description: Not over HTTP/1.1.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "401":
+          $ref: "#/components/responses/AppTokenNeeded"
+        "403":
+          $ref: "#/components/responses/DeviceRefused"
+        "404":
+          $ref: "#/components/responses/Error"
+        "409":
+          $ref: "#/components/responses/DeviceBusy"
+        "503":
+          $ref: "#/components/responses/DeviceFailed"
+    post:
+      tags: [devices]
+      operationId: speak
+      summary: Play on a speaker (local, apps only)
+      description: |
+        Send the sound as it is made. When the body ends, what was sent is
+        played to its end and then answered. When the connection breaks, or
+        on a stop, a revoke or an unplugged device, what was not played yet
+        is dropped. An app that breaks its connection may still be heard
+        for what it had sent before; when its process ends, all is dropped.
+
+        Read as it is played: at most 200 ms are taken ahead, the rest waits
+        in the connection.
+      security:
+        - appToken: []
+      requestBody:
+        required: true
+        description: "16-bit PCM, network byte order (RFC 2586), `channels=1` and `rate=16000` or `rate=24000`."
+        content:
+          audio/L16:
+            schema: {}
+      responses:
+        "200":
+          description: All of it was played, or it was stopped before.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [played_ms, stopped]
+                properties:
+                  played_ms:
+                    type: integer
+                    minimum: 0
+                    description: How much was heard, so a conversation keeps only what the person heard.
+                  stopped:
+                    description: |
+                      null: played to the end. The others are the `reason`
+                      of the `use_stopped` event; `closed`: the app was
+                      stopped while its connection was still open.
+                    enum: [null, stopped, revoked, removed, failed, closed]
+        "400":
+          description: Another format than the two above, or not over HTTP/1.1.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "401":
+          $ref: "#/components/responses/AppTokenNeeded"
+        "403":
+          $ref: "#/components/responses/DeviceRefused"
+        "404":
+          $ref: "#/components/responses/Error"
+        "408":
+          description: Nothing came for 30 s. The device is free again.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "409":
+          $ref: "#/components/responses/DeviceBusy"
+        "503":
+          $ref: "#/components/responses/DeviceFailed"
+  /v1/llmos/devices/{id}/stop:
+    post:
+      tags: [devices]
+      operationId: stopDevice
+      summary: Stop the use of a device now
+      description: |
+        Needs no token, as denying an approval: it can only make the machine
+        quieter. The permission stays, so the app may start again; to
+        prevent that, take the permission back. An app stops its own use
+        only (403 `app_not_allowed`). Answered after the sound has
+        stopped, also when nothing was using the device.
+      parameters:
+        - $ref: "#/components/parameters/DeviceId"
+      responses:
+        "200":
+          description: The device, no longer in use.
+          content:
+            application/json:
+              schema:
+                $ref: "../../app/priv/schemas/llmos-device.v1.schema.json#/$defs/device"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          description: Another app is using it, and an app asks.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "404":
+          $ref: "#/components/responses/Error"
   /apps/{id}/{path}:
     description: |
       Served by the app `id` (`LlmOs.Apps.Mount`), any method; the router
@@ -884,6 +1298,263 @@ paths:
     delete: *app-operation
     head: *app-operation
     options: *app-operation
+  /v1/llmos/speech/transcribe:
+    post:
+      operationId: transcribeSpeech
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [model, audio, language]
+              properties:
+                model: {type: string, minLength: 1, maxLength: 128}
+                audio: {type: string, contentEncoding: base64, minLength: 1, maxLength: 11000000}
+                language: {enum: [ko, en]}
+      responses:
+        '200':
+          description: Recognized text; never a claimed LLM answer
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [text, model, language]
+                properties:
+                  text: {type: string}
+                  model: {type: string}
+                  language: {enum: [ko, en]}
+        default: {$ref: './llmos-speech.draft.yaml#/components/responses/Error'}
+  /v1/llmos/speech/synthesize:
+    post:
+      operationId: synthesizeSpeech
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [model, text, language, voice]
+              properties:
+                model: {type: string, minLength: 1, maxLength: 128}
+                text: {type: string, minLength: 1, maxLength: 1000}
+                language: {enum: [ko, en]}
+                voice: {type: string, minLength: 1, maxLength: 64}
+      responses:
+        '200':
+          description: Playable WAV speech; client playback remains explicit or user-enabled
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [audio, format, sample_rate, model]
+                properties:
+                  audio: {type: string, contentEncoding: base64}
+                  format: {const: wav}
+                  sample_rate: {type: integer, minimum: 8000, maximum: 96000}
+                  model: {type: string}
+        default: {$ref: './llmos-speech.draft.yaml#/components/responses/Error'}
+  /v1/embeddings:
+    post:
+      operationId: createEmbeddings
+      summary: Embed bounded text using an operator-configured model alias
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [model, input]
+              properties:
+                model: {type: string, minLength: 1, maxLength: 128}
+                input:
+                  type: array
+                  minItems: 1
+                  maxItems: 32
+                  items: {type: string, minLength: 1, maxLength: 8192}
+      responses:
+        '200':
+          description: One vector per input, in input order; a single fixed dimension per model
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [object, model, data]
+                properties:
+                  object: {const: list}
+                  model: {type: string}
+                  data:
+                    type: array
+                    items:
+                      type: object
+                      required: [object, index, embedding]
+                      properties:
+                        object: {const: embedding}
+                        index: {type: integer, minimum: 0}
+                        embedding:
+                          type: array
+                          minItems: 1
+                          maxItems: 65536
+                          items: {type: number}
+        default: {$ref: './llmos-retrieval.draft.yaml#/components/responses/Error'}
+  /v1/rerank:
+    post:
+      operationId: rerank
+      summary: Rank bounded candidate documents using an operator-configured model alias
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [model, query, documents]
+              properties:
+                model: {type: string, minLength: 1, maxLength: 128}
+                query: {type: string, minLength: 1, maxLength: 8192}
+                documents:
+                  type: array
+                  minItems: 1
+                  maxItems: 32
+                  items: {type: string, minLength: 1, maxLength: 8192}
+                top_n: {type: integer, minimum: 1, maximum: 32}
+      responses:
+        '200':
+          description: >-
+            Unique zero-based input indices sorted by descending relevance_score,
+            ties by ascending index. top_n defaults to document count and must
+            not exceed it. Scores are model-specific, not calibrated probabilities.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [model, results]
+                properties:
+                  model: {type: string}
+                  results:
+                    type: array
+                    items:
+                      type: object
+                      required: [index, relevance_score]
+                      properties:
+                        index: {type: integer, minimum: 0}
+                        relevance_score: {type: number}
+        default: {$ref: './llmos-retrieval.draft.yaml#/components/responses/Error'}
+  /v1/llmos/knowledge/sources/{id}:
+    parameters:
+      - {in: path, name: id, required: true, schema: {type: string, pattern: '^[a-z0-9-]{1,64}$'}}
+    put:
+      operationId: putKnowledgeSource
+      summary: Replace an explicitly supplied source and invalidate its derived data
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [title, text, expected_revision]
+              properties:
+                title: {type: string, minLength: 1, maxLength: 200}
+                text: {type: string, minLength: 1, maxLength: 100000}
+                entities:
+                  type: array
+                  maxItems: 256
+                  items:
+                    type: object
+                    additionalProperties: false
+                    required: [id, label, type]
+                    properties:
+                      id: {type: string, pattern: '^[a-z0-9-]{1,64}$'}
+                      label: {type: string, minLength: 1, maxLength: 128}
+                      type: {enum: [Project, Team, Person, Document]}
+                edges:
+                  description: >-
+                    Triples are subject id, relation, object id. owned_by maps
+                    Project to Team, led_by maps Team to Person, documents maps
+                    Document to Project. Each subject has at most one distinct
+                    outgoing object per relation across active sources. Endpoints
+                    must exist and their labels must occur in the source text.
+                    Updating an entity cannot silently change its type or identity.
+                  type: array
+                  maxItems: 512
+                  items:
+                    type: array
+                    minItems: 3
+                    maxItems: 3
+                    prefixItems:
+                      - {type: string, pattern: '^[a-z0-9-]{1,64}$'}
+                      - {enum: [owned_by, led_by, documents]}
+                      - {type: string, pattern: '^[a-z0-9-]{1,64}$'}
+                    items: false
+                expected_revision:
+                  description: Null creates; otherwise compare-and-swap rejects a stale writer
+                  type: [string, 'null']
+      responses:
+        '200':
+          description: Committed source revision; derived indexes may still be rebuilding
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [id, revision, indexing]
+                properties:
+                  id: {type: string}
+                  revision: {type: string}
+                  indexing: {enum: [pending, ready, failed]}
+        default: {$ref: './llmos-knowledge.draft.yaml#/components/responses/Error'}
+    delete:
+      operationId: deleteKnowledgeSource
+      summary: Remove source from active retrieval and invalidate all derived evidence
+      responses:
+        '204': {description: Source tombstoned; no answer may cite its old revision}
+        default: {$ref: './llmos-knowledge.draft.yaml#/components/responses/Error'}
+    get:
+      operationId: getKnowledgeSource
+      responses:
+        '200': {description: "Active original text, title and revision; deleted sources return 404"}
+        default: {$ref: './llmos-knowledge.draft.yaml#/components/responses/Error'}
+  /v1/llmos/knowledge/wiki/{id}:
+    parameters:
+      - {in: path, name: id, required: true, schema: {type: string, pattern: '^[a-z0-9-]{1,64}$'}}
+    get:
+      operationId: getKnowledgeWiki
+      responses:
+        '200':
+          description: >-
+            Generated Markdown with source id/revision citations and wiki cross-links,
+            generation model alias and stale status. A wiki page is derived evidence,
+            not an independent authority. Never render unsanitized generated HTML.
+        default: {$ref: './llmos-knowledge.draft.yaml#/components/responses/Error'}
+  /v1/llmos/knowledge/graph/query:
+    post:
+      operationId: queryKnowledgeGraph
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [start, relations]
+              properties:
+                start: {type: string, minLength: 1, maxLength: 128}
+                relations:
+                  type: array
+                  minItems: 1
+                  maxItems: 4
+                  items: {type: string, minLength: 1, maxLength: 64}
+      responses:
+        '200':
+          description: >-
+            At most 100 paths, each with typed entities, relations, and active source
+            id/revision evidence. Graph ingestion rejects unknown entity types,
+            relations, dangling references, endpoint type violations and configured
+            cardinality violations. Querying never creates new facts.
+        default: {$ref: './llmos-knowledge.draft.yaml#/components/responses/Error'}
 components:
   securitySchemes:
     bearer:
@@ -894,14 +1565,22 @@ components:
         Guards `/v1/*` and `/apps/*` on the network port when set. Not used
         on the local socket or the apps' loopback listener.
 
-        Draft (docs/first-boot-key.ko.md, not implemented): with
-        `llmos.api_key_auto=1` and neither of the two, the machine makes a
-        random key at boot, four groups of four from
+        With neither of the two, and unless `llmos.api_key_auto=0`
+        (docs/first-boot-key.ko.md), the machine makes a random key at boot, four groups of four from
         `abcdefghijkmnpqrstuvwxyz23456789` joined by `-` (80 bits). The
         hyphens are part of the key. It is kept in `/data/llmos/api_key`
         when there is a data disk, else in memory until the next boot. It
         is shown on the machine's own screen only: no response, audit entry
         or serial output carries it.
+    appToken:
+      type: http
+      scheme: bearer
+      description: |
+        `LLMOS_APP_TOKEN`, given to each app, to its screen and to the home
+        screen when they start: random, new at every start, in memory only.
+        Good on the local listeners only. It says who is asking. It does not
+        isolate apps (docs/apps/README.md, section 4). An app has it as
+        `OPENAI_API_KEY` too, so an OpenAI SDK sends it by itself.
   parameters:
     AdminToken:
       name: x-llmos-admin-token
@@ -923,7 +1602,9 @@ components:
           change), `setup` (POST /v1/llmos/setup over the network, and
           for a change of the destination on the local listeners),
           `tasks.submit` (POST /v1/llmos/tasks over the network),
-          `tasks.verdict` (external verdicts, contract PR #52).
+          `tasks.verdict` (external verdicts, contract PR #52),
+          `devices` (let an app use a microphone or speaker, on the local
+          listeners too, docs/device-connections.ko.md).
         - **Shared secret** (deprecated, accepted during the transition):
           `llmos.admin_token` or `/data/llmos/admin_token`, compared in
           constant time; allows every scope. `llmos.admin_auth=signed`
@@ -949,9 +1630,20 @@ components:
       schema:
         type: string
         pattern: "^[a-z][a-z0-9_]{0,31}$"
+    DeviceId:
+      name: id
+      in: path
+      required: true
+      description: "`id` from the device list."
+      schema:
+        type: string
   headers:
     Lang:
-      description: Language the answer follows.
+      description: |
+        Language the answer follows: that of the latest user message that
+        shows one. When none does ("ok", "42"), the language chosen for the
+        machine's screens (docs/language.ko.md), or `en` when none was
+        chosen.
       schema:
         enum: [ko, en]
   responses:
@@ -972,6 +1664,33 @@ components:
         www-authenticate:
           schema:
             const: Bearer
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/Error"
+    AppTokenNeeded:
+      description: No app token, or not one of an app that runs now.
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/Error"
+    DeviceRefused:
+      description: |
+        `error.code`: `device_not_granted` (nobody allowed this app yet),
+        `local_only` (asked over the network), `indicator_unavailable` (the
+        machine cannot show that the microphone is on, so it stays off).
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/Error"
+    DeviceBusy:
+      description: "`error.code` `device_busy`: another app, or this one, is using it."
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/Error"
+    DeviceFailed:
+      description: "`error.code` `device_failed`: the device did not open."
       content:
         application/json:
           schema:
@@ -1030,7 +1749,10 @@ components:
               description: |
                 Set when an admin token is refused (403); one of the codes
                 listed under the `AdminToken` parameter. Also set on a 401
-                that no key can satisfy (`api_key_unavailable`).
+                that no key can satisfy (`api_key_unavailable`), and on a
+                400 for a content part in the current turn that the built-in
+                engine cannot read (`unsupported_content_part`). Programs decide by
+                this, not by `message`, whose words may change.
               examples:
                 - admin_key_missing
                 - token_missing
@@ -1041,6 +1763,20 @@ components:
                 - secret_disabled
                 - clock_unset
                 - api_key_unavailable
+                - unsupported_content_part
+            param:
+              type: string
+              description: |
+                OpenAI's field: the part of the request that is wrong. Set
+                with `unsupported_content_part`:
+                `messages.[i].content.[j].type`, both counted from 0 in the
+                request as the client sent it (a system message the machine
+                adds does not count), for the first such part of the current
+                turn. Parts in earlier messages are not reported.
+                Neither `param` nor `message` repeats the part's data (URL,
+                base64, file).
+              examples:
+                - "messages.[2].content.[1].type"
             details:
               type: array
               description: Every reason, when there are several (task submission).
@@ -1080,6 +1816,56 @@ components:
             $ref: "#/components/schemas/ToolCall"
         tool_call_id:
           type: string
+    RequestMessage:
+      type: object
+      required: [role]
+      description: A message of a request. An answer's is `Message`.
+      properties:
+        role:
+          enum: [system, user, assistant, tool]
+        content:
+          description: |
+            Text, or OpenAI content parts. `null` only on an assistant
+            message with `tool_calls`.
+          oneOf:
+            - type: string
+            - type: "null"
+            - type: array
+              minItems: 1
+              items:
+                $ref: "#/components/schemas/ContentPart"
+        tool_calls:
+          type: array
+          items:
+            $ref: "#/components/schemas/ToolCall"
+        tool_call_id:
+          type: string
+    ContentPart:
+      type: object
+      required: [type]
+      description: |
+        The built-in engine reads `text` parts only and joins them with a
+        newline. A part of any other `type` is refused in the current turn
+        (400 `unsupported_content_part`) and replaced by a note to
+        the model in an earlier message; see
+        `POST /v1/chat/completions`. A part that is malformed (not an
+        object, no string `type`, or a `text` part whose `text` is not a
+        string) and an empty array are 400 without a code in every message,
+        earlier ones too: the request itself is wrong, as with a message
+        without a role. Gateway mode passes every part to the upstream.
+      properties:
+        type:
+          type: string
+          examples: [text, image_url, input_audio, file, refusal]
+        text:
+          type: string
+      if:
+        properties:
+          type:
+            const: text
+      then:
+        required: [text]
+      additionalProperties: true
     ToolCall:
       type: object
       required: [id, type, function]
@@ -1126,7 +1912,7 @@ components:
         messages:
           type: array
           items:
-            $ref: "#/components/schemas/Message"
+            $ref: "#/components/schemas/RequestMessage"
         stream:
           type: boolean
         stream_options:
@@ -1233,6 +2019,8 @@ components:
           $ref: "#/components/schemas/Approval"
         claim_check:
           $ref: "#/components/schemas/ClaimCheck"
+        unread_parts:
+          $ref: "#/components/schemas/UnreadParts"
         task:
           $ref: "#/components/schemas/TaskBrief"
       additionalProperties: true
@@ -1320,7 +2108,10 @@ components:
         docs/setup-approval.ko.md: from where to where, and who allowed
         it, never the key), or a key the machine made for its own network
         port (`api_key`, draft, docs/first-boot-key.ko.md: that it was made
-        or replaced, never the key). Audit predicates of
+        or replaced, never the key), or an app's permission for a kind of
+        device (`device_grant`, docs/device-connections.ko.md: which app,
+        microphone or speaker,
+        allowed or taken back, and who did it). Audit predicates of
         tasks and claim checks read only `set` and `revert` entries.
       required: [seq, at, change]
       if:
@@ -1358,7 +2149,14 @@ components:
               then:
                 required: [api_key]
               else:
-                required: [task_id, judge, results, contract_sha256]
+                if:
+                  properties:
+                    change:
+                      const: device_grant
+                then:
+                  required: [device_grant]
+                else:
+                  required: [task_id, judge, results, contract_sha256]
       properties:
         seq:
           type: integer
@@ -1372,7 +2170,7 @@ components:
           type: integer
           description: Unix time, seconds (the machine's clock).
         change:
-          enum: [set, revert, external_verdict, boot, kv_compressed, setup, api_key]
+          enum: [set, revert, external_verdict, boot, kv_compressed, setup, api_key, device_grant]
         before:
           $ref: "#/components/schemas/Overrides"
         after:
@@ -1496,6 +2294,25 @@ components:
                 `memory`: there is no data disk, so the next boot makes
                 another key.
           additionalProperties: false
+        device_grant:
+          type: object
+          description: |
+            `device_grant`: an app may use a kind of device, or no longer
+            (llmos-state v1 `deviceGrant`), or may run without isolation
+            (`unconfined`, docs/security-layers.ko.md). `network` is a draft,
+            not implemented.
+            `authorized_by: none` is a revoke without a token.
+          required: [event, app, permission, authorized_by]
+          properties:
+            event:
+              enum: [granted, revoked]
+            app:
+              type: string
+            permission:
+              enum: [audio.input, audio.output, network, unconfined]
+            authorized_by:
+              enum: [console, admin, none]
+          additionalProperties: false
         restored:
           type: object
           description: "`boot`: what this boot read back from the data disk."
@@ -1530,7 +2347,7 @@ components:
           description: |
             How this entry was authorized: the approval of a `set` or
             `revert`, the submission of an `external_verdict`, or a `setup`
-            with `authorized_by: admin`. `signed`
+            or `device_grant` with `authorized_by: admin`. `signed`
             names the key and the token (`kid`, `jti`), never the token
             itself; `secret` is the deprecated shared secret. Kept on the
             data disk with the rest of the entry (llmos-state).
@@ -1603,6 +2420,36 @@ components:
               type: string
             phase:
               type: string
+    UnreadParts:
+      type: object
+      description: |
+        Earlier messages of the request have
+        content parts the built-in engine could not read (see
+        `POST /v1/chat/completions`). Absent when there are none, and in
+        gateway mode.
+      required: [kinds]
+      properties:
+        kinds:
+          type: array
+          description: |
+            Each kind once, in the order they first appear. `content` is
+            any other type. More kinds can be added.
+          minItems: 1
+          uniqueItems: true
+          items:
+            type: string
+            examples: [image, audio, file, content]
+        line:
+          type: string
+          description: |
+            The line the machine added, as it is in the answer: the answer
+            ends with an empty line and this. Absent when it added none.
+      examples:
+        - kinds: [image]
+          line: "[llm-os check] Earlier in this conversation there is something this model could not read: an image."
+        - kinds: [image, file]
+          line: "[llm-os 확인] 대화 앞쪽에 이 모델이 읽지 못한 것이 있습니다: 이미지, 파일."
+        - kinds: [audio]
     Task:
       type: object
       description: |
@@ -1930,9 +2777,12 @@ components:
         model:
           type: string
         lang:
-          enum: [ko, en]
+          $ref: "#/components/schemas/ScreenLang"
         tz:
           $ref: "#/components/schemas/TimeZoneId"
+    ScreenLang:
+      description: The language of the machine's own screens (docs/language.ko.md).
+      enum: [ko, en]
     TimeZoneId:
       type: string
       description: |
@@ -2004,6 +2854,27 @@ components:
           type: [string, "null"]
         rss_kb:
           type: [integer, "null"]
+        isolation:
+          type: object
+          description: |
+            What keeps this app from the rest of the machine
+            (docs/security-layers.ko.md), as set up and tried when it
+            started; never what was only asked for. Only while it runs.
+            Absent: not known, to be read as `none`.
+          required: [level, enforced]
+          properties:
+            level:
+              enum: [none, partial, isolated]
+              description: |
+                `isolated`: everything in `enforced` is there, `network`
+                excepted when a person allowed it. `partial`: something is
+                missing, so it is not a boundary. An otp app is `none`.
+            enforced:
+              type: array
+              uniqueItems: true
+              items:
+                enum: [user, files, processes, network, limits, syscalls]
+              description: "`network`: the app has none."
     ScreenSwitched:
       type: object
       required: [ok, screen]

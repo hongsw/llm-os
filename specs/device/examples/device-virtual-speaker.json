@@ -1,0 +1,7 @@
+{
+  "id": "spk-1",
+  "kind": "audio.output",
+  "name": "VirtualBox sound card",
+  "provider": "virtual",
+  "in_use_by": null
+}

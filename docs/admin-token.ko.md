@@ -90,11 +90,12 @@ OpenSSL 3으로도 만들 수 있다(`openssl genpkey -algorithm ed25519`, `open
 | `setup` | 네트워크에서의 `POST /v1/llmos/setup`. 로컬에서도 업스트림 주소나 키를 바꿀 때([setup-approval](setup-approval.ko.md), 계약 초안) | 쓸 수 없음 |
 | `tasks.submit` | 네트워크에서의 `POST /v1/llmos/tasks` | 쓸 수 없음 |
 | `tasks.verdict` | `POST /v1/llmos/tasks/{id}/external_verdict` (계약 PR #52) | 있으면 그 작업 `{id}`만 |
+| `devices` | `POST /v1/llmos/devices/grants`의 `granted: true`(로컬에서도, [device-connections](device-connections.ko.md)) | 쓸 수 없음 |
 
 바뀌지 않는 것:
 
 - **거절(`deny`)에는 토큰이 필요 없다.** 아무것도 바꾸지 않기 때문이다.
-- 로컬 소켓의 면제는 지금과 같다: `setup`과 `tasks` 제출은 로컬에서 토큰 없이 되고(단 `setup`의 업스트림 주소·키 변경은 로컬에서도 토큰이 필요하다, [setup-approval](setup-approval.ko.md)), **승인은 로컬에서도 토큰이 필요하다.** 외부 판정 제출은 #52대로 로컬도 면제 없음.
+- 로컬의 면제는 **홈 화면**에만 있다. 앱은 네트워크의 클라이언트처럼 토큰이 필요하고, 거절에도 필요하다([security-layers 3.3절](security-layers.ko.md#33-신원과-로컬-api)). 홈 화면은 지금과 같다: `setup`과 `tasks` 제출은 로컬에서 토큰 없이 되고(단 `setup`의 업스트림 주소·키 변경은 로컬에서도 토큰이 필요하다, [setup-approval](setup-approval.ko.md)), **승인은 로컬에서도 토큰이 필요하다.** 외부 판정 제출은 #52대로 로컬도 면제 없음.
 - 토큰은 헤더로만 통한다. 본문, 도구 인자, 대화 속 토큰은 지금처럼 아무 힘이 없다(`ToolLoop`, 도구 표 스키마의 `additionalProperties: false`).
 
 ## 5. 만료와 시계

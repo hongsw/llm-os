@@ -1,0 +1,45 @@
+--- a/native/llama_shim/llmos_llama.cpp
++++ b/native/llama_shim/llmos_llama.cpp
+@@ -59,6 +59,12 @@
+     llama_backend_init();
+ }
+ 
++int knob(const char *key, int dflt) {
++    const char *c = std::getenv("KERNEL_CMDLINE");
++    c = c ? std::strstr(c, key) : nullptr;
++    return c ? std::atoi(c + std::strlen(key)) : dflt;
++}
++
+ double ms_since(std::chrono::steady_clock::time_point t0) {
+     return std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+ }
+@@ -94,6 +100,7 @@
+     std::call_once(g_init, init_once);
+     try {
+         auto *m = new llmos_llama();
++        m->n_batch = knob("llmos.batch=", 512);
+         llama_model_params mp = llama_model_default_params();
+         mp.n_gpu_layers = 0;
+         // Bit 0x100: no weight repacking (llama.cpp's CPU_REPACK buffer keeps
+@@ -258,10 +265,13 @@
+             llama_sampler_chain_add(smpl, llama_sampler_init_dist(p->seed));
+         }
+ 
++        if (knob("llmos.abort=", 0))
++            llama_set_abort_callback(m->ctx, [](void *c) { return *(const volatile int32_t *)c != 0; }, (void *)cancel);
+         auto t0 = std::chrono::steady_clock::now();
+         for (size_t i = keep; i < tokens.size() && !(cancel && *cancel);) {
+             int32_t n = (int32_t)std::min((size_t)m->n_batch, tokens.size() - i);
+             int rc = decode(m, tokens.data() + i, n);
++            if (rc == 2) break;
+             if (rc != 0) {
+                 llama_memory_clear(mem, true);
+                 m->cached.clear();
+@@ -309,6 +319,7 @@
+             if (stats->completion_tokens >= max_new) { stats->finish = 1; break; }
+ 
+             int rc = decode(m, &tok, 1);
++            if (rc == 2) { stats->finish = 2; break; }
+             if (rc != 0) {
+                 llama_memory_clear(mem, true);
+                 m->cached.clear();

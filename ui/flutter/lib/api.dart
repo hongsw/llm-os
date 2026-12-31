@@ -34,12 +34,23 @@ class Delta {
 
 /// An app installed on the machine (GET /v1/llmos/apps, docs/apps/README.md).
 class AppInfo {
-  AppInfo({required this.id, required this.name, required this.state, required this.screen});
+  AppInfo({required this.id, required this.name, required this.state, required this.screen, this.waits = false});
   final String id;
   final String name;
   final String state;
   final bool screen;
+
+  /// It does not run: it cannot be confined, and nobody has allowed that yet
+  /// (docs/apps/README.md 4).
+  final bool waits;
 }
+
+/// Tells the BEAM that the person at the machine allowed the app to run
+/// unconfined. Not over HTTP, where every app could say it, but on this
+/// process's stdout (LlmOs.Display), with a word that only the home screen was
+/// given: other text that ends up there is not a permission.
+void allowUnconfined(String id) =>
+    stdout.writeln('llmos-req:allow ${Platform.environment['LLMOS_SCREEN_REQUEST'] ?? '-'} $id');
 
 class Api {
   /// [target] is "unix:/path/to.sock" or an http:// base URL.
@@ -54,11 +65,22 @@ class Api {
 
   final Uri base;
   final HttpClient _http = HttpClient();
+
+  // Who this process is, from llm-os when it started it (LlmOs.AppToken).
+  // The local API answers nobody without it.
+  final String? _token = Platform.environment['LLMOS_APP_TOKEN'];
+
+  Future<HttpClientRequest> _open(String method, String path) async {
+    final req = await _http.openUrl(method, base.resolve(path));
+    if (_token != null) req.headers.set(HttpHeaders.authorizationHeader, 'Bearer $_token');
+    return req;
+  }
+
   HttpClientRequest? _current;
 
   Future<Status> status() async {
     try {
-      final req = await _http.getUrl(base.resolve('/v1/llmos/status'));
+      final req = await _open('GET', '/v1/llmos/status');
       final res = await req.close().timeout(const Duration(seconds: 3));
       final body = jsonDecode(await res.transform(utf8.decoder).join()) as Map<String, dynamic>;
       final engine = (body['engine'] as Map?) ?? {};
@@ -90,8 +112,6 @@ class Api {
       if (setup['configured_by'] == 'cmdline') return 'fixed';
       final cur = setup['current'] is Map ? setup['current'] as Map : const {};
       final body = <String, Object?>{'backend': backend};
-      if (cur['lang'] != null) body['lang'] = cur['lang'];
-      if (cur['tz'] != null) body['tz'] = cur['tz'];
       if (backend == 'gateway') {
         if (cur['backend'] != 'gateway' || cur['upstream'] == null) return 'no_upstream';
         body['upstream'] = cur['upstream'];
@@ -104,6 +124,24 @@ class Api {
       return '$e';
     }
   }
+
+  /// Whether this machine asks for a language, and the one chosen (null:
+  /// none yet), from GET /v1/llmos/setup (`lang`, docs/language.ko.md). Null
+  /// when the API does not answer.
+  Future<(bool, String?)?> language() async {
+    try {
+      final (code, setup) = await _json('GET', '/v1/llmos/setup');
+      if (code == 404 || code == 501) return (false, null);
+      if (code != 200 || setup is! Map) return null;
+      final l = setup['lang'];
+      return (setup.containsKey('lang'), l is String ? l : null);
+    } catch (_) {
+      return null;
+    }
+  }
+
+  /// Saves the language of the screens alone, as [setTimeZone].
+  Future<String?> setLanguage(String lang) => _set({'lang': lang});
 
   /// The chosen time zone (`current.tz`, null when none) and the machine's
   /// table (`timezones`) from GET /v1/llmos/setup (docs/timezone.ko.md).
@@ -128,9 +166,11 @@ class Api {
 
   /// Saves the time zone alone (`POST /v1/llmos/setup {"tz"}`), keeping the
   /// backend choice. Null on success, else why not.
-  Future<String?> setTimeZone(String id) async {
+  Future<String?> setTimeZone(String id) => _set({'tz': id});
+
+  Future<String?> _set(Map<String, Object?> body) async {
     try {
-      final (code, _) = await _json('POST', '/v1/llmos/setup', {'tz': id});
+      final (code, _) = await _json('POST', '/v1/llmos/setup', body);
       return code == 200 ? null : 'HTTP $code';
     } catch (e) {
       return '$e';
@@ -142,19 +182,32 @@ class Api {
     try {
       final (code, body) = await _json('GET', '/v1/llmos/apps');
       if (code != 200 || body is! Map || body['data'] is! List) return const [];
+      final list = body['data'] as List;
+      final waits = list.any((a) => a is Map && a['state'] == 'failed') ? await _notAllowed() : const <String>{};
       return [
-        for (final a in body['data'] as List)
+        for (final a in list)
           if (a is Map)
             AppInfo(
               id: '${a['id']}',
               name: '${a['name'] ?? a['id']}',
               state: '${a['state']}',
               screen: a['screen'] == true,
+              waits: a['state'] == 'failed' && waits.contains('${a['id']}'),
             ),
       ];
     } catch (_) {
       return const [];
     }
+  }
+
+  /// The apps that ask to run unconfined and may not.
+  Future<Set<String>> _notAllowed() async {
+    final (code, body) = await _json('GET', '/v1/llmos/devices/grants');
+    if (code != 200 || body is! Map || body['data'] is! List) return const {};
+    return {
+      for (final g in body['data'] as List)
+        if (g is Map && g['permission'] == 'unconfined' && g['granted'] == false) '${g['app']}',
+    };
   }
 
   /// Asks the OS to show an app's screen in place of this one. On success
@@ -175,7 +228,7 @@ class Api {
   }
 
   Future<(int, Object?)> _json(String method, String path, [Object? body]) async {
-    final req = await _http.openUrl(method, base.resolve(path));
+    final req = await _open(method, path);
     if (body != null) {
       req.headers.contentType = ContentType.json;
       req.add(utf8.encode(jsonEncode(body)));
@@ -194,7 +247,7 @@ class Api {
   Stream<Delta> chat(List<Map<String, String>> messages) async* {
     HttpClientResponse res;
     try {
-      final req = await _http.postUrl(base.resolve('/v1/chat/completions'));
+      final req = await _open('POST', '/v1/chat/completions');
       _current = req;
       req.headers.contentType = ContentType.json;
       req.add(utf8.encode(jsonEncode({'messages': messages, 'stream': true})));

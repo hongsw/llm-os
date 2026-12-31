@@ -31,6 +31,12 @@ KeyCommand? keyCommand(String line) => switch (line.trim().split(RegExp(r'\s+'))
       _ => null,
     };
 
+/// A line whose first word is a slash and letters only, and no command here: a
+/// mistyped one (`/kye`), or one of the text console (`/setup`). `/etc/hosts`
+/// and `/usr는` are no such words.
+bool unknownCommand(String line) =>
+    keyCommand(line) == null && RegExp(r'^/[A-Za-z]+(\s|$)').hasMatch(line.trim());
+
 /// Asks the BEAM, which reads this process's stdout line by line
 /// (LlmOs.Display). It answers with an `a:` line, or not at all.
 void requestKey({bool renew = false}) => stdout.writeln(renew ? 'llmos-req:key new' : 'llmos-req:key');

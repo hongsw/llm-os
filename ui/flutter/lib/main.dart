@@ -20,15 +20,17 @@ const _accent = Color(0xFF4FC3F7);
 const _user = Color(0xFF1F3A4D);
 const _err = Color(0xFFFF8A80);
 
-// Same keys as LlmOs.Lang.strings/0 where they overlap; the language follows
-// the conversation (x-llmos-lang), see docs/UX.md.
+// Same keys as LlmOs.Lang.strings/0 where they overlap; the language starts
+// as chosen (docs/language.ko.md) and follows the conversation
+// (x-llmos-lang), see docs/UX.md.
 const _strings = {
   'en': {
     'title': 'llm-os',
     'choose': 'Who should answer?',
     'builtin': 'Model on this machine',
     'gateway': 'External API (gateway)',
-    'hint_home': '↑ ↓ to choose, Enter to start · T time zone',
+    'hint_home': '↑ ↓ to choose, Enter to start · T time zone · L 언어/Language',
+    'lang_failed': 'Language not saved: %s',
     'tz_title': 'Where are you?',
     'tz_sub': 'Type a country or a city (Seoul, Germany, New York) or an offset (+9)',
     'tz_hint': 'Type to search · ↑ ↓ choose · Enter set · Esc skip (UTC) · Shift+Space 한/A',
@@ -59,6 +61,14 @@ const _strings = {
     'key_new_hint': 'Enter make a new key · Esc keep the old one',
     'key_no_answer': 'This machine does not show a key here: it makes none itself, or the kernel command line sets it.',
     'key_not_new': 'The API key was not changed.',
+    'no_command': 'There is no such command here, so the line was not sent. Commands: /key (API key), '
+        '/key new (new API key)\nTo ask about something like /usr, put a word before it: what is /usr',
+    'app_waits': 'cannot be confined: needs your permission',
+    'app_allow_title': 'Let this app run unconfined?',
+    'app_allow': 'This app can reach everything on this machine, including the microphone, the keys and your '
+        'conversations.\nIt keeps this permission until you take it back with /disallow on the text console.',
+    'app_allow_hint': 'Y let it run · Esc back',
+    'app_starting': '%s: allowed, starting',
     'thinking': '…',
   },
   'ko': {
@@ -66,7 +76,8 @@ const _strings = {
     'choose': '누가 답할까요?',
     'builtin': '이 기계의 모델',
     'gateway': '외부 API (게이트웨이)',
-    'hint_home': '↑ ↓ 로 고르고 Enter 로 시작 · T 시간대',
+    'hint_home': '↑ ↓ 로 고르고 Enter 로 시작 · T 시간대 · L 언어/Language',
+    'lang_failed': '언어를 저장하지 못했습니다: %s',
     'tz_title': '어디에 계세요?',
     'tz_sub': '나라나 도시(서울, 독일, 뉴욕) 또는 오프셋(+9)을 입력하세요',
     'tz_hint': '입력해서 찾기 · ↑ ↓ 고르기 · Enter 정하기 · Esc 건너뛰기(UTC) · Shift+Space 한/A',
@@ -97,9 +108,20 @@ const _strings = {
     'key_new_hint': 'Enter 새 키 만들기 · Esc 그대로 두기',
     'key_no_answer': '이 기계는 여기서 키를 보여 주지 않습니다. 스스로 만든 키가 없거나 커널 명령줄이 키를 정했습니다.',
     'key_not_new': 'API 키를 바꾸지 않았습니다.',
+    'no_command': '여기에 없는 명령이라 보내지 않았습니다. 쓸 수 있는 명령: /key (API 키 보기), '
+        '/key new (새 API 키)\n/usr 같은 것을 물으려면 앞에 말을 붙이세요. 예: 경로 /usr 설명해 줘',
+    'app_waits': '가둘 수 없는 앱: 허락이 필요합니다',
+    'app_allow_title': '이 앱을 가두지 않고 띄울까요?',
+    'app_allow': '이 앱은 마이크, 키, 대화를 포함해 이 기계의 모든 것에 닿을 수 있습니다.\n'
+        '텍스트 콘솔에서 /disallow로 거둘 때까지 이 허락이 남습니다.',
+    'app_allow_hint': 'Y 띄우기 · Esc 뒤로',
+    'app_starting': '%s: 허락했습니다. 띄우는 중입니다',
     'thinking': '…',
   },
 };
+
+// Each in its own words: whoever is asked may read only one of them.
+const _languages = [('ko', '한국어'), ('en', 'English')];
 
 void main() {
   const target = String.fromEnvironment('LLMOS_API', defaultValue: 'unix:/tmp/llmos.sock');
@@ -125,6 +147,14 @@ class _LlmOsAppState extends State<LlmOsApp> {
   static const _keys = BasicMessageChannel<String>('llmos/key', StringCodec());
 
   String lang = 'en';
+  // The language screen (docs/language.ko.md 2절): before anything else but
+  // the API key when none is chosen yet, or L on the home screen. Until the
+  // machine has said whether to ask, there is no first screen to type at.
+  String? chosen;
+  bool langKnown = false;
+  bool langAsk = false;
+  int langChoice = 0;
+  String? langNote;
   Status status = Status.offline('starting');
   bool home = true;
   // The time zone screen (docs/timezone.ko.md 2절): after the backend is
@@ -143,15 +173,28 @@ class _LlmOsAppState extends State<LlmOsApp> {
 
   Zone? get zone => tz == null ? null : zones.where((z) => z.id == tz).firstOrNull;
   List<Zone> get tzMatches => findZones(zones, tzQuery + ime.preedit, DateTime.now().toUtc());
-  int choice = 0; // 0 builtin, 1 gateway, 2.. apps with a screen
+  int choice = 0; // 0 builtin, 1 gateway, 2.. apps with a screen and those that wait for a permission
   String? note;
   List<AppInfo> apps = const [];
 
-  List<AppInfo> get screenApps => [for (final a in apps) if (a.screen && a.state == 'running') a];
+  List<AppInfo> get listedApps => [
+        for (final a in apps) if (a.screen && a.state == 'running') a,
+        for (final a in apps) if (a.waits) a,
+      ];
+  AppInfo? asking; // "let it run unconfined?" is on the screen
 
   final List<Msg> msgs = [];
   String line = '';
+  // The line was held back as a mistyped command; said until the next one goes.
+  bool noCommand = false;
   bool hangul = false;
+  // Which of the two the next letter is. A chat line that starts with a slash
+  // is a command, typed in Latin letters; `hangul` itself stays, for the line
+  // after it. Shift+Space in such a line switches it all the same, until the
+  // line is no command any more.
+  bool slashHangul = false;
+  bool get inCommand => line.trimLeft().startsWith('/');
+  bool get typesHangul => !home && !picking && inCommand ? slashHangul : hangul;
   final HangulComposer ime = HangulComposer();
   StreamSubscription<Delta>? reply;
   // Who has seen the conversation on the screen: the backend and its address.
@@ -171,10 +214,33 @@ class _LlmOsAppState extends State<LlmOsApp> {
     });
     _refresh();
     _loadZones();
+    _loadLanguage();
     poll = Timer.periodic(const Duration(seconds: 2), (_) => _refresh());
   }
 
+  Future<void> _loadLanguage() async {
+    final r = await widget.api.language();
+    if (r == null || !mounted || langKnown) return;
+    final (asks, l) = r;
+    setState(() {
+      langKnown = true;
+      if (_strings.containsKey(l)) {
+        _useLanguage(l!);
+      } else {
+        langAsk = asks;
+      }
+    });
+  }
+
+  // Korean: what is typed next, a place or a message, is most likely Hangul.
+  void _useLanguage(String l) {
+    lang = chosen = l;
+    ime.commit();
+    hangul = l == 'ko';
+  }
+
   Future<void> _refresh() async {
+    if (!langKnown) _loadLanguage();
     final s = await widget.api.status();
     final a = s.state == 'offline' ? apps : await widget.api.apps();
     if (!mounted) return;
@@ -198,7 +264,7 @@ class _LlmOsAppState extends State<LlmOsApp> {
         sentTo = to;
       }
       if (first) choice = s.backend == 'gateway' ? 1 : 0;
-      if (choice >= 2 + screenApps.length) choice = 0;
+      if (choice >= 2 + listedApps.length) choice = 0;
     });
   }
 
@@ -217,7 +283,40 @@ class _LlmOsAppState extends State<LlmOsApp> {
     final kind = m.substring(0, 2), v = m.substring(2);
     if (kind == 'a:') return _onKeyCard(v);
     if (keyCard != null || keyRenew) return setState(() => _keyCardKey(kind, v));
+    if (!langKnown) return;
+    if (asking != null) return setState(() => _askingKey(kind, v));
+    if (langAsk) return setState(() => _langKey(kind, v));
     setState(() => picking ? _tzKey(kind, v) : (home ? _homeKey(kind, v) : _chatKey(kind, v)));
+  }
+
+  // --------------------------------------------------------------- language
+
+  void _langKey(String kind, String v) {
+    if (kind == 'c:') {
+      final i = int.tryParse(v);
+      if (i != null && i >= 1 && i <= _languages.length) _setLanguage(_languages[i - 1].$1);
+      return;
+    }
+    switch (v) {
+      case 'Down' || 'Tab':
+        langChoice = (langChoice + 1) % _languages.length;
+      case 'Up':
+        langChoice = (langChoice + _languages.length - 1) % _languages.length;
+      case 'Enter':
+        _setLanguage(_languages[langChoice].$1);
+      case 'Escape':
+        if (chosen != null) langAsk = false;
+    }
+  }
+
+  void _setLanguage(String l) {
+    _useLanguage(l);
+    langAsk = false;
+    langNote = null;
+    widget.api.setLanguage(l).then((err) {
+      print('language $l${err == null ? '' : ' ($err)'}');
+      if (err != null && mounted) setState(() => langNote = t('lang_failed').replaceFirst('%s', err));
+    });
   }
 
   // ---------------------------------------------------------------- API key
@@ -261,18 +360,21 @@ class _LlmOsAppState extends State<LlmOsApp> {
   }
 
   void _homeKey(String kind, String v) {
-    final n = 2 + screenApps.length;
+    final n = 2 + listedApps.length;
     if (kind == 'k:') {
       if (v == 'Down' || v == 'Tab') choice = (choice + 1) % n;
       if (v == 'Up') choice = (choice + n - 1) % n;
-      if (v == 'Enter') choice < 2 ? _start() : _openApp(screenApps[choice - 2]);
+      if (v == 'Enter') choice < 2 ? _start() : _openApp(listedApps[choice - 2]);
     } else if ((v == 't' || v == 'T') && zones.isNotEmpty) {
       _openPicker();
+    } else if (v == 'l' || v == 'L') {
+      langAsk = true;
+      langChoice = _languages.indexWhere((l) => l.$1 == (chosen ?? lang));
     } else {
       final i = int.tryParse(v);
       if (i != null && i >= 1 && i <= n) {
         choice = i - 1;
-        choice < 2 ? _start() : _openApp(screenApps[choice - 2]);
+        choice < 2 ? _start() : _openApp(listedApps[choice - 2]);
       }
     }
   }
@@ -280,9 +382,23 @@ class _LlmOsAppState extends State<LlmOsApp> {
   // The OS replaces this screen with the app's (LlmOs.Display); this process
   // is asked to quit and comes back when the app's screen exits.
   Future<void> _openApp(AppInfo app) async {
+    note = null;
+    if (app.waits) return setState(() => asking = app);
     print('open app ${app.id}');
     final err = await widget.api.openApp(app.id);
     if (err != null && mounted) setState(() => note = '${app.name}: $err');
+  }
+
+  // Y and not Enter: Enter is what brought the question up.
+  void _askingKey(String kind, String v) {
+    final app = asking!;
+    if (kind == 'c:' && (v == 'y' || v == 'Y')) {
+      allowUnconfined(app.id);
+      note = t('app_starting').replaceFirst('%s', app.id);
+      asking = null;
+    } else if (kind == 'k:' && (v == 'Escape' || v == 'Enter')) {
+      asking = null;
+    }
   }
 
   Future<void> _start() async {
@@ -342,6 +458,7 @@ class _LlmOsAppState extends State<LlmOsApp> {
         final m = tzMatches;
         if (m.isNotEmpty) _setZone(m[tzChoice.clamp(0, m.length - 1)].id);
       case 'Escape':
+        ime.commit(); // not into the chat
         _setZone(tz ?? 'UTC');
     }
   }
@@ -360,18 +477,19 @@ class _LlmOsAppState extends State<LlmOsApp> {
 
   void _chatKey(String kind, String v) {
     if (kind == 'c:') {
-      final j = hangul ? jamoFor(v) : null;
+      final j = typesHangul ? jamoFor(v) : null;
       if (j != null) {
         line += ime.input(j);
       } else {
         line += ime.commit() + v;
+        if (line.trimLeft() == '/') slashHangul = false;
       }
       return;
     }
     switch (v) {
       case 'HanEng':
         line += ime.commit();
-        hangul = !hangul;
+        inCommand ? slashHangul = !slashHangul : hangul = !hangul;
       case 'Backspace':
         if (!ime.backspace() && line.isNotEmpty) {
           line = String.fromCharCodes(line.runes.toList()..removeLast());
@@ -384,11 +502,13 @@ class _LlmOsAppState extends State<LlmOsApp> {
           _stop();
         } else {
           line += ime.commit();
+          noCommand = false;
           home = true;
         }
       case 'Ctrl+l':
         _stop();
         msgs.clear();
+        noCommand = false;
       case 'Ctrl+u':
         ime.commit();
         line = '';
@@ -400,6 +520,9 @@ class _LlmOsAppState extends State<LlmOsApp> {
   Future<void> _send() async {
     final text = line.trim();
     if (text.isEmpty || reply != null || sending) return;
+    // Not sent, to the model or an external API: the line stays, to be corrected.
+    noCommand = unknownCommand(text);
+    if (noCommand) return _follow();
     line = '';
     // Never part of the conversation: neither the command nor the key it shows.
     final command = keyCommand(text);
@@ -473,7 +596,7 @@ class _LlmOsAppState extends State<LlmOsApp> {
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
               _bar(),
-              Expanded(child: keyCard != null || keyRenew ? _key() : picking ? _picker() : (home ? _home() : _chat())),
+              Expanded(child: keyCard != null || keyRenew ? _key() : !langKnown ? const SizedBox() : asking != null ? _allow(asking!) : langAsk ? _language() : picking ? _picker() : (home ? _home() : _chat())),
               _footer(),
             ],
           ),
@@ -515,7 +638,7 @@ class _LlmOsAppState extends State<LlmOsApp> {
                 style: const TextStyle(color: _dim, fontSize: 14)),
           ),
         if (!home || picking)
-          Text(hangul ? '한' : 'A',
+          Text(typesHangul ? '한' : 'A',
               style: const TextStyle(color: _accent, fontWeight: FontWeight.w700, fontSize: 14)),
       ]),
     );
@@ -524,7 +647,7 @@ class _LlmOsAppState extends State<LlmOsApp> {
   Widget _footer() => Container(
         color: _panel,
         padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 6),
-        child: Text(keyRenew ? t('key_new_hint') : keyCard != null ? t('key_hint') : picking ? t('tz_hint') : (home ? t('hint_home') : t('hint_chat')),
+        child: Text(keyRenew ? t('key_new_hint') : keyCard != null ? _both('key_hint') : !langKnown ? '' : asking != null ? t('app_allow_hint') : langAsk ? '↑ ↓ · 1 2 · Enter' : picking ? t('tz_hint') : (home ? t('hint_home') : t('hint_chat')),
             style: const TextStyle(color: _dim, fontSize: 13)),
       );
 
@@ -564,43 +687,87 @@ class _LlmOsAppState extends State<LlmOsApp> {
         width: 560,
         child: Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.stretch, children: [
           Text(t('choose'), style: const TextStyle(fontSize: 26, fontWeight: FontWeight.w700)),
-          const SizedBox(height: 4),
-          // The other language's line, until the conversation picks one.
-          Text(lang == 'ko' ? 'Who should answer?' : '누가 답할까요?',
-              style: const TextStyle(color: _dim, fontSize: 14)),
           const SizedBox(height: 24),
           option(0, t('builtin'), sub('builtin')),
           option(1, t('gateway'), sub('gateway')),
-          if (screenApps.isNotEmpty) ...[
+          if (listedApps.isNotEmpty) ...[
             const SizedBox(height: 12),
             Text(t('apps'), style: const TextStyle(color: _dim, fontSize: 14, fontWeight: FontWeight.w700)),
             const SizedBox(height: 8),
-            for (final (i, a) in screenApps.indexed) option(2 + i, a.name, a.id),
+            for (final (i, a) in listedApps.indexed)
+              option(2 + i, a.name, a.waits ? '${a.id} · ${t('app_waits')}' : a.id),
           ],
           if (home && note != null && choice >= 2)
             Text(note!, style: const TextStyle(color: _err, fontSize: 13)),
+          if (langNote != null) Text(langNote!, style: const TextStyle(color: _err, fontSize: 13)),
         ]),
       ),
     );
   }
 
+  // The name is what the app says of itself: the id is there too, and the
+  // rest of the words are ours (docs/security-layers.ko.md 5).
+  Widget _allow(AppInfo app) => Center(
+        child: SizedBox(
+          width: 640,
+          child: Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+            Text(t('app_allow_title'), style: const TextStyle(fontSize: 26, fontWeight: FontWeight.w700)),
+            const SizedBox(height: 18),
+            Text(app.id, style: const TextStyle(fontSize: 20, fontWeight: FontWeight.w700, color: _accent)),
+            Text(app.name, maxLines: 1, overflow: TextOverflow.ellipsis, style: const TextStyle(color: _dim, fontSize: 14)),
+            const SizedBox(height: 18),
+            Text(t('app_allow'), style: const TextStyle(fontSize: 18, height: 1.5)),
+          ]),
+        ),
+      );
+
+  Widget _language() => Center(
+        child: SizedBox(
+          width: 480,
+          child: Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+            for (final (i, (_, name)) in _languages.indexed)
+              Container(
+                margin: const EdgeInsets.symmetric(vertical: 10),
+                padding: const EdgeInsets.symmetric(horizontal: 28, vertical: 26),
+                decoration: BoxDecoration(
+                  color: langChoice == i ? _user : _panel,
+                  border: Border.all(color: langChoice == i ? _accent : const Color(0xFF243040), width: 2),
+                  borderRadius: BorderRadius.circular(8),
+                ),
+                child: Row(children: [
+                  Text('${i + 1}',
+                      style: TextStyle(
+                          color: langChoice == i ? _accent : _dim, fontWeight: FontWeight.w700, fontSize: 24)),
+                  const SizedBox(width: 28),
+                  Text(name, style: const TextStyle(fontSize: 40, fontWeight: FontWeight.w700)),
+                ]),
+              ),
+          ]),
+        ),
+      );
+
+  // The page with the key comes before the language is chosen: both then.
+  String _both(String k, [String sep = '  ·  ']) =>
+      chosen == null ? '${_strings['ko']![k]}$sep${_strings['en']![k]}' : t(k);
+
   Widget _key() {
     final key = keyCard?.key;
-    Widget text(String s) => Padding(
-          padding: const EdgeInsets.only(bottom: 14),
-          child: Text(s, style: const TextStyle(fontSize: 16)),
+    final two = chosen == null;
+    Widget text(String k) => Padding(
+          padding: EdgeInsets.only(bottom: two ? 10 : 14),
+          child: Text(_both(k, '\n'), style: TextStyle(fontSize: two ? 14 : 16)),
         );
     return Center(
       child: SizedBox(
         width: 640,
         child: Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.stretch, children: [
-          Text(t(keyRenew ? 'key_new_title' : key == null ? 'key_none_title' : 'key_title'),
-              style: const TextStyle(fontSize: 26, fontWeight: FontWeight.w700)),
+          Text(_both(keyRenew ? 'key_new_title' : key == null ? 'key_none_title' : 'key_title', '\n'),
+              style: TextStyle(fontSize: two ? 22 : 26, fontWeight: FontWeight.w700)),
           const SizedBox(height: 16),
           if (keyRenew)
-            text(t('key_new'))
+            text('key_new')
           else if (key == null)
-            text(t('key_none'))
+            text('key_none')
           else ...[
             Container(
               padding: const EdgeInsets.symmetric(vertical: 18),
@@ -613,14 +780,14 @@ class _LlmOsAppState extends State<LlmOsApp> {
               ),
               child: Text(key, style: const TextStyle(fontSize: 34, fontWeight: FontWeight.w700, letterSpacing: 2)),
             ),
-            text(t('key_open')),
+            text('key_open'),
             for (final a in addresses)
               Padding(
                 padding: const EdgeInsets.only(bottom: 14),
                 child: Text(a, style: const TextStyle(fontSize: 20, color: _accent)),
               ),
-            text(t(keyCard!.onDisk ? 'key_disk' : 'key_memory')),
-            Text(t('key_again'), style: const TextStyle(color: _dim, fontSize: 14)),
+            text(keyCard!.onDisk ? 'key_disk' : 'key_memory'),
+            Text(_both('key_again', '\n'), style: const TextStyle(color: _dim, fontSize: 14)),
           ],
         ]),
       ),
@@ -681,12 +848,7 @@ class _LlmOsAppState extends State<LlmOsApp> {
   Widget _chat() {
     final pre = ime.preedit;
     return Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
-      if (note != null)
-        Container(
-          color: const Color(0xFF2A2412),
-          padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 6),
-          child: Text(note!, style: const TextStyle(color: Color(0xFFFFE082), fontSize: 13)),
-        ),
+      if (note != null) _notice(note!),
       Expanded(
         child: ListView.builder(
           controller: scroll,
@@ -695,6 +857,7 @@ class _LlmOsAppState extends State<LlmOsApp> {
           itemBuilder: (_, i) => _bubble(msgs[i]),
         ),
       ),
+      if (noCommand) Padding(padding: const EdgeInsets.only(bottom: 8), child: _notice(t('no_command'))),
       Container(
         margin: const EdgeInsets.fromLTRB(12, 0, 12, 10),
         padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
@@ -714,6 +877,12 @@ class _LlmOsAppState extends State<LlmOsApp> {
       ),
     ]);
   }
+
+  Widget _notice(String text) => Container(
+        color: const Color(0xFF2A2412),
+        padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 6),
+        child: Text(text, style: const TextStyle(color: Color(0xFFFFE082), fontSize: 13)),
+      );
 
   Widget _bubble(Msg m) {
     final mine = m.role == 'user';

@@ -356,3 +356,18 @@ v1 안의 변경이다. 응답과 디스크 줄에 필드나 값이 늘지 않�
 - 아직 세지 않은 변경은 `LlmOs.Task.settle/0`이 재시작 직후 불변식과 함께 센다. 변경을 한 요청이 살아 있어 함께 세려 해도 한 번만 센다. 한 턴에 변경이 둘이고 그 사이에 `Task`가 죽어도 한 단계다.
 - 승인을 맡긴 직후, 작업이 기다리기 시작하기 전에 `Control`이 죽는 경우도 `run`과 `approval_lost`로 돌린다.
 - 시험: `part_restart_test`(셋을 하나씩 죽임, 디스크가 있을 때와 없을 때, `degraded`, 승인 대기 중, 승인과 적용 사이, 적용과 셈 사이, 무작위 순서), `approval_property_test`(모델의 `Restart`, 디스크가 있을 때와 없을 때), `task_property_test`(`RestartControl`, `RestartTask`), `gateway_test`(HTTP로 거절 확인).
+
+## 15. 장치 허락 (2026-12-28)
+
+앱이 마이크나 스피커를 써도 된다는 허락([device-connections 4절](device-connections.ko.md#4-꽂고-한-번-허락하고-쓴다))은 재부팅해도 남는다. 기록의 원본은 감사 줄 `device_grant`다. 그런데 감사 로그는 한도가 차면 앞을 버리므로(5절), 지금 허락된 것만 `/data/llmos/state/device_grants.json`에도 둔다.
+
+```json
+{"llmos_device_grants": 1, "seq": 41, "granted": [{"app": "talk", "permission": "audio.output"}]}
+```
+
+- `seq`는 이 파일이 반영한 마지막 감사 줄의 번호다. 부팅하면 파일을 읽고 그보다 뒤의 `device_grant` 줄을 차례로 적용한다.
+- 쓰는 순서는 감사 줄, 예비 파일(`.new`), 본 파일이고 각각 `fsync`한다. 어디서 전원이 끊겨도 둘 중 하나는 온전하고, 빠진 것은 감사 줄에 있다.
+- **허락**은 감사 줄이 디스크에 있어야 효력이 생긴다. 못 쓰면 503이고 아무 일도 없다.
+- **회수**는 먼저 끊고 쓴다. 감사 줄이나 이 파일 가운데 하나라도 못 쓰면 503 `persistence_degraded`로 답하고, 재부팅 전까지 메모리에서 막는다. 감사 줄만 쓰인 경우 다음 부팅은 그 줄을 읽고 막는다.
+- `LlmOs.Devices`만 다시 시작하면 `LlmOs.State`의 사본(14.7)을 쓴다. 디스크가 모르는 회수도 잊지 않는다.
+- 데이터 디스크가 없으면 메모리에만 있고 부팅마다 다시 허락한다.

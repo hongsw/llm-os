@@ -27,7 +27,7 @@ tst = tct.tst
 def boot(mode, args):
     assert mode == "gateway", "only gateway mode runs on the host"
     cmdline = ["llmos.upstream=" + args.upstream, "llmos.upstream_model=" + args.model,
-               "llmos.port=" + os.environ["HTTP_PORT"], *args.extra]
+               "llmos.port=" + os.environ["HTTP_PORT"], "llmos.api_key_auto=0", *args.extra]
     env = dict(os.environ, KERNEL_CMDLINE=" ".join(cmdline), MIX_ENV="prod")
     t0 = time.time()
     vm = subprocess.Popen(["mix", "run", "--no-halt"], cwd=os.path.join(ROOT, "app"), env=env,

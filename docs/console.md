@@ -44,7 +44,20 @@ LLMOS model_ready  uptime=13.52  load_ms=9828  name=qwen2.5-0.5b-instruct
 
 ## First screen and the saved choice
 
-When no backend is given on the kernel command line and nothing is saved, the console says `hi.` and asks:
+The first question of a machine is the language ([language](language.ko.md)):
+
+```text
+Language / 언어
+
+  1  한국어 (Korean)
+  2  English
+
+1, 2 + Enter
+```
+
+A greeting in either language does too; an empty line asks again. The choice is saved, and every question after it is in that language. `/lang` in the chat asks again. What is typed in the chat still switches the prompts, for this boot only. Nothing but the console waits for the answer: HTTP and the engine are up.
+
+When no backend is given on the kernel command line and nothing is saved, the console then says `hi.` and asks:
 
 ```text
   1  Connect to an AI API      (OpenAI-compatible: URL, model, API key)
@@ -59,24 +72,28 @@ The choice is written to `<data>/llmos/setup.json` (backend, URL, model, languag
 
 After the backend the console asks where you are (a country, a city or an offset) once and saves the time zone in the same file; `/tz` asks again. It is only for showing local time and telling the model the current time; the clock stays UTC ([timezone](timezone.ko.md)).
 
-To choose again: `/setup` in the chat, or boot once with `llmos.setup=1`. The command line still wins: with `llmos.backend=` or `llmos.upstream=` the saved choice is ignored, `/setup` says so and `llmos.setup=1` does nothing.
+To choose again: `/setup` in the chat, or boot once with `llmos.setup=1` (from the language on). The command line still wins: with `llmos.backend=` or `llmos.upstream=` the saved choice is ignored, `/setup` says so and `llmos.setup=1` does nothing.
 
 ## Chat
 
 ```text
 Answering with: built-in  qwen2.5-0.5b-instruct
-Type a message and press Enter.   /new new chat   /setup change   /tz time zone   Ctrl-C stop
+Type and press Enter.  /new new chat  /setup change  /lang language  /tz time zone  Ctrl-C stop
 ```
 
-Answers stream as they are generated, followed by `(N tokens, X tok/s)` (built-in) or `(N pieces in X s)` (API). `Ctrl-C` stops an answer. The conversation is kept until `/new`. The built-in path uses the same engine and chat template as `/v1/chat/completions`; the API path posts `stream: true` to `<url>/chat/completions` and reads the SSE stream.
+Answers stream as they are generated, followed by `(N tokens, X tok/s)` (built-in) or `(N pieces in X s)` (API). `Ctrl-C` stops an answer. The conversation is kept until `/new`. A line that starts with `/` is always a command and is never sent; an unknown one shows the help line. To ask about a path, put a word before it (`what is /etc/hosts`). The built-in path uses the same engine and chat template as `/v1/chat/completions`; the API path posts `stream: true` to `<url>/chat/completions` and reads the SSE stream.
 
 ## The machine's API key
 
-Only with `llmos.api_key_auto=1`, which `mkusb.sh` images have unless made with `API_KEY=` or `NO_KEY=1` ([first-boot-key](first-boot-key.ko.md)): a machine that was given no key for its network API makes one, and the boot that made it starts with a page that shows the key and the address to open, until Enter.
+Unless `llmos.api_key_auto=0` ([first-boot-key](first-boot-key.ko.md)): a machine that was given no key for its network API makes one, and the boot that made it starts with a page that shows the key and the address to open, until Enter.
 
 - `/key` shows it again. `/key new` asks, then makes another; the old one is refused at once.
 - The key is drawn on the machine's own screen (`/dev/tty1`, `LlmOs.KeyScreen`) and never written to stdout, so it is not on the serial line or in its log. `/key` typed on the serial line also shows it on the screen only. Without a framebuffer it is shown nowhere.
 - The kernel's copy of the serial console (patch `9006`) draws on the same framebuffer from its own text buffer and would wipe the page when it scrolls, so the page is drawn again four times a second until it is closed.
+
+## Apps that need a permission
+
+`/apps` lists the apps, what each one is doing, and whether it is confined. One that cannot be confined does not run until a person here allows it ([docs/apps/README.md](apps/README.md#허락하고-거두기)): `/allow <id>` says what that means and asks for `y`; `/disallow <id>` takes it back. Both work on the serial line and on the keyboard, and the choice is kept on the data disk.
 
 ## Input: keyboard and serial
 
@@ -109,8 +126,8 @@ Last run (linux-builder, KVM, 2 vCPU, 3 GB): first screen 6.8 s after QEMU start
 | `llmos.console=off` | No console UI (logs and HTTP only) |
 | `llmos.ui=console` | The console is the screen even when the Flutter GUI is in the image |
 | `llmos.setup=1` | Show the first screen even if a choice is saved (not when the command line names a backend) |
-| `llmos.api_key_auto=1` | Make an API key when none is given, show it on the screen, and add `/key` and `/key new` |
-| `llmos.api_key_show=1` | With the line above: also show a key that was read from the data disk |
+| `llmos.api_key_auto=0` | Do not make an API key when none is given: the network API is open to everyone who reaches the machine, and the boot says so. Without it the machine makes one, shows it on the screen, and has `/key` and `/key new` |
+| `llmos.api_key_show=1` | Also show a key that was read from the data disk |
 | `llmos.banner=off` | No logo from `/init` |
 | `llmos.verbose=1` | Debug logs and all llama.cpp messages |
 | `llmos.backend=`, `llmos.upstream=`, `llmos.model=` | Override the saved choice (unchanged meaning) |

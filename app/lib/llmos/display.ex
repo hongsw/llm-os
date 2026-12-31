@@ -26,6 +26,11 @@ defmodule LlmOs.Display do
   never in this server's state, and what `flutter_fb` prints goes to the log,
   so it does not print `a:` lines.
 
+  A person at the home screen lets an app run unconfined the same way
+  (`LlmOs.Devices`): `llmos-req:allow <word> <app id>`, where `<word>` is what
+  that start of the home screen got in `LLMOS_SCREEN_REQUEST`. An app's screen
+  gets none, and text of others that the home screen prints cannot say it.
+
   The screen reaches the API on a Unix socket, `/tmp/llmos.sock`, served by
   a second Bandit listener with the same router. Not on `127.0.0.1:8080`:
   Asterinas (`ec5bb9e`) binds `0.0.0.0` to one interface only, the NIC when
@@ -37,6 +42,8 @@ defmodule LlmOs.Display do
   """
   use GenServer
   require Logger
+
+  alias LlmOs.AppToken
 
   @root "/opt/flutter"
   @socket "/tmp/llmos.sock"
@@ -52,7 +59,7 @@ defmodule LlmOs.Display do
   The children to add to the supervisor for this boot. The API socket is
   there when the screen or an app (`LlmOs.Apps`) needs it; apps also get a
   loopback listener (`llmos.app_port`) for clients that cannot speak HTTP
-  over a Unix socket. Both are local: no `llmos.api_key`.
+  over a Unix socket. Both are local (`LlmOs.Display.Local`).
   """
   def children(apps? \\ false) do
     screen? = enabled?()
@@ -97,6 +104,9 @@ defmodule LlmOs.Display do
 
   @doc "Back to the home screen."
   def home, do: switch(:home)
+
+  @doc "Back to the home screen if the screen of app `id` is shown: it may no longer run."
+  def home_from(id), do: if(Process.whereis(__MODULE__), do: GenServer.cast(__MODULE__, {:home_from, id}), else: :ok)
 
   defp switch(target) do
     if Process.whereis(__MODULE__),
@@ -143,6 +153,7 @@ defmodule LlmOs.Display do
        failures: 0,
        screen: :home,
        next: nil,
+       word: nil,
        key: LlmOs.ApiKey.show_at_boot?()
      }}
   end
@@ -151,6 +162,7 @@ defmodule LlmOs.Display do
   def handle_info(:start, state) do
     loader = Path.join(@root, "lib/ld-linux-x86-64.so.2")
     {assets, aot} = bundle(state.screen)
+    token = AppToken.issue(owner(state.screen), :screen)
 
     args =
       [
@@ -168,6 +180,9 @@ defmodule LlmOs.Display do
         if(LlmOs.Cmdline.get("llmos.ui_stats") == "1", do: ["--stats"], else: []) ++
         engine_switches()
 
+    word = if state.screen == :home, do: Base.url_encode64(:crypto.strong_rand_bytes(18))
+    env = [{~c"HOME", ~c"/tmp"}, {~c"LLMOS_APP_TOKEN", String.to_charlist(token)}] ++ if(word, do: [{~c"LLMOS_SCREEN_REQUEST", String.to_charlist(word)}], else: [])
+
     port =
       Port.open({:spawn_executable, loader}, [
         :binary,
@@ -176,12 +191,13 @@ defmodule LlmOs.Display do
         {:line, 4096},
         args: args,
         cd: @root,
-        env: [{~c"HOME", ~c"/tmp"}]
+        # An app's screen is the app's code: beam.smp's environment is not for it.
+        env: LlmOs.Apps.only(env)
       ])
 
     IO.puts("LLMOS ui=flutter started screen=#{screen_name(state.screen)} uptime=#{LlmOs.System.uptime()}")
     Process.send_after(self(), {:memory, port}, 20_000)
-    {:noreply, %{state | port: port, starts: state.starts + 1, drawn: false}}
+    {:noreply, %{state | port: port, starts: state.starts + 1, drawn: false, word: word}}
   end
 
   # One line with the screen's memory, once it has settled (docs/flutter-ui.md).
@@ -227,15 +243,27 @@ defmodule LlmOs.Display do
     {:noreply, state}
   end
 
+  def handle_info({port, {:data, {_, "llmos-req:allow " <> rest}}}, %{port: port, screen: :home} = state) do
+    allow(String.split(rest), state.word)
+    {:noreply, state}
+  end
+
   def handle_info({port, {:data, {_, line}}}, %{port: port} = state) do
-    IO.puts("LLMOS ui | " <> line)
+    IO.puts("LLMOS ui | " <> AppToken.redact(line))
     drawn = state.drawn or String.contains?(line, "] first frame ")
     if drawn and not state.drawn and state.key and state.screen == :home, do: send_key(state)
     {:noreply, %{state | drawn: drawn, failures: if(drawn, do: 0, else: state.failures)}}
   end
 
+  def handle_info({port, {:exit_status, code}}, %{port: port} = state) do
+    AppToken.drop(owner(state.screen), :screen)
+    exited(code, state)
+  end
+
+  def handle_info(_, state), do: {:noreply, state}
+
   # A switch asked for: start the next screen now.
-  def handle_info({port, {:exit_status, code}}, %{port: port, next: next} = state) when next != nil do
+  defp exited(code, %{next: next} = state) when next != nil do
     IO.puts("LLMOS ui=flutter exited status=#{code}; showing #{screen_name(next)}")
     send(self(), :start)
     # Whoever opened an app from the home screen had seen the key there.
@@ -243,13 +271,13 @@ defmodule LlmOs.Display do
   end
 
   # An app's screen ended by itself (it quit, or crashed): home comes back.
-  def handle_info({port, {:exit_status, code}}, %{port: port, screen: {:app, _}} = state) do
+  defp exited(code, %{screen: {:app, _}} = state) do
     IO.puts("LLMOS ui=flutter #{screen_name(state.screen)} exited status=#{code}; back to home")
     send(self(), :start)
     {:noreply, %{state | port: nil, screen: :home, failures: 0}}
   end
 
-  def handle_info({port, {:exit_status, code}}, %{port: port} = state) do
+  defp exited(code, state) do
     failures = if state.drawn, do: 0, else: state.failures + 1
 
     if failures >= @max_failures do
@@ -270,8 +298,6 @@ defmodule LlmOs.Display do
       {:noreply, %{state | port: nil, failures: failures}}
     end
   end
-
-  def handle_info(_, state), do: {:noreply, state}
 
   @impl true
   def handle_call({:switch, target}, _from, state) do
@@ -317,6 +343,14 @@ defmodule LlmOs.Display do
     {:reply, :ok, state}
   end
 
+  @doc false
+  def allow([word, id], word) when is_binary(word) do
+    with {:error, reason} <- LlmOs.Devices.set_grant(id, "unconfined", true, {"console", nil}),
+         do: LlmOs.System.say("app", [id, "not allowed", reason: inspect(reason)])
+  end
+
+  def allow(_, _), do: LlmOs.System.say("app", ["not allowed", reason: "not from the home screen"])
+
   # Nothing for a key from the command line: the lines have no word for it.
   defp send_key(%{port: port, screen: :home}) when port != nil do
     case {LlmOs.ApiKey.info(), LlmOs.ApiKey.reveal()} do
@@ -328,9 +362,24 @@ defmodule LlmOs.Display do
 
   defp send_key(_), do: :ok
 
+  @impl true
+  def handle_cast({:home_from, id}, state) do
+    cond do
+      match?({:app, %{id: ^id}}, state.next) -> {:noreply, %{state | next: :home}}
+      state.next != nil or not match?({:app, %{id: ^id}}, state.screen) -> {:noreply, state}
+      state.port == nil -> {:noreply, %{state | screen: :home}}
+      true ->
+        Port.command(state.port, "q:\n")
+        {:noreply, %{state | next: :home}}
+    end
+  end
+
   defp same?(:home, :home), do: true
   defp same?({:app, %{id: a}}, {:app, %{id: a}}), do: true
   defp same?(_, _), do: false
+
+  defp owner(:home), do: "home"
+  defp owner({:app, %{id: id}}), do: id
 
   defp screen_name(:home), do: "home"
   defp screen_name({:app, %{id: id}}), do: "app:" <> id
@@ -352,16 +401,40 @@ end
 
 defmodule LlmOs.Display.Local do
   @moduledoc """
-  The router as seen from the API socket: the same routes, marked as local.
-  Only processes inside the image can reach the socket, so `llmos.api_key`
-  (which guards the network port) does not apply to it.
+  The router as seen from inside the image: the API socket and the apps'
+  loopback port. `llmos.api_key`, which guards the network port, does not
+  apply here; instead every request but `/healthz` carries the token its
+  process was started with (`LlmOs.AppToken`), and is 401 without one.
+
+  The home screen is `llmos_local`, trusted as the person at the machine. An
+  app gets what `LlmOs.Apps.Access` allows. The token goes no further than
+  here, so no app gets it with a request passed on to it.
   """
   @behaviour Plug
+  import Plug.Conn
+
+  alias LlmOs.{AppToken, Router}
 
   @impl true
-  def init(opts), do: LlmOs.Router.init(opts)
+  def init(opts), do: Router.init(opts)
 
   @impl true
-  def call(conn, opts),
-    do: conn |> Plug.Conn.put_private(:llmos_local, true) |> LlmOs.Router.call(opts)
+  def call(%{path_info: ["healthz"]} = conn, opts), do: Router.call(conn, opts)
+
+  def call(conn, opts) do
+    with ["Bearer " <> token] <- get_req_header(conn, "authorization"),
+         id when is_binary(id) <- AppToken.owner(token) do
+      conn = conn |> delete_req_header("authorization") |> put_private(:llmos_caller, id)
+
+      case LlmOs.Apps.Access.check(conn, id) do
+        {:ok, conn} -> Router.call(conn, opts)
+        :refused -> LlmOs.Apps.Access.refuse(conn, "an app may not do this")
+      end
+    else
+      _ ->
+        conn
+        |> put_resp_header("www-authenticate", "Bearer")
+        |> Router.error(401, "missing or invalid app token (LLMOS_APP_TOKEN)", "authentication_error", "app_token")
+    end
+  end
 end

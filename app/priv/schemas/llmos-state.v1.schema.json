@@ -42,16 +42,17 @@
       "pattern": "^[0-9a-f]{64}$"
     },
     "auditEntry": {
-      "description": "An entry exactly as GET /v1/llmos/audit serves it (AuditEntry in specs/openapi/llmos.v1.yaml). `kv_compressed` (draft with llmos-pressure v1, docs/memory-pressure.ko.md): the Engine dropped or compressed KV of a running turn under a pressure directive; written before the KV is dropped, and never on a tool turn or a turn awaiting approval. `setup` (draft, docs/setup-approval.ko.md): where conversations are answered changed (backend, upstream address, upstream key); written before the change, and never with the key itself. `api_key` (draft, docs/first-boot-key.ko.md): the machine made a key for its own network port; written before the key takes effect, and never with the key itself.",
+      "description": "An entry exactly as GET /v1/llmos/audit serves it (AuditEntry in specs/openapi/llmos.v1.yaml). `kv_compressed` (draft with llmos-pressure v1, docs/memory-pressure.ko.md): the Engine dropped or compressed KV of a running turn under a pressure directive; written before the KV is dropped, and never on a tool turn or a turn awaiting approval. `setup` (draft, docs/setup-approval.ko.md): where conversations are answered changed (backend, upstream address, upstream key); written before the change, and never with the key itself. `api_key` (draft, docs/first-boot-key.ko.md): the machine made a key for its own network port; written before the key takes effect, and never with the key itself. `device_grant` (draft, not implemented, docs/device-connections.ko.md): a person let an app use a kind of device, or took it back; a grant is written before it takes effect, a revoke stops the use first and is written before it is answered.",
       "type": "object",
       "required": ["seq", "at", "change"],
       "properties": {
         "seq": { "type": "integer", "minimum": 1 },
         "at": { "type": "integer" },
-        "change": { "enum": ["set", "revert", "external_verdict", "boot", "kv_compressed", "setup", "api_key"] },
+        "change": { "enum": ["set", "revert", "external_verdict", "boot", "kv_compressed", "setup", "api_key", "device_grant"] },
         "kv": { "$ref": "#/$defs/kvCompressed" },
         "setup": { "$ref": "#/$defs/setupChange" },
-        "api_key": { "$ref": "#/$defs/apiKeyMade" }
+        "api_key": { "$ref": "#/$defs/apiKeyMade" },
+        "device_grant": { "$ref": "#/$defs/deviceGrant" }
       },
       "if": {
         "properties": { "change": { "const": "kv_compressed" } }
@@ -87,6 +88,31 @@
         },
         {
           "if": {
+            "properties": { "change": { "const": "device_grant" } }
+          },
+          "then": {
+            "required": ["device_grant"]
+          },
+          "else": {
+            "not": { "required": ["device_grant"] }
+          }
+        },
+        {
+          "if": {
+            "required": ["device_grant"],
+            "properties": {
+              "device_grant": {
+                "required": ["authorized_by"],
+                "properties": { "authorized_by": { "const": "admin" } }
+              }
+            }
+          },
+          "then": {
+            "required": ["admin"]
+          }
+        },
+        {
+          "if": {
             "required": ["setup"],
             "properties": {
               "setup": {
@@ -109,6 +135,40 @@
         "event": { "enum": ["created", "replaced"] },
         "kept": { "enum": ["disk", "memory"] }
       },
+      "additionalProperties": false
+    },
+    "deviceGrant": {
+      "description": "What a `device_grant` entry records (AuditEntry.device_grant in specs/openapi/llmos.v1.yaml). Starting and stopping a device is not recorded here: an app could push other entries out of the log by doing it over and over.",
+      "type": "object",
+      "required": ["event", "app", "permission", "authorized_by"],
+      "properties": {
+        "event": { "enum": ["granted", "revoked"] },
+        "app": { "type": "string", "pattern": "^[a-z][a-z0-9_]{0,31}$" },
+        "permission": {
+          "description": "The same names as llmos-device v1 `grant`. unconfined (run without isolation) is granted only by a person at the machine: docs/security-layers.ko.md.",
+          "enum": ["audio.input", "audio.output", "network", "unconfined"]
+        },
+        "authorized_by": {
+          "description": "console: a person at the machine. admin: the admin token. none: a revoke without a token (refusing needs no authority, as denying an approval).",
+          "enum": ["console", "admin", "none"]
+        }
+      },
+      "if": {
+        "properties": { "event": { "const": "granted" } }
+      },
+      "then": {
+        "properties": { "authorized_by": { "enum": ["console", "admin"] } }
+      },
+      "allOf": [
+        {
+          "if": {
+            "properties": { "event": { "const": "granted" }, "permission": { "const": "unconfined" } }
+          },
+          "then": {
+            "properties": { "authorized_by": { "const": "console" } }
+          }
+        }
+      ],
       "additionalProperties": false
     },
     "setupChange": {

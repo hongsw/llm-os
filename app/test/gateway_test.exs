@@ -687,6 +687,14 @@ defmodule LlmOs.GatewayTest do
             first =~ "bad" ->
               call.("llmos_set_generation", ~s({"temperature": 9}))
 
+            # Every tool it was offered is gone: it makes one up.
+            first =~ "is a temperature" and not Map.has_key?(req, "tools") ->
+              call.("set_temperature", ~s({"value": 0.2}))
+
+            # ... or answers.
+            first =~ "what does" and not Map.has_key?(req, "tools") ->
+              %{"role" => "assistant", "content" => "It makes answers less random."}
+
             true ->
               call.("llmos_set_generation", ~s({"temperature": 0.2, "max_tokens": 300}))
           end
@@ -963,13 +971,55 @@ defmodule LlmOs.GatewayTest do
       assert %{"temperature" => nil, "max_tokens" => nil, "undo_depth" => 0} = settings(port)
     end
 
-    test "invalid arguments go back to the model; nothing to approve", %{port: port} do
+    test "a value out of range: the machine answers; nothing to approve", %{port: port} do
       change_gateway()
       body = JSON.decode!(ask(port, "bad: set temperature to 9").body)
       [choice] = body["choices"]
       assert choice["finish_reason"] == "stop"
-      assert choice["message"]["content"] =~ "temperature must be"
+      assert choice["message"]["content"] =~ ~r/\ANo setting was changed.*temperature from 0 to 2.*settings now: temperature upstream default/
+      assert [%{"ok" => false, "result" => %{"error" => "unclear number" <> _}}] = body["llmos"]["tool_calls"]
       refute body["llmos"]["approval"]
+      assert %{"pending_approvals" => 0, "changes_applied" => 0} = settings(port)
+    end
+
+    # docs/gates/m4-tool-change-unseen3.md
+    test "a change nobody asked for: no approval, an answer, and the refusal on record", %{port: port} do
+      change_gateway()
+
+      # Asked again without the tool; `tools: []` and a `tool_choice` for a
+      # tool not offered would be errors upstream.
+      body =
+        JSON.decode!(
+          post(port, %{
+            "messages" => [%{"role" => "user", "content" => "what does a temperature of 0.2 do?"}],
+            "tools" => [%{"type" => "function", "function" => %{"name" => "llmos_set_generation"}}],
+            "tool_choice" => "auto"
+          }).body
+        )
+
+      assert [%{"finish_reason" => "stop", "message" => %{"content" => "It makes answers less random."}}] =
+               body["choices"]
+
+      refute body["llmos"]["approval"]
+      assert [%{"ok" => false, "result" => %{"error" => "not asked" <> _}} = rec] = body["llmos"]["tool_calls"]
+      refute Map.has_key?(rec, "approval")
+      assert_received {:round, %{"tools" => [_]}}
+      assert_received {:round, second}
+      refute Map.has_key?(second, "tools") or Map.has_key?(second, "tool_choice")
+      assert length(second["messages"]) == 1
+
+      # A made-up tool is not handed to the client as its own.
+      body = JSON.decode!(ask(port, "is a temperature of 0.2 low?").body)
+      assert [%{"finish_reason" => "stop", "message" => %{"content" => "No setting was changed" <> _} = m}] = body["choices"]
+      refute m["tool_calls"]
+
+      # A model that calls again: the machine answers, in the person's language.
+      body = JSON.decode!(ask(port, "온도를 0.2로 바꾸지 마").body)
+      [choice] = body["choices"]
+      assert choice["finish_reason"] == "stop"
+      assert choice["message"]["content"] =~ ~r/설정을 바꾸지 않았습니다.*지금 설정: temperature 업스트림 기본값/u
+      assert [_, _] = body["llmos"]["tool_calls"]
+      refute body["llmos"]["approval"] || body["llmos"]["claim_check"]
       assert %{"pending_approvals" => 0, "changes_applied" => 0} = settings(port)
     end
 

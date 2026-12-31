@@ -1,0 +1,11 @@
+{
+  "type": "device_added",
+  "at": 1798416000,
+  "device": {
+    "id": "mic-1",
+    "kind": "audio.input",
+    "name": "USB Audio Device",
+    "provider": "builtin",
+    "in_use_by": null
+  }
+}

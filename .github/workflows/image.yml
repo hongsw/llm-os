@@ -1,0 +1,326 @@
+# Builds the image with both kernels and boots it under KVM: the smoke test
+# and the E2E flows of docs/testing.ko.md, the same checks for both kernels.
+#
+# Standard GitHub-hosted runners. They have /dev/kvm; its mode is changed on
+# the runner's own throwaway VM. --require-kvm makes a missing /dev/kvm a
+# failure, not a slow emulated run nobody notices.
+#
+# The slow parts are cached by the content of what they are made from. With
+# nothing cached the whole takes about 20 minutes (OTP, llama.cpp, Asterinas);
+# a change in app/ alone rebuilds only the release. A pull request sees the
+# caches of main; the daily run keeps them from expiring.
+#
+# `changes` looks first whether anything in the image changed; if not, nothing
+# is built and `image-result` passes in seconds. That job always reports, so
+# it is the one to require, should a check be required (a path filter on the
+# workflow would leave a required check pending on a documentation change).
+#
+# No step tries again. A failed job stays failed until someone has read the
+# evidence it uploads (serial logs, screens, result.json).
+name: image
+on:
+  push:
+    branches: [main]
+  pull_request:
+  schedule:
+    - cron: "17 18 * * *" # 03:17 in Seoul
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: image-${{ github.event_name }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+env:
+  JOBS: "4"
+defaults:
+  run:
+    shell: bash # with pipefail
+
+jobs:
+  changes:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      image: ${{ steps.diff.outputs.image }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 2
+      - id: diff
+        env:
+          EVENT: ${{ github.event_name }}
+          BEFORE: ${{ github.event.before }}
+        run: |
+          case "$EVENT" in
+            pull_request) base=HEAD^1 ;; # HEAD is the merge with the base branch
+            push) git fetch -q --depth 1 origin "$BEFORE"; base=$BEFORE ;;
+            *) echo image=true >> "$GITHUB_OUTPUT"; exit 0 ;;
+          esac
+          files=$(git diff --name-only "$base" HEAD -- \
+            app/config app/lib app/priv app/mix.exs app/mix.lock builder models \
+            native/confine native/flutter_fb native/llama_shim native/llmos_nif scripts \
+            ui/flutter upstream .github/workflows/image.yml)
+          echo "${files:-nothing in the image changed}"
+          echo "image=$([ -n "$files" ] && echo true || echo false)" >> "$GITHUB_OUTPUT"
+
+  asterinas:
+    needs: changes
+    if: needs.changes.outputs.image == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: true
+      - id: kernel
+        uses: actions/cache@v4
+        with:
+          path: build/asterinas/aster-nix-osdk-bin
+          key: asterinas-${{ hashFiles('builder/asterinas-patches/*.patch', 'scripts/build-asterinas.sh', 'upstream/elixir_unikernel/Makefile', 'upstream/elixir_unikernel/builder/asterinas-patches/*.patch', 'upstream/elixir_unikernel/scripts/build-asterinas.sh') }}
+      - if: steps.kernel.outputs.cache-hit != 'true'
+        run: |
+          # The kernel's build container is 12 GB unpacked.
+          sudo rm -rf /usr/local/lib/android /usr/share/dotnet /opt/ghc; df -h /
+          # It only records the initramfs' path; the file is not in the kernel.
+          mkdir -p build && echo none | gzip > build/initramfs.cpio.gz
+          scripts/build.sh kernel-asterinas
+      - uses: actions/upload-artifact@v4
+        with:
+          name: kernel-asterinas
+          path: build/asterinas/aster-nix-osdk-bin
+          if-no-files-found: error
+          retention-days: 3
+
+  linux-min:
+    needs: changes
+    if: needs.changes.outputs.image == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - id: kernel
+        uses: actions/cache@v4
+        with:
+          path: build/vmlinuz-min
+          key: linux-min-${{ hashFiles('builder/linux-min/*', 'scripts/build-linux-min.sh') }}
+      - if: steps.kernel.outputs.cache-hit != 'true'
+        run: scripts/build-linux-min.sh
+      - uses: actions/upload-artifact@v4
+        with:
+          name: kernel-linux-min
+          path: build/vmlinuz-min
+          if-no-files-found: error
+          retention-days: 3
+
+  # Also runs `flutter test` (builder/flutter.Dockerfile). A cache hit means
+  # it passed on exactly these files.
+  flutter-ui:
+    needs: changes
+    if: needs.changes.outputs.image == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - id: ui
+        uses: actions/cache@v4
+        with:
+          path: build/flutter-ui.tar
+          key: flutter-ui-${{ hashFiles('builder/flutter.Dockerfile', 'native/flutter_fb/**', 'ui/flutter/**', 'scripts/build-flutter-ui.sh') }}
+      - if: steps.ui.outputs.cache-hit != 'true'
+        run: |
+          scripts/build-flutter-ui.sh
+          tar -C build -cf build/flutter-ui.tar flutter-ui
+      - uses: actions/upload-artifact@v4
+        with:
+          name: flutter-ui
+          path: build/flutter-ui.tar
+          if-no-files-found: error
+          retention-days: 3
+
+  model:
+    needs: changes
+    if: needs.changes.outputs.image == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    outputs:
+      key: ${{ steps.key.outputs.key }}
+    steps:
+      - uses: actions/checkout@v4
+      - id: key
+        run: echo "key=model-${{ hashFiles('models/SHA256SUMS', 'scripts/fetch-model.sh', 'scripts/mkmodel-volume.sh') }}" >> "$GITHUB_OUTPUT"
+      - id: model
+        uses: actions/cache@v4
+        with:
+          path: build/model.raw
+          key: ${{ steps.key.outputs.key }}
+          lookup-only: true
+      - if: steps.model.outputs.cache-hit != 'true'
+        run: scripts/fetch-model.sh && scripts/mkmodel-volume.sh
+
+  # OTP and Elixir (upstream's Dockerfile), and beam.smp with the NIF in it.
+  beam:
+    needs: changes
+    if: needs.changes.outputs.image == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    outputs:
+      elixir: ${{ steps.key.outputs.elixir }}
+      beam: ${{ steps.key.outputs.beam }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: true
+      - id: key
+        run: |
+          up=${{ hashFiles('upstream/elixir_unikernel/Makefile', 'upstream/elixir_unikernel/builder/Dockerfile', 'upstream/elixir_unikernel/builder/cross-smoke.sh', 'upstream/elixir_unikernel/builder/xcomp/**') }}
+          echo "elixir=elixir-$up
+          otp=otp-cross-$up
+          beam=beam-${{ hashFiles('builder/Dockerfile', 'native/llama_shim/**', 'native/llmos_nif/**', 'scripts/build.sh') }}-$up" >> "$GITHUB_OUTPUT"
+      - id: elixir
+        uses: actions/cache/restore@v4
+        with:
+          path: build/elixir.tar.zst
+          key: ${{ steps.key.outputs.elixir }}
+          lookup-only: true
+      - id: beam
+        uses: actions/cache/restore@v4
+        with:
+          path: build/beam
+          key: ${{ steps.key.outputs.beam }}
+          lookup-only: true
+      - id: otp
+        if: steps.beam.outputs.cache-hit != 'true' && steps.elixir.outputs.cache-hit == 'true'
+        uses: actions/cache/restore@v4
+        with:
+          path: build/otp-cross.tar.zst
+          key: ${{ steps.key.outputs.otp }}
+      - if: steps.otp.outputs.cache-hit == 'true'
+        run: zstd -dc build/otp-cross.tar.zst | docker load
+      - id: images
+        if: steps.elixir.outputs.cache-hit != 'true' || (steps.beam.outputs.cache-hit != 'true' && steps.otp.outputs.cache-hit != 'true')
+        run: |
+          mkdir -p build
+          scripts/build.sh images
+          docker save llmos-elixir | zstd -T0 -q -o build/elixir.tar.zst
+          docker save llmos-otp-cross | zstd -T0 -q -o build/otp-cross.tar.zst
+          ls -l build
+      - if: steps.images.conclusion == 'success' && steps.elixir.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: build/elixir.tar.zst
+          key: ${{ steps.key.outputs.elixir }}
+      - if: steps.images.conclusion == 'success' && steps.otp.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: build/otp-cross.tar.zst
+          key: ${{ steps.key.outputs.otp }}
+      - id: build
+        if: steps.beam.outputs.cache-hit != 'true'
+        run: scripts/build.sh beam
+      - if: steps.build.conclusion == 'success'
+        uses: actions/cache/save@v4
+        with:
+          path: build/beam
+          key: ${{ steps.key.outputs.beam }}
+
+  initramfs:
+    needs: [beam, flutter-ui]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: true
+      - uses: actions/cache/restore@v4
+        with:
+          path: build/elixir.tar.zst
+          key: ${{ needs.beam.outputs.elixir }}
+          fail-on-cache-miss: true
+      - uses: actions/cache/restore@v4
+        with:
+          path: build/beam
+          key: ${{ needs.beam.outputs.beam }}
+          fail-on-cache-miss: true
+      - uses: actions/download-artifact@v4
+        with:
+          name: flutter-ui
+          path: build
+      - run: |
+          tar -C build -xf build/flutter-ui.tar
+          zstd -dc build/elixir.tar.zst | docker load
+          BEAM=build/beam scripts/build.sh initramfs
+      - uses: actions/upload-artifact@v4
+        with:
+          name: initramfs
+          path: build/initramfs.cpio.gz
+          if-no-files-found: error
+          retention-days: 3
+
+  boot:
+    name: ${{ matrix.test }} (${{ matrix.kernel }})
+    needs: [asterinas, linux-min, model, initramfs]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        kernel: [asterinas, linux-min]
+        test: [smoke, first-boot, approval, power-cut]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: initramfs
+          path: build
+      - uses: actions/download-artifact@v4
+        with:
+          name: kernel-${{ matrix.kernel }}
+          path: ${{ matrix.kernel == 'asterinas' && 'build/asterinas' || 'build' }}
+      - if: matrix.test == 'smoke' || matrix.test == 'first-boot'
+        uses: actions/cache/restore@v4
+        with:
+          path: build/model.raw
+          key: ${{ needs.model.outputs.key }}
+          fail-on-cache-miss: true
+      - name: QEMU and /dev/kvm
+        run: |
+          sudo apt-get update -qq && sudo apt-get install -yqq --no-install-recommends qemu-system-x86 >/dev/null
+          ls -l /dev/kvm && sudo chmod 666 /dev/kvm
+          qemu-system-x86_64 --version | head -1; grep -m1 'model name' /proc/cpuinfo; nproc
+      - name: ${{ matrix.test }}
+        env:
+          KERNEL: ${{ matrix.kernel }}
+          TEST: ${{ matrix.test }}
+        run: |
+          mkdir -p build/evidence
+          case "$TEST" in
+            smoke) set -- scripts/smoke-test.py --kernel "$KERNEL" --require-kvm --out build/evidence ;;
+            power-cut) test -w /dev/kvm; export CONSOLE_DIR=$PWD/build/evidence ROUNDS=2; set -- scripts/powercut-test.py ;;
+            *) set -- scripts/e2e-test.py "$TEST" --kernel "$KERNEL" --require-kvm --out build/evidence ;;
+          esac
+          status=0; python3 "$@" 2>&1 | tee build/evidence/output.txt || status=$?
+          { echo "### $TEST ($KERNEL)"; echo '```'; tail -n 25 build/evidence/output.txt; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+          exit $status
+      - if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: evidence-${{ matrix.test }}-${{ matrix.kernel }}
+          path: build/evidence
+          retention-days: 14
+
+  image-result:
+    needs: [changes, asterinas, linux-min, flutter-ui, model, beam, initramfs, boot]
+    if: always()
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - env:
+          IMAGE: ${{ needs.changes.outputs.image }}
+          RESULTS: ${{ join(needs.*.result, ' ') }}
+        run: |
+          echo "image=$IMAGE results: $RESULTS"
+          case "$IMAGE" in
+            false) [ "$RESULTS" = "success skipped skipped skipped skipped skipped skipped skipped" ] ;;
+            true) [ "$RESULTS" = "success success success success success success success success" ] ;;
+            *) exit 1 ;;
+          esac

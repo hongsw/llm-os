@@ -8,18 +8,20 @@ defmodule LlmOs.SetupApi do
         200 {"needed": bool, "configured_by": "cmdline" | "saved" | null,
              "current": {"backend", "upstream", "model", "lang", "tz"} | null,
              "has_api_key": bool, "models": ["/data/models/x.gguf", ...],
-             "timezones": [{"id", "offset_minutes", "dst", "names"}, ...]}
+             "timezones": [{"id", "offset_minutes", "dst", "names"}, ...],
+             "lang": "ko" | "en" | null (none chosen yet)}
 
       POST /v1/llmos/setup
         {"backend": "gateway", "upstream": "https://host/v1", "model": "name",
-         "api_key": "..." (optional; "" deletes it, absent keeps it), "lang": "ko"}
+         "api_key": "..." (optional; "" deletes it, absent keeps it)}
         {"backend": "builtin", "model": "/data/models/x.gguf"}
-        {"tz": "Asia/Seoul"}  (time zone only; the backend choice stays)
-        Every form takes an optional "tz" (one of `timezones[].id`).
+        {"tz": "Asia/Seoul", "lang": "ko"}  (one or both; the backend choice stays)
+        The forms with a backend take "tz" (one of `timezones[].id`) and
+        "lang" too; absent keeps the saved one.
         200 {"saved": bool, "applies": "now", "current": {...}}
         400 bad field, or an api_key with no data volume to keep it in
         403 no admin token where one is needed (below)
-        409 the kernel command line chooses the backend (not for the tz-only form)
+        409 the kernel command line chooses the backend (not for the form without one)
         503 the change could not be written to the audit log; nothing changed
 
   The API key never comes back. A change applies at once
@@ -53,18 +55,19 @@ defmodule LlmOs.SetupApi do
       current: current_for_get(),
       has_api_key: has_api_key?(Setup.key_path()),
       models: models(),
-      timezones: LlmOs.TimeZone.all()
+      timezones: LlmOs.TimeZone.all(),
+      lang: Setup.lang()
     })
   end
 
-  # Time zone only (docs/timezone.ko.md 4절): no backend, so the command line
-  # choosing the backend does not matter.
-  def post(conn, %{"tz" => _} = body, remote_ok) when not is_map_key(body, "backend") do
+  # Time zone and language (docs/timezone.ko.md 4절, docs/language.ko.md 4절):
+  # no backend, so the command line choosing the backend does not matter.
+  def post(conn, body, remote_ok)
+      when not is_map_key(body, "backend") and (is_map_key(body, "tz") or is_map_key(body, "lang")) do
     with :ok <- allowed(conn, remote_ok),
-         :ok <- only_tz(body),
-         {:ok, tz} <- tz(body["tz"]) do
-      saved = Setup.put_tz(tz) == :ok
-      json(conn, 200, %{saved: saved, applies: "now", current: in_effect(tz)})
+         {:ok, settings} <- settings(body) do
+      saved = Setup.put(settings) == :ok
+      json(conn, 200, %{saved: saved, applies: "now", current: in_effect()})
     else
       {code, msg, type} -> error(conn, code, msg, type)
       {status, msg, type, code} -> json(conn, status, %{error: %{message: msg, type: type, code: code}})
@@ -82,7 +85,7 @@ defmodule LlmOs.SetupApi do
       json(conn, 200, %{
         saved: result == :ok,
         applies: "now",
-        current: public(Setup.current(), Setup.tz())
+        current: public(Setup.current())
       })
     else
       {:error, reason} -> refused(conn, reason)
@@ -221,10 +224,15 @@ defmodule LlmOs.SetupApi do
 
   defp tz(_), do: bad("tz must be a string")
 
-  defp only_tz(b) do
-    if Map.has_key?(b, "api_key"),
-      do: bad("api_key only applies to the gateway backend"),
-      else: :ok
+  defp settings(b) do
+    with {:ok, tz} <- tz(b["tz"]),
+         {:ok, lang} <- lang(b["lang"]) do
+      cond do
+        Map.has_key?(b, "api_key") -> bad("api_key only applies to the gateway backend")
+        tz == nil and lang == nil -> bad("tz or lang must be a string")
+        true -> {:ok, compact(%{"tz" => tz, "lang" => lang})}
+      end
+    end
   end
 
   defp opt_string(b, k) do
@@ -239,29 +247,32 @@ defmodule LlmOs.SetupApi do
 
   defp compact(m), do: for({k, v} <- m, v != nil, into: %{}, do: {k, v})
 
-  defp public(nil, _tz), do: nil
+  defp public(nil), do: nil
 
-  defp public(%{} = c, tz) do
-    c |> Map.take(["backend", "upstream", "model", "lang"]) |> then(&if(tz, do: Map.put(&1, "tz", tz), else: &1))
+  defp public(%{} = c) do
+    c
+    |> Map.take(["backend", "upstream", "model"])
+    |> Map.merge(compact(%{"tz" => Setup.tz(), "lang" => Setup.lang()}))
   end
 
-  # When the command line chose the backend and only a time zone is saved,
-  # `current` is the backend running now with that zone, so a screen sees the
-  # zone after a reboot; otherwise the saved choice (null when none).
+  # When the command line chose the backend and only a time zone or a language
+  # is saved, `current` is the backend running now with them, so a screen
+  # sees them after a reboot; otherwise the saved choice (null when none).
   defp current_for_get do
-    case {Setup.current(), Setup.tz()} do
-      {nil, tz} when is_binary(tz) -> if Setup.cmdline_configured?(), do: in_effect(tz)
-      {c, tz} -> public(c, tz)
-    end
+    if Setup.cmdline_configured?() and (Setup.tz() || Setup.lang()),
+      do: in_effect(),
+      else: public(Setup.current())
   end
 
-  # The answer to the tz-only form: the saved choice, or, when the command
-  # line chose the backend and nothing is saved, the backend running now
-  # (`SetupCurrent` needs one; a bad llmos.backend= counts as gateway, as in
-  # the router).
-  defp in_effect(tz) do
-    public(Setup.current(), tz) ||
-      %{"backend" => if(LlmOs.Upstream.backend() == :builtin, do: "builtin", else: "gateway"), "tz" => tz}
+  # The answer to the form without a backend: the saved choice, or, when the
+  # command line chose the backend and nothing is saved, the backend running
+  # now (`SetupCurrent` needs one; a bad llmos.backend= counts as gateway, as
+  # in the router).
+  defp in_effect do
+    public(
+      Setup.current() ||
+        %{"backend" => if(LlmOs.Upstream.backend() == :builtin, do: "builtin", else: "gateway")}
+    )
   end
 
   defp has_api_key?(p) when is_binary(p) do

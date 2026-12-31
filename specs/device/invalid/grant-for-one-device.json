@@ -1,0 +1,6 @@
+{
+  "app": "hello",
+  "permission": "audio.input",
+  "granted": true,
+  "device": "mic-1"
+}

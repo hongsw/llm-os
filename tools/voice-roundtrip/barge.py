@@ -372,6 +372,7 @@ def main():
     ap.add_argument("--configs", default="0.5b,gateway")
     ap.add_argument("--per-cell", type=int, default=10)
     ap.add_argument("--blocks", type=int, default=2)
+    ap.add_argument("--block", type=int, help="run only this one of the blocks (0 is the first), to take turns with another image")
     ap.add_argument("--baseline", type=int, default=3, help="usual next turns per prompt length, per block")
     ap.add_argument("--limit", type=int, default=0, help="only this many events per block (a smoke test)")
     o = ap.parse_args()
@@ -407,7 +408,7 @@ def main():
     evs = plan(o.per_cell)
     configs = o.configs.split(",")
     follows = [r["sentence"] for r in asks]
-    for blk in range(o.blocks):
+    for blk in range(o.blocks) if o.block is None else [o.block]:
         part = evs[blk::o.blocks][:o.limit or None]
         order = configs[blk % len(configs):] + configs[:blk % len(configs)]
         for config in order:

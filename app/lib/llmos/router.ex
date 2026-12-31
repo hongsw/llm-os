@@ -19,8 +19,15 @@ defmodule LlmOs.Router do
       POST /v1/llmos/setup         change it; admin token (not on the local
                                    socket, unless a new address or key)
       GET  /v1/llmos/apps          the apps on this machine (LlmOs.Apps)
-      POST /v1/llmos/apps/:id/open show an app's screen (local only)
-      POST /v1/llmos/screen/home   back to the home screen (local only)
+      POST /v1/llmos/apps/:id/open show an app's screen (home screen only)
+      POST /v1/llmos/screen/home   back to the home screen (the same)
+      GET  /v1/llmos/devices       microphones and speakers (LlmOs.Devices)
+      GET  /v1/llmos/devices/events  their changes, as they happen
+      GET  /v1/llmos/devices/grants  which app may use which kind
+      POST /v1/llmos/devices/grants  allow it (admin token, local too) or take it back
+      GET  /v1/llmos/devices/:id/stream  listen (an app's token, local only)
+      POST /v1/llmos/devices/:id/stream  speak (the same)
+      POST /v1/llmos/devices/:id/stop    stop its use now
       *    /apps/:id/...           served by that app (LlmOs.Apps.Mount)
 
   Chat replies follow the language the person writes in (`LlmOs.Lang`): the
@@ -60,6 +67,7 @@ defmodule LlmOs.Router do
 
   plug(:match)
   plug(:api_key)
+  plug(:own_pages)
   plug(:dispatch)
 
   get "/" do
@@ -68,6 +76,35 @@ defmodule LlmOs.Router do
 
   get "/healthz" do
     send_resp(conn, 200, "ok\n")
+  end
+
+  get "/v1/llmos/knowledge/sources/:id" do
+    LlmOs.KnowledgeRead.get(conn, id, :source)
+  end
+  get "/v1/llmos/knowledge/wiki/:id" do
+    LlmOs.KnowledgeRead.get(conn, id, :wiki)
+  end
+  post "/v1/llmos/knowledge/graph/query" do
+    LlmOs.KnowledgeRead.graph(conn)
+  end
+  put "/v1/llmos/knowledge/sources/:id" do
+    error(conn, 403, "Knowledge writes require approved authority and audit support", "approval_required", "approval_required")
+  end
+  delete "/v1/llmos/knowledge/sources/:id" do
+    error(conn, 403, "Knowledge writes require approved authority and audit support", "approval_required", "approval_required")
+  end
+
+  post "/v1/embeddings" do
+    LlmOs.Providers.Api.handle(conn, "embed")
+  end
+  post "/v1/rerank" do
+    LlmOs.Providers.Api.handle(conn, "rerank")
+  end
+  post "/v1/llmos/speech/transcribe" do
+    LlmOs.Providers.Api.handle(conn, "stt")
+  end
+  post "/v1/llmos/speech/synthesize" do
+    LlmOs.Providers.Api.handle(conn, "tts")
   end
 
   get "/v1/models" do
@@ -244,11 +281,12 @@ defmodule LlmOs.Router do
     json(conn, 200, %{object: "list", data: LlmOs.Apps.list()})
   end
 
-  # Switching the screen is for what runs on the machine (the home screen, an
-  # app's screen), not for the network.
+  # Switching the screen is for the home screen, not for the network or an
+  # app. An app's screen goes back by ending.
   post "/v1/llmos/apps/:id/open" do
     with true <- local?(conn) || :forbidden,
          %{screen: %{}} = app <- LlmOs.Apps.get(id) || :not_found,
+         :ok <- if(app.state == :running, do: :ok, else: {:error, "the app is #{app.state}"}),
          :ok <- LlmOs.Display.open(app) do
       json(conn, 200, %{ok: true, screen: id})
     else
@@ -256,7 +294,7 @@ defmodule LlmOs.Router do
         error(
           conn,
           403,
-          "only the machine's own screens may switch the screen",
+          "only the machine's own home screen may switch the screen",
           "permission_error"
         )
 
@@ -280,13 +318,42 @@ defmodule LlmOs.Router do
         error(
           conn,
           403,
-          "only the machine's own screens may switch the screen",
+          "only the machine's own home screen may switch the screen",
           "permission_error"
         )
 
       {:error, why} ->
         error(conn, 409, "cannot show the home screen: #{why}", "screen_unavailable")
     end
+  end
+
+  get "/v1/llmos/devices" do
+    LlmOs.Devices.Http.list(conn)
+  end
+
+  get "/v1/llmos/devices/events" do
+    LlmOs.Devices.Http.events(conn)
+  end
+
+  get "/v1/llmos/devices/grants" do
+    LlmOs.Devices.Http.grants(conn)
+  end
+
+  # Allowing needs the admin token on the local listeners too: apps are there.
+  post "/v1/llmos/devices/grants" do
+    LlmOs.Devices.Http.set_grant(conn, fn -> admin_ok(conn, "devices", nil) end)
+  end
+
+  get "/v1/llmos/devices/:id/stream" do
+    LlmOs.Devices.Http.listen(conn, id)
+  end
+
+  post "/v1/llmos/devices/:id/stream" do
+    LlmOs.Devices.Http.speak(conn, id)
+  end
+
+  post "/v1/llmos/devices/:id/stop" do
+    LlmOs.Devices.Http.stop(conn, id)
   end
 
   match "/apps/:id/*_rest" do
@@ -298,32 +365,21 @@ defmodule LlmOs.Router do
          {:ok, %{} = req} <- decode(body) do
       # The reply follows the person's language (LlmOs.Lang, docs/UX.md).
       {messages, lang} = language_hint(req)
-      req = if is_list(messages), do: Map.put(req, "messages", messages), else: req
-      req = LlmOs.Control.fill(req)
       conn = put_resp_header(conn, "x-llmos-lang", lang)
-      task = task_id(req)
-      # llmos-pressure: the turn kind is read before `llmos` is taken off.
-      conn = put_private(conn, :llmos_turn_kind, turn_kind(req))
 
-      case if(task, do: LlmOs.Task.begin_chat(task), else: :ok) do
+      case readable(req) do
         :ok ->
-          if not gateway?() and LlmOs.Pressure.refuse_new_sessions?() and
-               LlmOs.Pressure.new_session?(req) do
-            memory_pressure(conn)
-          else
-            req = req |> restrict_tools(task) |> Map.delete("llmos")
-            conn = put_private(conn, :llmos_task, task)
-            if gateway?(), do: LlmOs.Gateway.chat(conn, req), else: builtin_chat(conn, req)
-          end
+          {conn, messages} = if gateway?(), do: {conn, messages}, else: unread(conn, messages)
+          req = if is_list(messages), do: Map.put(req, "messages", messages), else: req
+          chat_request(conn, LlmOs.Control.fill(req))
 
-        {:error, 404, msg} ->
-          error(conn, 404, msg, "not_found")
+        {:error, msg} ->
+          error(conn, 400, msg, "invalid_request_error")
 
-        {:error, 503, msg} ->
-          error(conn, 503, msg, "persistence_degraded")
-
-        {:error, status, msg} ->
-          error(conn, status, msg, "task_state")
+        {:error, msg, param, code} ->
+          json(conn, 400, %{
+            error: %{message: msg, type: "invalid_request_error", param: param, code: code}
+          })
       end
     else
       {:ok, _not_a_map} ->
@@ -336,6 +392,65 @@ defmodule LlmOs.Router do
 
   match _ do
     error(conn, 404, "no such route", "not_found")
+  end
+
+  # The built-in engine reads text only. Before everything else about the
+  # request: no task round starts for one that can never be answered, and
+  # "try again later" (503) would be the wrong answer to it.
+  defp readable(req),
+    do: if(gateway?(), do: :ok, else: LlmOs.ContentParts.check(req["messages"]))
+
+  # What the model reads of parts it cannot read, and of the machine's line
+  # about them in earlier answers. The kinds are kept for this answer's line.
+  defp unread(conn, messages) do
+    conn = put_private(conn, :llmos_unread, LlmOs.ContentParts.kinds(messages))
+    {conn, messages |> LlmOs.ContentParts.unline() |> LlmOs.ContentParts.note()}
+  end
+
+  # The `llmos` field about them, with the line only when the answer gets one.
+  defp unread_field(conn, line? \\ false) do
+    case conn.private[:llmos_unread] || [] do
+      [] ->
+        %{}
+
+      kinds when line? ->
+        lang = conn |> get_resp_header("x-llmos-lang") |> List.first() || "en"
+        %{"unread_parts" => %{"kinds" => kinds, "line" => LlmOs.ContentParts.line(kinds, lang)}}
+
+      kinds ->
+        %{"unread_parts" => %{"kinds" => kinds}}
+    end
+  end
+
+  # What the machine adds to the answer's text, "" if nothing.
+  defp unread_text(%{"unread_parts" => %{"line" => line}}), do: LlmOs.ContentParts.gap() <> line
+  defp unread_text(_), do: ""
+
+  defp chat_request(conn, req) do
+    task = task_id(req)
+    # llmos-pressure: the turn kind is read before `llmos` is taken off.
+    conn = put_private(conn, :llmos_turn_kind, turn_kind(req))
+
+    case if(task, do: LlmOs.Task.begin_chat(task), else: :ok) do
+      :ok ->
+        if not gateway?() and LlmOs.Pressure.refuse_new_sessions?() and
+             LlmOs.Pressure.new_session?(req) do
+          memory_pressure(conn)
+        else
+          req = req |> restrict_tools(task) |> Map.delete("llmos")
+          conn = put_private(conn, :llmos_task, task)
+          if gateway?(), do: LlmOs.Gateway.chat(conn, req), else: builtin_chat(conn, req)
+        end
+
+      {:error, 404, msg} ->
+        error(conn, 404, msg, "not_found")
+
+      {:error, 503, msg} ->
+        error(conn, 503, msg, "persistence_degraded")
+
+      {:error, status, msg} ->
+        error(conn, status, msg, "task_state")
+    end
   end
 
   # At `critical` a chat request that would start a new conversation is
@@ -394,7 +509,10 @@ defmodule LlmOs.Router do
   # engine keeps its default system prompt in front of it; an upstream gets
   # the hint alone, as its own default is not ours to know.
   defp language_hint(req) do
-    {messages, lang} = language_hint_only(req)
+    {messages, _} = language_hint_only(req)
+    # What the answer's header says: a conversation that shows no language
+    # keeps the one chosen for the screens (docs/language.ko.md 4절).
+    lang = LlmOs.Lang.of_messages(req["messages"], LlmOs.Setup.lang())
     base = if gateway?(), do: "", else: LlmOs.ChatTemplate.default_system() <> " "
     {LlmOs.Lang.apply_time(req["messages"], messages, base), lang}
   end
@@ -432,6 +550,8 @@ defmodule LlmOs.Router do
   end
 
   defp builtin_chat(conn, req) do
+    LlmOs.Disconnect.track(conn)
+
     with {:ok, mode} <- tool_mode(req),
          {:ok, prompt} <- LlmOs.ChatTemplate.render(req["messages"], mode_tools(mode)),
          {:ok, opts} <- gen_opts(req) do
@@ -484,7 +604,7 @@ defmodule LlmOs.Router do
       with {:ok, prompt} <- LlmOs.ChatTemplate.render(messages, tools) do
         case LlmOs.Engine.generate(prompt, opts) do
           {:ok, ref, _queue} ->
-            case collect(ref, []) do
+            case collect(ref) do
               {:ok, text, reason, stats} ->
                 {content, calls} = LlmOs.ChatTemplate.parse_tool_calls(text)
 
@@ -533,6 +653,7 @@ defmodule LlmOs.Router do
         view = task && finish_turn(conn, task, derived?, result)
         {result, extra} = check_claims(req, result, lang, if(derived?, do: view))
         extra = if view, do: Map.put(extra, "task", brief(view)), else: extra
+        {result, extra} = add_unread(conn, result, extra)
         reply.(conn, req, result, extra)
 
       {:approval, parked} ->
@@ -554,6 +675,14 @@ defmodule LlmOs.Router do
           _ ->
             park(conn, req, parked, reply, task_now)
         end
+
+      # A change call nobody asked for: the machine answers, with the values
+      # it has, instead of a model that would say it changed them.
+      {:refused, result, note} ->
+        lang = conn |> get_resp_header("x-llmos-lang") |> List.first() || "en"
+        text = settings_note(LlmOs.Lang.strings(lang), note, LlmOs.Control.effective())
+        result = put_in(result.message["content"], text)
+        tool_outcome(conn, req, {:ok, result}, reply)
 
       {:error, status, msg, type} ->
         error(conn, status, msg, type)
@@ -592,6 +721,7 @@ defmodule LlmOs.Router do
         req: req,
         reply: reply,
         lang: lang,
+        unread: conn.private[:llmos_unread],
         task: task,
         derived: derived?,
         reads: reads(LlmOs.ToolLoop.executed(parked)),
@@ -635,6 +765,7 @@ defmodule LlmOs.Router do
         }
       }
       |> then(&if(task, do: Map.put(&1, "task", brief(LlmOs.Task.view_of(task))), else: &1))
+      |> Map.merge(unread_field(conn))
     )
   end
 
@@ -749,6 +880,21 @@ defmodule LlmOs.Router do
     end
   end
 
+  # The machine's line that an earlier part was not read, last in the answer:
+  # only after text of the model that ends the turn (not next to `tool_calls`
+  # for the client, not after the machine's own words).
+  defp add_unread(conn, result, extra) do
+    text = result.message["content"]
+
+    line? =
+      Map.get(result, :by) != :machine and result.finish_reason in ["stop", "length"] and
+        is_binary(text) and text != ""
+
+    field = unread_field(conn, line?)
+    result = if line?, do: put_in(result.message["content"], text <> unread_text(field)), else: result
+    {result, Map.merge(extra, field)}
+  end
+
   defp offers_change_tool?(req) do
     case LlmOs.Tools.split(req["tools"]) do
       {:ok, builtin, _} -> Enum.any?(builtin, &LlmOs.Tools.changes_state?/1)
@@ -758,16 +904,17 @@ defmodule LlmOs.Router do
 
   defp note(lang, seqs, cur) do
     t = LlmOs.Lang.strings(lang)
+    done = if seqs == [], do: t["none"], else: Enum.map_join(seqs, ", ", &"##{&1}")
+    t |> settings_note("claim_unverified", cur) |> String.replace("{done}", done)
+  end
 
+  defp settings_note(t, key, cur) do
     show = fn
       nil -> t["upstream_default"]
       v -> to_string(v)
     end
 
-    done = if seqs == [], do: t["none"], else: Enum.map_join(seqs, ", ", &"##{&1}")
-
-    t["claim_unverified"]
-    |> String.replace("{done}", done)
+    t[key]
     |> String.replace("{t}", show.(cur["temperature"]))
     |> String.replace("{m}", show.(cur["max_tokens"]))
   end
@@ -777,10 +924,14 @@ defmodule LlmOs.Router do
   defp decision(_), do: {:error, "decision must be \"approve\" or \"deny\""}
 
   # A wrong or missing token leaves the change parked: the administrator can
-  # still approve it. Denying needs no token: it changes nothing.
+  # still approve it. Denying needs no token: it changes nothing. An app
+  # on this machine decides neither (docs/security-layers.ko.md 3.3).
   defp decide(conn, id, decision) do
+    # After an approval the tool loop goes on here, for this client.
+    LlmOs.Disconnect.track(conn)
+
     with {:ok, _} <- peek(id),
-         {:ok, admin} <- if(decision == :approve, do: admin_ok(conn, "approve", id), else: {:ok, nil}),
+         {:ok, admin} <- if(decision == :approve or LlmOs.Apps.Access.app(conn), do: admin_ok(conn, "approve", id), else: {:ok, nil}),
          {:ok, entry} <- take(id) do
       # The answer to an approval is JSON even if the question was streamed,
       # in the language of the question.
@@ -792,6 +943,7 @@ defmodule LlmOs.Router do
 
       conn =
         conn
+        |> put_private(:llmos_unread, entry[:unread])
         |> put_private(:llmos_task, task)
         |> put_private(:llmos_task_derived, entry[:derived] == true)
         |> put_private(:llmos_reads, entry[:reads] || 0)
@@ -976,8 +1128,10 @@ defmodule LlmOs.Router do
   end
 
   defp complete(conn, ref, base) do
-    case collect(ref, []) do
+    case collect(ref) do
       {:ok, text, reason, stats} ->
+        unread = unread_field(conn, text != "")
+
         json(
           conn,
           200,
@@ -986,12 +1140,12 @@ defmodule LlmOs.Router do
             choices: [
               %{
                 index: 0,
-                message: %{role: "assistant", content: text},
+                message: %{role: "assistant", content: text <> unread_text(unread)},
                 finish_reason: finish(reason)
               }
             ],
             usage: usage(stats),
-            llmos: stats
+            llmos: Map.merge(stats, unread)
           })
         )
 
@@ -1000,16 +1154,29 @@ defmodule LlmOs.Router do
     end
   end
 
-  defp collect(ref, acc) do
+  defp collect(ref) do
+    sock = LlmOs.Disconnect.listen()
+    result = collect(ref, sock, [])
+    LlmOs.Disconnect.release(sock)
+    result
+  end
+
+  defp collect(ref, sock, acc) do
     receive do
       {:llmos, ^ref, {:token, t}} ->
-        collect(ref, [t | acc])
+        collect(ref, sock, [t | acc])
 
       {:llmos, ^ref, {:done, reason, stats}} ->
         {:ok, acc |> Enum.reverse() |> IO.iodata_to_binary(), reason, stats}
 
       {:llmos, ^ref, {:error, msg}} ->
         {:error, msg}
+
+      # Nobody reads this error: it ends the request, or the tool loop.
+      {:tcp_closed, ^sock} ->
+        LlmOs.Disconnect.gone(sock)
+        LlmOs.Engine.cancel(ref)
+        {:error, "the client closed the connection"}
     after
       @idle_timeout ->
         LlmOs.Engine.cancel(ref)
@@ -1033,30 +1200,38 @@ defmodule LlmOs.Router do
              %{index: 0, delta: %{role: "assistant", content: ""}, finish_reason: nil}
            ])
          ) do
-      {:ok, conn} -> stream_loop(conn, ref, chunk0, include_usage?)
-      {:error, _} -> abandon(conn, ref)
+      {:ok, conn} ->
+        sock = LlmOs.Disconnect.listen()
+        conn = stream_loop(conn, ref, sock, chunk0, include_usage?, false)
+        LlmOs.Disconnect.release(sock)
+        conn
+
+      {:error, _} ->
+        abandon(conn, ref)
     end
   end
 
-  defp stream_loop(conn, ref, chunk0, include_usage?) do
+  # `text?`: the model has said something, so the machine may add its line.
+  defp stream_loop(conn, ref, sock, chunk0, include_usage?, text?) do
     receive do
       {:llmos, ^ref, {:token, t}} ->
-        case sse(
-               conn,
-               Map.put(chunk0, :choices, [%{index: 0, delta: %{content: t}, finish_reason: nil}])
-             ) do
-          {:ok, conn} -> stream_loop(conn, ref, chunk0, include_usage?)
+        case content(conn, chunk0, t) do
+          {:ok, conn} -> stream_loop(conn, ref, sock, chunk0, include_usage?, text? or t != "")
           {:error, _} -> abandon(conn, ref)
         end
 
       {:llmos, ^ref, {:done, reason, stats}} ->
+        unread = unread_field(conn, text?)
+        line = unread_text(unread)
+
         last =
           Map.merge(chunk0, %{
             choices: [%{index: 0, delta: %{}, finish_reason: finish(reason)}],
-            llmos: stats
+            llmos: Map.merge(stats, unread)
           })
 
-        with {:ok, conn} <- sse(conn, last),
+        with {:ok, conn} <- if(line == "", do: {:ok, conn}, else: content(conn, chunk0, line)),
+             {:ok, conn} <- sse(conn, last),
              {:ok, conn} <- maybe_usage(conn, chunk0, stats, include_usage?),
              {:ok, conn} <- Plug.Conn.chunk(conn, "data: [DONE]\n\n") do
           conn
@@ -1065,12 +1240,23 @@ defmodule LlmOs.Router do
         end
 
       {:llmos, ^ref, {:error, msg}} ->
-        _ = sse(conn, %{error: %{message: msg, type: "server_error"}})
-        conn
+        case sse(conn, %{error: %{message: msg, type: "server_error"}}) do
+          {:ok, conn} -> conn
+          {:error, _} -> conn
+        end
+
+      # While the request is queued or its prompt is processed there is no
+      # write that could fail.
+      {:tcp_closed, ^sock} ->
+        LlmOs.Disconnect.gone(sock)
+        abandon(conn, ref)
     after
       @idle_timeout -> abandon(conn, ref)
     end
   end
+
+  defp content(conn, chunk0, text),
+    do: sse(conn, Map.put(chunk0, :choices, [%{index: 0, delta: %{content: text}, finish_reason: nil}]))
 
   defp maybe_usage(conn, _chunk0, _stats, false), do: {:ok, conn}
 
@@ -1087,9 +1273,12 @@ defmodule LlmOs.Router do
 
   # ---------------------------------------------------------------- helpers
 
-  # Which key, and whether there is one: LlmOs.ApiKey. The image ships without
-  # any, so local QEMU use remains open by default.
-  # The screen's Unix socket (LlmOs.Display.Local) is not the network.
+  # Which key, and whether there is one: LlmOs.ApiKey. A machine that
+  # was given none makes its own; llmos.api_key_auto=0 leaves it open.
+  # The local listeners are not the network: who asks there is known by its
+  # own token (LlmOs.Display.Local). `llmos_local` alone is the machine itself
+  # (LlmOs.Task.Judge).
+  defp api_key(%{private: %{llmos_caller: _}} = conn, _opts), do: conn
   defp api_key(%{private: %{llmos_local: true}} = conn, _opts), do: conn
 
   defp api_key(conn, _opts) do
@@ -1122,6 +1311,41 @@ defmodule LlmOs.Router do
       :open ->
         conn
     end
+  end
+
+  # On a machine without a key, a page of another site open in somebody's
+  # browser is no reason to act. With a key it cannot send the key, so
+  # nothing is looked at: behind a proxy the Host is not always the page's.
+  # Programs that are not browsers send neither header.
+  # Only the network port: who asks on the local listeners has shown a token.
+  defp own_pages(%{private: %{llmos_caller: _}} = conn, _opts), do: conn
+  defp own_pages(%{private: %{llmos_local: true}} = conn, _opts), do: conn
+  defp own_pages(%{method: m} = conn, _opts) when m in ["GET", "HEAD", "OPTIONS"], do: conn
+
+  defp own_pages(%{request_path: "/v1/" <> _} = conn, _opts) do
+    if LlmOs.ApiKey.required() == :open and other_site?(conn) do
+      conn
+      |> error(403, "requests from the pages of other sites are not taken", "permission_error", "cross_origin")
+      |> halt()
+    else
+      conn
+    end
+  end
+
+  defp own_pages(conn, _opts), do: conn
+
+  # Browsers send Sec-Fetch-Site only over HTTPS and to localhost.
+  defp other_site?(conn) do
+    case {get_req_header(conn, "sec-fetch-site"), get_req_header(conn, "origin")} do
+      {[site], _} -> site not in ["same-origin", "none"]
+      {_, []} -> false
+      {_, [origin]} -> String.downcase(origin) not in own_origins(conn)
+      _ -> true
+    end
+  end
+
+  defp own_origins(conn) do
+    for host <- get_req_header(conn, "host"), scheme <- ["http://", "https://"], do: scheme <> String.downcase(host)
   end
 
   defp local?(conn), do: conn.private[:llmos_local] == true

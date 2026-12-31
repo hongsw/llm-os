@@ -112,7 +112,7 @@ FIRMWARE=uefi scripts/usb-boot-test.py build/usb/llmos-usb.iso 3
 FIRMWARE=bios scripts/usb-boot-test.py build/usb/llmos-usb.iso 1
 ```
 
-키를 주지 않고 만들면 기계가 부팅 때 키를 만들어 화면에만 보여 준다. 화면이 없는 기계는 `API_KEY=`를 꼭 준다. 고르는 법은 [first-boot-key](first-boot-key.ko.md) 13절, 실물에서 볼 순서는 [first-boot-key-pc-check](first-boot-key-pc-check.ko.md)에 있다.
+키를 주지 않고 만들면 기계가 부팅 때 키를 만들어 화면에만 보여 준다. 화면이 없는 기계는 `API_KEY=`를 꼭 준다. 고르는 법은 [first-boot-key](first-boot-key.ko.md) 14절, 실물에서 볼 순서는 [first-boot-key-pc-check](first-boot-key-pc-check.ko.md)에 있다.
 
 ### QEMU 확인 결과 (2026-12-18, **확인**)
 

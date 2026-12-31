@@ -92,19 +92,30 @@ Flutter 화면은 **다른 모든 클라이언트와 같은 HTTP API의 클라�
 | 상태(누가 답하나, 모델 준비 여부) | `GET /v1/llmos/status` → `engine.status`(`loading`/`ready`/`error`), `engine.model.name`, `engine.model.engine`(`gateway`면 외부 API), `engine.model.upstream` | 기존 |
 | 대화 | `POST /v1/chat/completions` `{"messages": [...], "stream": true}` → SSE `data: {choices[0].delta.content}` … `data: [DONE]`, 응답 헤더 `x-llmos-lang` | 기존 |
 | 중지 | 연결을 닫는다. 서버가 생성을 멈춘다(`LlmOs.Engine.cancel`) | 기존 |
-| 백엔드 선택 읽기 | `GET /v1/llmos/setup` → `{"needed", "configured_by": "cmdline"\|"saved"\|null, "current": {"backend","upstream","model","lang","tz"}, "has_api_key", "models": [...], "timezones": [...]}`. API 키는 돌려주지 않는다. 시간대(`tz`, `timezones`)는 [timezone](timezone.ko.md) | 이 PR. item 602 워커와 맞춘 모양 |
+| 백엔드 선택 읽기 | `GET /v1/llmos/setup` → `{"needed", "configured_by": "cmdline"\|"saved"\|null, "current": {"backend","upstream","model","lang","tz"}, "has_api_key", "models": [...], "timezones": [...], "lang"}`. API 키는 돌려주지 않는다. 시간대(`tz`, `timezones`)는 [timezone](timezone.ko.md), 첫 화면의 언어(`lang`)는 [language](language.ko.md) | 이 PR. item 602 워커와 맞춘 모양 |
 | 백엔드 선택 저장·전환 | `POST /v1/llmos/setup` `{"backend": "builtin", "model"?}` 또는 `{"backend": "gateway", "upstream", "model"?, "api_key"?, "lang"?}` → 200 `{"saved", "applies": "now", "current"}`. 400 잘못된 값(또는 데이터 볼륨 없이 `api_key`), 403 네트워크에서, 또는 로컬이라도 새 주소나 키를 admin token 없이, 503 감사 줄을 못 씀, 409 커널 명령줄이 정함 | 이 PR. `LlmOs.Setup.change/3`과 `LlmOs.Application.apply_backend/0`을 그대로 쓴다. 콘솔 첫 화면과 같은 `setup.json`이라 한쪽에서 고른 것이 다른 쪽과 다음 부팅에 그대로 보인다 |
 
 연결 방법은 **Unix 소켓 `/tmp/llmos.sock`**이다. `127.0.0.1:8080`이 아닌 이유:
 
 - Asterinas는 `0.0.0.0` 바인드를 인터페이스 하나(마지막에 등록된 것, NIC가 있으면 NIC)에만 붙인다(업스트림 패치 `0001`과 `kernel/core/src/net/socket/ip/common.rs`의 FIXME). 그래서 같은 기계 안에서 `127.0.0.1:8080`으로 연결하면 **거부(ECONNREFUSED)**되고, NIC 주소(`10.0.2.15:8080`)로는 된다. 게스트 안에서 정적 C 프로그램으로 확인했다.
 - NIC가 없는 실기(N100 베어메탈 등)에서도 Unix 소켓은 같다.
-- 이 소켓은 이미지 안의 프로세스만 닿으므로 네트워크 포트용 `llmos.api_key`를 적용하지 않는다(`LlmOs.Display.Local`). 같은 이유로 소켓에서 온 `POST /v1/llmos/setup`은 내장 엔진으로 돌아가기, 저장된 주소 그대로, 모델·언어·시간대만 바꾸기를 토큰 없이 허가한다. 새 게이트웨이 주소나 키는 로컬에서도 토큰이 있어야 한다([setup-approval](setup-approval.ko.md)). 네트워크에서 온 것은 admin token(`x-llmos-admin-token`, 도구 변경 승인과 같은 것)이 있어야 한다. item 602 워커와는 처음에 "`llmos.api_key`가 있으면 허가"로 정했는데, API 키는 채팅 클라이언트와 공유되므로 rebase 뒤 main에 들어온 admin token으로 바꿨다. 테스트: `app/test/display_test.exs`, `app/test/setup_api_test.exs`.
+- 이 소켓은 이미지 안의 프로세스만 닿으므로 네트워크 포트용 `llmos.api_key`를 적용하지 않는다(`LlmOs.Display.Local`). 대신 `LlmOs.Display`가 화면을 띄울 때 환경 변수로 준 `LLMOS_APP_TOKEN`을 요청마다 보낸다. 없으면 401이다. 홈 화면의 토큰으로 온 `POST /v1/llmos/setup`은 내장 엔진으로 돌아가기, 저장된 주소 그대로, 모델·언어·시간대만 바꾸기를 토큰 없이 허가한다. 새 게이트웨이 주소나 키는 로컬에서도 토큰이 있어야 한다([setup-approval](setup-approval.ko.md)). 네트워크에서 온 것은 admin token(`x-llmos-admin-token`, 도구 변경 승인과 같은 것)이 있어야 한다. item 602 워커와는 처음에 "`llmos.api_key`가 있으면 허가"로 정했는데, API 키는 채팅 클라이언트와 공유되므로 rebase 뒤 main에 들어온 admin token으로 바꿨다. 테스트: `app/test/display_test.exs`, `app/test/setup_api_test.exs`.
 - 첫 화면에서 고르는 것은 내장 모델과 게이트웨이 둘이다. 게이트웨이 주소와 키는 아직 Flutter 화면에서 입력하지 않는다. 저장된 주소가 없으면 화면이 "콘솔의 `/setup`에서 한 번 입력하라"고 알리고 지금 백엔드로 대화를 시작한다.
 
 키 메시지(`llmos/key` 채널, UTF-8 문자열): `c:<문자>`(시프트 반영된 글자), `k:<이름>`(`Enter`, `Backspace`, `Delete`, 방향키, `Home`, `End`, `PageUp`, `PageDown`, `Escape`, `Tab`, `HanEng`, `Ctrl+<글자>`). 임베더의 표준 입력으로 같은 형식의 줄을 넣어도 된다(`LlmOs.Display.key/1`).
 
-기계가 스스로 만든 API 키(`llmos.api_key_auto=1`, [first-boot-key](first-boot-key.ko.md) 4절)만은 HTTP가 아니라 표준입출력으로 오간다. 소켓은 앱도 읽을 수 있기 때문이다. BEAM이 홈 화면에 `a:<키> disk|memory`(만들 수 없었으면 `a:`)를 보내고, 채팅에 `/key`나 `/key new`를 치면 화면이 `llmos-req:key`, `llmos-req:key new`를 출력한다. BEAM이 6초 안에 답하지 않으면 화면은 보여 줄 키가 없거나 바뀌지 않았다고 알린다. `a:` 줄은 출력하지 않는다. 출력하면 직렬 로그에 남는다.
+기계가 스스로 만든 API 키( [first-boot-key](first-boot-key.ko.md) 4절)만은 HTTP가 아니라 표준입출력으로 오간다. 소켓은 앱도 읽을 수 있기 때문이다. BEAM이 홈 화면에 `a:<키> disk|memory`(만들 수 없었으면 `a:`)를 보내고, 채팅에 `/key`나 `/key new`를 치면 화면이 `llmos-req:key`, `llmos-req:key new`를 출력한다. BEAM이 6초 안에 답하지 않으면 화면은 보여 줄 키가 없거나 바뀌지 않았다고 알린다. `a:` 줄은 출력하지 않는다. 출력하면 직렬 로그에 남는다.
+
+### 채팅의 명령
+
+Flutter 채팅의 명령은 `/key`와 `/key new`뿐이다. 첫 낱말이 `/`와 영문자만으로 된 줄인데 이 둘이 아니면(`/kye`, `/key old`, 콘솔에만 있는 `/setup`) **보내지 않는다.** 잘못 친 명령이 모델이나 외부 API로 나가지 않게 하려는 것이다.
+
+- 입력 줄 위에 화면 언어로 안내한다. 쓸 수 있는 명령과, 그래도 보내는 방법을 적는다. 친 줄은 그대로 남아 고칠 수 있다. Enter를 다시 쳐도 나가지 않는다.
+- 안내는 화면에만 있고 대화 기록에 들어가지 않는다. 다음 줄을 보내거나, 명령이 통하거나, 첫 화면으로 나가면 사라진다.
+- 첫 낱말에 `/`가 더 있거나 다른 글자가 섞이면(`/etc/hosts가 뭐야`, `/usr가 뭐야`, `/usr/`) 보통 메시지다. `/` 하나만 친 줄도 그렇다.
+- `/usr` 한 낱말이나 `/usr is what?`를 묻고 싶으면 **앞에 말을 붙인다**(`what is /usr`). 앞의 빈칸은 두 화면 모두 무시하므로 쓸 수 없다.
+- 텍스트 콘솔은 더 넓게 막는다. `/`로 시작하는 줄은 모두 명령으로 보고, 모르는 것이면 도움말을 보여 준다. `/etc/hosts가 뭐야`도 거기서는 나가지 않는다. 앞에 말을 붙이는 방법은 두 화면에서 똑같이 통한다.
+- 브라우저의 채팅 페이지(`/`)와 HTTP API에는 명령이 없다. `/kye`도 보통 메시지다.
 
 ### 측정
 
