@@ -177,4 +177,13 @@ defmodule LlmOs.KnowledgeWriteTest do
     assert deleted["knowledge_source"]["previous_revision"] == expected
     assert {:ok, %{}} = GenServer.call(KnowledgeRead, :snapshot)
   end
+
+  test "restart refuses active sources when durable audit is degraded" do
+    assert {:ok, _} = put(nil, "Synthetic body")
+    :sys.replace_state(Store, fn state -> %{state | mode: :degraded} end)
+    supervisor = elem(ExUnit.fetch_test_supervisor(), 1)
+    Supervisor.terminate_child(supervisor, KnowledgeRead)
+    Supervisor.restart_child(supervisor, KnowledgeRead)
+    assert {:error, :index_unavailable} = GenServer.call(KnowledgeRead, :snapshot)
+  end
 end

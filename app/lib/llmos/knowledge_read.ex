@@ -35,7 +35,8 @@ defmodule LlmOs.KnowledgeRead do
       if is_binary(dir) do
         case LlmOs.KnowledgeDisk.load(dir, state.sources, LlmOs.Control.audit().entries) do
           {:ok, sources} ->
-            if map_size(sources) <= 32 and
+            if match?(%{mode: :disk, integrity: %{"audit" => "ok"}}, LlmOs.Store.status()) and
+                 map_size(sources) <= 32 and
                  Enum.all?(sources, fn {id, source} -> valid_source?(id, source) end) and
                  match?({:ok, _, _}, graph_data(sources)) do
               %{
