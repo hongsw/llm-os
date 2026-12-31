@@ -9,9 +9,12 @@ defmodule LlmOs.KnowledgeWiki do
     end
   end
 
-  def generate(:disabled, _, _), do: {:error, :index_unavailable}
+  def generate(config, id, source, max_tokens \\ 1024)
 
-  def generate({:ok, config, model}, id, source) do
+  def generate(:disabled, _, _, _), do: {:error, :index_unavailable}
+
+  def generate({:ok, config, model}, id, source, max_tokens)
+      when is_integer(max_tokens) and max_tokens in 1..4096 do
     messages = [
       %{
         role: "system",
@@ -34,7 +37,7 @@ defmodule LlmOs.KnowledgeWiki do
       JSON.encode!(%{
         model: model,
         messages: messages,
-        max_tokens: 1024,
+        max_tokens: max_tokens,
         temperature: 0,
         chat_template_kwargs: %{enable_thinking: false}
       })
