@@ -105,4 +105,76 @@ defmodule LlmOs.KnowledgeWriteTest do
     send(next, :continue)
     :sys.get_state(KnowledgeRead)
   end
+
+  test "HTTP requires separate admin authority and exposes committed revision" do
+    old = System.get_env("KERNEL_CMDLINE")
+    System.put_env("KERNEL_CMDLINE", "llmos.api_key=fixture-api llmos.admin_token=fixture-admin")
+
+    on_exit(fn ->
+      if old, do: System.put_env("KERNEL_CMDLINE", old), else: System.delete_env("KERNEL_CMDLINE")
+    end)
+
+    {:ok, socket} = :gen_tcp.listen(0, [:binary, active: false])
+    {:ok, {_, port}} = :inet.sockname(socket)
+    :gen_tcp.close(socket)
+
+    start_supervised!(
+      {Bandit, plug: LlmOs.Router, port: port, ip: {127, 0, 0, 1}, startup_log: false}
+    )
+
+    {:ok, _} = Application.ensure_all_started(:inets)
+    url = String.to_charlist("http://127.0.0.1:#{port}/v1/llmos/knowledge/sources/source")
+    body = JSON.encode!(%{title: "합성", text: "Synthetic original", expected_revision: nil})
+    api = [{~c"authorization", ~c"Bearer fixture-api"}]
+
+    assert {:ok, {{_, 401, _}, _, _}} =
+             :httpc.request(:put, {url, [], ~c"application/json", body}, [ssl: [cacerts: []]], [])
+
+    assert {:ok, {{_, 403, _}, _, _}} =
+             :httpc.request(
+               :put,
+               {url, api, ~c"application/json", body},
+               [ssl: [cacerts: []]],
+               []
+             )
+
+    assert {:ok, {{_, 200, _}, _, response}} =
+             :httpc.request(
+               :put,
+               {url, [{~c"x-llmos-admin-token", ~c"fixture-admin"} | api], ~c"application/json",
+                body},
+               [ssl: [cacerts: []]],
+               []
+             )
+
+    revision = JSON.decode!(to_string(response))["revision"]
+
+    assert {:ok, {{_, 200, _}, _, original}} =
+             :httpc.request(:get, {url, api}, [ssl: [cacerts: []]], [])
+
+    assert JSON.decode!(to_string(original))["revision"] == revision
+  end
+
+  test "PUT and DELETE race serializes and audit names the version actually removed" do
+    {:ok, original} = put(nil, "original")
+    writer = Task.async(fn -> put(original, "replacement") end)
+
+    deleter =
+      Task.async(fn -> KnowledgeRead.mutate("delete", "source", %{}, %{"method" => "secret"}) end)
+
+    write = Task.await(writer)
+    assert {:ok, nil} = Task.await(deleter)
+
+    deleted =
+      Control.audit().entries |> Enum.find(&(&1["knowledge_source"]["operation"] == "delete"))
+
+    expected =
+      case write do
+        {:ok, revision} -> revision
+        {:error, :revision_conflict} -> original
+      end
+
+    assert deleted["knowledge_source"]["previous_revision"] == expected
+    assert {:ok, %{}} = GenServer.call(KnowledgeRead, :snapshot)
+  end
 end
