@@ -7,14 +7,14 @@
 #       for the machine's /data/llmos/admin_keys
 #   elixir tools/admin-token.exs sign <dir>/<kid>.key <scope>[,<scope>] [--sub ID] [--ttl SECONDS]
 #       prints a token for the x-llmos-admin-token header. Scopes: approve,
-#       setup, tasks.submit, tasks.verdict. --ttl defaults to 300, at most 3600.
+#       setup, tasks.submit, tasks.verdict, devices, knowledge.write. --ttl defaults to 300, at most 3600.
 #       The kid is the key file's name without .key.
 #
 # Example:
 #   curl -H "x-llmos-admin-token: $(elixir tools/admin-token.exs sign ~/.llmos/2026-12a.key approve --sub appr_1)" ...
 
 defmodule AdminTokenTool do
-  @scopes ~w(approve setup tasks.submit tasks.verdict)
+  @scopes ~w(approve setup tasks.submit tasks.verdict devices knowledge.write)
 
   def main(["keygen", kid, dir]) do
     unless kid =~ ~r/\A[A-Za-z0-9._-]{1,32}\z/, do: die("kid must match [A-Za-z0-9._-]{1,32}")
@@ -55,8 +55,8 @@ defmodule AdminTokenTool do
       }
       |> then(fn p -> if flags[:sub], do: Map.put(p, "sub", flags[:sub]), else: p end)
 
-    if payload["sub"] && (length(scope) != 1 or hd(scope) not in ~w(approve tasks.verdict)),
-      do: die("--sub needs exactly one scope, approve or tasks.verdict")
+    if payload["sub"] && (length(scope) != 1 or hd(scope) not in ~w(approve tasks.verdict knowledge.write)),
+      do: die("--sub needs exactly one scope: approve, tasks.verdict or knowledge.write")
 
     body = "llmos1." <> b64(JSON.encode!(payload))
     IO.puts(body <> "." <> b64(:crypto.sign(:eddsa, :none, body, [priv, :ed25519])))

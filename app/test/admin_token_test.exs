@@ -320,7 +320,22 @@ defmodule LlmOs.AdminTokenTest do
     {tok, 0} =
       System.cmd("elixir", [tool, "sign", Path.join(dir, "ci1.key"), "approve", "--sub", "appr_7"])
 
+    {knowledge, 0} =
+      System.cmd("elixir", [
+        tool,
+        "sign",
+        Path.join(dir, "ci1.key"),
+        "knowledge.write",
+        "--sub",
+        "source"
+      ])
+
     c = %{keys: keys, secret: nil, mode: :both, now: System.os_time(:second)}
+    assert {:ok, _} = AdminToken.check([String.trim(knowledge)], "knowledge.write", "source", c)
+
+    assert {:error, :token_scope, _} =
+             AdminToken.check([String.trim(knowledge)], "knowledge.write", "other", c)
+
     assert {:ok, %{"kid" => "ci1"}} = AdminToken.check([String.trim(tok)], "approve", "appr_7", c)
     assert {:error, :token_scope, _} = AdminToken.check([String.trim(tok)], "setup", nil, c)
   end

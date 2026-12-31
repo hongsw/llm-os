@@ -35,13 +35,19 @@ defmodule LlmOs.KnowledgeRead do
       if is_binary(dir) do
         case LlmOs.KnowledgeDisk.load(dir, state.sources, LlmOs.Control.audit().entries) do
           {:ok, sources} ->
-            %{
-              state
-              | sources:
-                  Map.new(sources, fn {key, source} -> {key, Map.delete(source, "wiki")} end),
-                path: nil,
-                digest: nil
-            }
+            if map_size(sources) <= 32 and
+                 Enum.all?(sources, fn {id, source} -> valid_source?(id, source) end) and
+                 match?({:ok, _, _}, graph_data(sources)) do
+              %{
+                state
+                | sources:
+                    Map.new(sources, fn {key, source} -> {key, Map.delete(source, "wiki")} end),
+                  path: nil,
+                  digest: nil
+              }
+            else
+              %{state | degraded: true, sources: %{}}
+            end
 
           _ ->
             %{state | degraded: true, sources: %{}}
@@ -159,6 +165,9 @@ defmodule LlmOs.KnowledgeRead do
     send(self(), :index_next)
     {:noreply, %{s | indexing: nil}}
   end
+
+  def terminate(_, %{indexing: {pid, _}}), do: Process.exit(pid, :kill)
+  def terminate(_, _), do: :ok
 
   defp mutation_input("delete", _, nil), do: {:error, :not_found}
   defp mutation_input("delete", _, _), do: :ok

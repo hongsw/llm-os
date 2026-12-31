@@ -3,6 +3,7 @@ defmodule LlmOs.KnowledgeDisk do
   # A pending operation is never served. Recovery requires its exact audit metadata.
   def load(dir, initial, audit) do
     with :ok <- File.mkdir_p(dir),
+         :ok <- File.chmod(dir, 0o700),
          {:ok, state} <- read(Path.join(dir, "sources.json"), initial),
          {:ok, pending} <- read(Path.join(dir, "pending.json"), nil) do
       case pending do
@@ -73,7 +74,11 @@ defmodule LlmOs.KnowledgeDisk do
     tmp = path <> ".new"
 
     with {:ok, fd} <- :file.open(tmp, [:write, :binary, :raw]) do
-      result = with :ok <- :file.write(fd, JSON.encode!(data)), do: :file.sync(fd)
+      result =
+        with :ok <- File.chmod(tmp, 0o600),
+             :ok <- :file.write(fd, JSON.encode!(data)),
+             do: :file.sync(fd)
+
       :file.close(fd)
       with :ok <- result, :ok <- File.rename(tmp, path), do: sync_dir(Path.dirname(path))
     end

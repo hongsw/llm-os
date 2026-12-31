@@ -24,6 +24,7 @@ defmodule LlmOs.KnowledgeDiskTest do
 
     assert {:ok, 7} = Disk.commit(dir, source, change(), %{}, audit: audit)
     assert {:ok, ^source} = Disk.load(dir, %{}, [])
+    assert Bitwise.band(File.stat!(Path.join(dir, "sources.json")).mode, 0o777) == 0o600
   end
 
   test "crash boundaries require audit before activation", %{dir: dir} do
