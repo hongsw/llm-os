@@ -33,6 +33,8 @@ llm-os의 바깥과 맞닿는 약속(계약)과 그 원본 파일, 검사 방법
 
 ## 2. 검사 도구와 버전
 
+앱별 외부 호스트와 인증 중계의 서술형 v0 계약은 [app-host-auth-contract.ko.md](../docs/app-host-auth-contract.ko.md)에 있다. 설정 필드, 예약 HTTP 경로, 코드/세션 상태 전이와 회귀 수락표를 제안하며 기존 OpenAPI와 실행 동작은 바꾸지 않는다. 세부 결정과 구현 승인은 별도다.
+
 | 도구 | 버전 | 어디서 | 라이선스 |
 |---|---|---|---|
 | [check-jsonschema](https://github.com/python-jsonschema/check-jsonschema) | 0.40.0 (CI에서 `pip install`, 저장소에 넣지 않음) | `.github/workflows/contracts.yml` | Apache-2.0 |
