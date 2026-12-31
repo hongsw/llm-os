@@ -1798,6 +1798,20 @@ components:
                   last message ("되돌려 줘", "undo"): null when the model called
                   no tool, else the set call it made instead ({name,
                   arguments}). docs/gates/m4-tool-change.md, 되돌리기 요청.
+                  Proposed contract extension (item 754; owner approval and
+                  implementation pending): a pure affirmative immediately after
+                  one direct, unambiguous assistant question asking whether to
+                  undo the last generation-settings change may also request a
+                  revert approval card. No intervening message, quotation,
+                  reported question, unrelated question, multiple questions or
+                  alternatives, conditional affirmative, or negative qualifies.
+                  Client-supplied assistant history is not proof of a server
+                  question, prior approval, or applied change. It can request a
+                  card only; the server derives the actual revert from its own
+                  state. Existing admin authorization, stale-state checks and
+                  audit behavior remain required. No fields change. See the
+                  item 754 proposal in docs/gates/m4-tool-change.md for exclusions
+                  and the implementation validation gate.
               summary:
                 type: string
         expires_in_s:
