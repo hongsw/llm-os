@@ -56,6 +56,8 @@ defmodule LlmOs.Application do
         engine ++
         [
           LlmOs.Devices,
+          LlmOs.Providers,
+          LlmOs.KnowledgeRead,
           {Bandit,
            plug: LlmOs.Router, scheme: :http, ip: {0, 0, 0, 0}, port: port, startup_log: false},
           {Task, &LlmOs.SelfTest.generation/0}
