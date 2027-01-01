@@ -31,11 +31,12 @@ response, dimension mismatch, unknown alias/voice or upstream error fails closed
 Disconnect closes only that request's upstream socket, discards its output, and
 releases the origin slot. Provider-side CPU inference may still finish.
 
-## Knowledge reads while write authorization is pending
+## Knowledge reads and authorized writes
 
-The `knowledge.write` and audit additions are proposed in #121. PUT/DELETE are
-closed with `403 approval_required`, including local requests, until approved
-and implemented. Do not use a broader device/setup token as a substitute.
+PUT/DELETE require API authentication plus `knowledge.write` administrator authority.
+A source-bound signed token only authorizes its matching ID. Persistent source
+storage and disk audit must be enabled by the operator. See
+[write, recovery and invalidation behavior](../../docs/knowledge-write.ko.md).
 
 For read-only integration, an operator may provide an existing immutable synthetic
 snapshot at boot via `llmos.knowledge_snapshot_file`. Format:
@@ -51,8 +52,7 @@ Read APIs expose original text/revision, matching generated wiki, and typed path
 of up to four relations. If the snapshot file changes or disappears, reads fail
 with `index_unavailable` rather than serving stale content. This fixture import
 is not a source mutation API, production ingestion pipeline, or implementation
-of the pending transactional write/audit contract. Source changes and deletes
-through the API remain unimplemented until that approval.
+of the pending transactional write/audit contract. Writable operation uses a separately configured durable knowledge directory.
 
 The CLI requires explicitly named source IDs: no new server list/search/RAG API
 is introduced. It chunks source text, embeds batches, reranks candidates, reads
@@ -83,3 +83,5 @@ permitted by the operator. One coordinated English test needed 1270 completion
 tokens and finished with `stop` at a 4096 budget. The preceding trial had no
 usable final content, and its operator reported hitting the 1024-token limit;
 that trial did not retain finish-reason/usage metadata. This is a per-request choice, not a provider configuration change.
+
+Use `--history-file /private/conversation.json` to continue a conversation across CLI calls. Changed or deleted evidence invalidates its dependent turn and every later turn before context is reused.

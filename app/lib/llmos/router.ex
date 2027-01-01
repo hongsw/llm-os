@@ -81,28 +81,35 @@ defmodule LlmOs.Router do
   get "/v1/llmos/knowledge/sources/:id" do
     LlmOs.KnowledgeRead.get(conn, id, :source)
   end
+
   get "/v1/llmos/knowledge/wiki/:id" do
     LlmOs.KnowledgeRead.get(conn, id, :wiki)
   end
+
   post "/v1/llmos/knowledge/graph/query" do
     LlmOs.KnowledgeRead.graph(conn)
   end
+
   put "/v1/llmos/knowledge/sources/:id" do
-    error(conn, 403, "Knowledge writes require approved authority and audit support", "approval_required", "approval_required")
+    knowledge_mutation(conn, "put", id)
   end
+
   delete "/v1/llmos/knowledge/sources/:id" do
-    error(conn, 403, "Knowledge writes require approved authority and audit support", "approval_required", "approval_required")
+    knowledge_mutation(conn, "delete", id)
   end
 
   post "/v1/embeddings" do
     LlmOs.Providers.Api.handle(conn, "embed")
   end
+
   post "/v1/rerank" do
     LlmOs.Providers.Api.handle(conn, "rerank")
   end
+
   post "/v1/llmos/speech/transcribe" do
     LlmOs.Providers.Api.handle(conn, "stt")
   end
+
   post "/v1/llmos/speech/synthesize" do
     LlmOs.Providers.Api.handle(conn, "tts")
   end
@@ -188,10 +195,17 @@ defmodule LlmOs.Router do
           })
       end
     else
-      {:ok, _not_a_map} -> error(conn, 400, "request body must be a JSON object", "invalid_request_error")
-      {:error, status, msg, type, code} -> error(conn, status, msg, type, code)
-      {:error, status, msg, type} -> error(conn, status, msg, type)
-      {:error, msg} -> error(conn, 400, msg, "invalid_request_error")
+      {:ok, _not_a_map} ->
+        error(conn, 400, "request body must be a JSON object", "invalid_request_error")
+
+      {:error, status, msg, type, code} ->
+        error(conn, status, msg, type, code)
+
+      {:error, status, msg, type} ->
+        error(conn, status, msg, type)
+
+      {:error, msg} ->
+        error(conn, 400, msg, "invalid_request_error")
     end
   end
 
@@ -209,11 +223,20 @@ defmodule LlmOs.Router do
          {:ok, view} <- LlmOs.Task.hand_in(id, str(b["summary"]), map(b["agent_fields"])) do
       json(conn, 200, view)
     else
-      {:ok, _not_a_map} -> error(conn, 400, "request body must be a JSON object", "invalid_request_error")
-      {:error, 404, msg} -> error(conn, 404, msg, "not_found")
-      {:error, 409, msg} -> error(conn, 409, msg, "task_state")
-      {:error, 503, msg} -> error(conn, 503, msg, "persistence_degraded")
-      {:error, msg} -> error(conn, 400, msg, "invalid_request_error")
+      {:ok, _not_a_map} ->
+        error(conn, 400, "request body must be a JSON object", "invalid_request_error")
+
+      {:error, 404, msg} ->
+        error(conn, 404, msg, "not_found")
+
+      {:error, 409, msg} ->
+        error(conn, 409, msg, "task_state")
+
+      {:error, 503, msg} ->
+        error(conn, 503, msg, "persistence_degraded")
+
+      {:error, msg} ->
+        error(conn, 400, msg, "invalid_request_error")
     end
   end
 
@@ -227,7 +250,9 @@ defmodule LlmOs.Router do
          {:ok, view} <- LlmOs.Task.external_verdict(id, b, admin) do
       json(conn, 200, view)
     else
-      {:ok, _not_a_map} -> error(conn, 400, "request body must be a JSON object", "invalid_request_error")
+      {:ok, _not_a_map} ->
+        error(conn, 400, "request body must be a JSON object", "invalid_request_error")
+
       {:error, 400, errs} when is_list(errs) ->
         json(conn, 400, %{
           error: %{
@@ -237,12 +262,23 @@ defmodule LlmOs.Router do
           }
         })
 
-      {:error, 404, msg} -> error(conn, 404, msg, "not_found")
-      {:error, 409, type, msg} -> error(conn, 409, msg, type)
-      {:error, 503, type, msg} -> error(conn, 503, msg, type)
-      {:error, status, msg, type, code} -> error(conn, status, msg, type, code)
-      {:error, status, msg, type} -> error(conn, status, msg, type)
-      {:error, msg} -> error(conn, 400, msg, "invalid_request_error")
+      {:error, 404, msg} ->
+        error(conn, 404, msg, "not_found")
+
+      {:error, 409, type, msg} ->
+        error(conn, 409, msg, type)
+
+      {:error, 503, type, msg} ->
+        error(conn, 503, msg, type)
+
+      {:error, status, msg, type, code} ->
+        error(conn, status, msg, type, code)
+
+      {:error, status, msg, type} ->
+        error(conn, status, msg, type)
+
+      {:error, msg} ->
+        error(conn, 400, msg, "invalid_request_error")
     end
   end
 
@@ -569,7 +605,12 @@ defmodule LlmOs.Router do
       kind = if mode == :plain, do: kind, else: if(kind == "chat", do: "tool", else: kind)
 
       opts =
-        Map.put(opts, :turn, %{id: id, kind: kind, messages: req["messages"], tools: mode_tools(mode)})
+        Map.put(opts, :turn, %{
+          id: id,
+          kind: kind,
+          messages: req["messages"],
+          tools: mode_tools(mode)
+        })
 
       case {st.status, mode} do
         {"ready", :plain} -> chat(conn, req, prompt, opts, model_id(st))
@@ -733,6 +774,7 @@ defmodule LlmOs.Router do
       # Control restarted in between: nobody can answer this one any more.
       if LlmOs.Control.peek(id) == :error, do: LlmOs.Task.approval_gone(task)
     end
+
     executed = LlmOs.ToolLoop.executed(parked)
 
     # After an approved change in the same request, "nothing has changed
@@ -814,7 +856,10 @@ defmodule LlmOs.Router do
 
   defp brief(view),
     do:
-      Map.take(view, ~w(id origin phase verdict results external_pending audit_seq rollback_required claim_check contract_sha256))
+      Map.take(
+        view,
+        ~w(id origin phase verdict results external_pending audit_seq rollback_required claim_check contract_sha256)
+      )
 
   # The person's words for a derived task's goal: the last user message.
   defp goal(req) do
@@ -891,7 +936,10 @@ defmodule LlmOs.Router do
         is_binary(text) and text != ""
 
     field = unread_field(conn, line?)
-    result = if line?, do: put_in(result.message["content"], text <> unread_text(field)), else: result
+
+    result =
+      if line?, do: put_in(result.message["content"], text <> unread_text(field)), else: result
+
     {result, Map.merge(extra, field)}
   end
 
@@ -931,7 +979,11 @@ defmodule LlmOs.Router do
     LlmOs.Disconnect.track(conn)
 
     with {:ok, _} <- peek(id),
-         {:ok, admin} <- if(decision == :approve or LlmOs.Apps.Access.app(conn), do: admin_ok(conn, "approve", id), else: {:ok, nil}),
+         {:ok, admin} <-
+           if(decision == :approve or LlmOs.Apps.Access.app(conn),
+             do: admin_ok(conn, "approve", id),
+             else: {:ok, nil}
+           ),
          {:ok, entry} <- take(id) do
       # The answer to an approval is JSON even if the question was streamed,
       # in the language of the question.
@@ -954,7 +1006,12 @@ defmodule LlmOs.Router do
           # The task may not change anything now (out of budget, ended).
           {:approve, {:stop, view}} ->
             note = LlmOs.Lang.strings(lang)["task_stopped"] <> " (#{view["verdict"]})"
-            LlmOs.ToolLoop.deny(entry.parked, note, {"refused", "not run: the task is over (#{view["verdict"]})"})
+
+            LlmOs.ToolLoop.deny(
+              entry.parked,
+              note,
+              {"refused", "not run: the task is over (#{view["verdict"]})"}
+            )
 
           {:approve, _} ->
             before = task_audit(task)
@@ -967,7 +1024,11 @@ defmodule LlmOs.Router do
               |> put_in([:loop, :ctx, :control], entry[:control])
 
             outcome =
-              LlmOs.ToolLoop.resume(parked, :approve, LlmOs.Lang.strings(lang)["approval_applied_error"])
+              LlmOs.ToolLoop.resume(
+                parked,
+                :approve,
+                LlmOs.Lang.strings(lang)["approval_applied_error"]
+              )
 
             if task, do: LlmOs.Task.changed(task, task_audit(task) > before)
             outcome
@@ -986,6 +1047,7 @@ defmodule LlmOs.Router do
   end
 
   defp task_audit(nil), do: 0
+
   defp task_audit(task),
     do:
       Enum.count(
@@ -1017,6 +1079,53 @@ defmodule LlmOs.Router do
   # (LlmOs.AdminToken, docs/admin-token.ko.md): `{:ok, info}` (info goes into
   # the audit entry) or `{:error, 403, msg, "permission_error", code}`.
   # Denying an approval needs no token and does not come here.
+  defp knowledge_mutation(conn, operation, id) do
+    with {:ok, admin} <- admin_ok(conn, "knowledge.write", id),
+         {:ok, body, conn} <- read_body(conn, length: 1_048_576),
+         {:ok, input} <- if(operation == "delete", do: {:ok, %{}}, else: JSON.decode(body)),
+         {:ok, revision} <- LlmOs.KnowledgeRead.mutate(operation, id, input, admin) do
+      if operation == "delete",
+        do: send_resp(conn, 204, ""),
+        else: json(conn, 200, %{id: id, revision: revision, indexing: "pending"})
+    else
+      {:error, 403, _, _, _} ->
+        error(
+          conn,
+          403,
+          "Source write approval required",
+          "approval_required",
+          "approval_required"
+        )
+
+      {:error, reason} when is_atom(reason) ->
+        status =
+          case reason do
+            :not_found -> 404
+            :revision_conflict -> 409
+            :invalid_request -> 400
+            :ontology_violation -> 400
+            _ -> 503
+          end
+
+        error(
+          conn,
+          status,
+          Atom.to_string(reason),
+          Atom.to_string(reason),
+          Atom.to_string(reason)
+        )
+
+      {:more, _, conn} ->
+        error(conn, 413, "Input too large", "input_too_large", "input_too_large")
+
+      _ ->
+        error(conn, 400, "Invalid source", "invalid_request", "invalid_request")
+    end
+  catch
+    :exit, _ ->
+      error(conn, 503, "Knowledge unavailable", "index_unavailable", "index_unavailable")
+  end
+
   defp admin_ok(conn, scope, id) do
     secret = secret("llmos.admin_token", "llmos.admin_token_file", "/data/llmos/admin_token")
     supplied = get_req_header(conn, "x-llmos-admin-token")
@@ -1256,7 +1365,11 @@ defmodule LlmOs.Router do
   end
 
   defp content(conn, chunk0, text),
-    do: sse(conn, Map.put(chunk0, :choices, [%{index: 0, delta: %{content: text}, finish_reason: nil}]))
+    do:
+      sse(
+        conn,
+        Map.put(chunk0, :choices, [%{index: 0, delta: %{content: text}, finish_reason: nil}])
+      )
 
   defp maybe_usage(conn, _chunk0, _stats, false), do: {:ok, conn}
 
@@ -1325,7 +1438,12 @@ defmodule LlmOs.Router do
   defp own_pages(%{request_path: "/v1/" <> _} = conn, _opts) do
     if LlmOs.ApiKey.required() == :open and other_site?(conn) do
       conn
-      |> error(403, "requests from the pages of other sites are not taken", "permission_error", "cross_origin")
+      |> error(
+        403,
+        "requests from the pages of other sites are not taken",
+        "permission_error",
+        "cross_origin"
+      )
       |> halt()
     else
       conn
@@ -1345,7 +1463,9 @@ defmodule LlmOs.Router do
   end
 
   defp own_origins(conn) do
-    for host <- get_req_header(conn, "host"), scheme <- ["http://", "https://"], do: scheme <> String.downcase(host)
+    for host <- get_req_header(conn, "host"),
+        scheme <- ["http://", "https://"],
+        do: scheme <> String.downcase(host)
   end
 
   defp local?(conn), do: conn.private[:llmos_local] == true

@@ -25,7 +25,7 @@ defmodule LlmOs.AdminToken do
   @skew 60
   # 2026-01-01T00:00:00Z: before it the clock is not set and exp means nothing.
   @clock_floor 1_767_225_600
-  @scopes ~w(approve setup tasks.submit tasks.verdict devices)
+  @scopes ~w(approve setup tasks.submit tasks.verdict devices knowledge.write)
   # When this module was compiled. The image cannot be older than that, so a
   # clock before it is certainly behind (docs/admin-token.ko.md 5절).
   @built_at System.os_time(:second)

@@ -2,7 +2,7 @@ import base64, tempfile, unittest
 from urllib.error import HTTPError
 from pathlib import Path
 from types import SimpleNamespace
-from client import Client, AnswerError, final_answer
+from client import Client, AnswerError, final_answer, Conversation
 
 class FakeClient(Client):
     def __init__(self, change=False, score=1): self.revision='r1';self.change=change;self.score=score;self.llm_calls=0
@@ -65,6 +65,19 @@ class ClientTests(unittest.TestCase):
                 return super().call(path,body)
         self.args.max_tokens=4096;c=Budget();c.run(self.args)
         self.assertEqual(c.budget,4096);self.assertEqual(c.llm_calls,1)
+    def test_history_discards_changed_turn_and_dependent_followups(self):
+        c=FakeClient();history=Conversation()
+        history.append('q1','a1',{'source':'r1'})
+        history.append('q2','a2',{})
+        self.assertEqual(len(history.current(c)),4)
+        c.revision='r2'
+        self.assertEqual(history.current(c),[])
+        self.assertEqual(history.turns,[])
+    def test_history_discards_deleted_source(self):
+        class Deleted(FakeClient):
+            def verify(self,versions):raise ValueError('deleted')
+        history=Conversation();history.append('q','a',{'source':'r1'})
+        self.assertEqual(history.current(Deleted()),[])
     def test_no_evidence_avoids_llm(self):
         c=FakeClient(score=0.01);r=c.run(self.args)
         self.assertEqual(c.llm_calls,0);self.assertIn('could not find evidence',r['answer'])

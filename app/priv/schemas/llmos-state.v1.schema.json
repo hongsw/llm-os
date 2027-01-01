@@ -4,14 +4,21 @@
   "title": "llm-os state on the data disk (llmos-state), v1",
   "description": "One line of the files where llm-os keeps its audit log and its tasks across reboots: `<data>/llmos/state/audit.jsonl` (and the previous segment `audit.1.jsonl`) and `<data>/llmos/state/tasks.jsonl`. Each file is JSON Lines: one object per line, UTF-8, ending in a newline, appended and synced (fsync) before what it records is acknowledged. HASH CHAIN: `prev` is the SHA-256 (lower-case hex) of the previous line's bytes exactly as stored, without its newline. The first line of `tasks.jsonl` and the first line ever of the audit log have 64 zeros; the first line of a new audit segment has the hash of the last line of the segment before, so the chain runs across rotation. A line that does not match is reported (`integrity`), not repaired. Rules for writing, restoring, rotating and failures: docs/persistence.ko.md. Read by LlmOs.Store at boot, and again if it crashes and restarts. ACROSS LINES (not checkable by this schema): `entry.seq` of each audit line is higher than that of the line before, and there is one `boot` entry for each boot, none for a part that restarted while the machine stayed up (docs/persistence.ko.md section 14, specs/tla/Approval.tla NumbersNeverRepeat and OneBootEntryPerBoot).",
   "type": "object",
-  "required": ["llmos_state", "kind", "prev"],
+  "required": [
+    "llmos_state",
+    "kind",
+    "prev"
+  ],
   "properties": {
     "llmos_state": {
       "description": "Format number. A reader that does not know it stops reading that file and reports it broken.",
       "const": 1
     },
     "kind": {
-      "enum": ["audit", "task"]
+      "enum": [
+        "audit",
+        "task"
+      ]
     },
     "prev": {
       "$ref": "#/$defs/sha256"
@@ -25,14 +32,34 @@
   },
   "oneOf": [
     {
-      "properties": { "kind": { "const": "audit" } },
-      "required": ["entry"],
-      "not": { "required": ["task"] }
+      "properties": {
+        "kind": {
+          "const": "audit"
+        }
+      },
+      "required": [
+        "entry"
+      ],
+      "not": {
+        "required": [
+          "task"
+        ]
+      }
     },
     {
-      "properties": { "kind": { "const": "task" } },
-      "required": ["task"],
-      "not": { "required": ["entry"] }
+      "properties": {
+        "kind": {
+          "const": "task"
+        }
+      },
+      "required": [
+        "task"
+      ],
+      "not": {
+        "required": [
+          "entry"
+        ]
+      }
     }
   ],
   "additionalProperties": false,
@@ -44,85 +71,199 @@
     "auditEntry": {
       "description": "An entry exactly as GET /v1/llmos/audit serves it (AuditEntry in specs/openapi/llmos.v1.yaml). `kv_compressed` (draft with llmos-pressure v1, docs/memory-pressure.ko.md): the Engine dropped or compressed KV of a running turn under a pressure directive; written before the KV is dropped, and never on a tool turn or a turn awaiting approval. `setup` (draft, docs/setup-approval.ko.md): where conversations are answered changed (backend, upstream address, upstream key); written before the change, and never with the key itself. `api_key` (draft, docs/first-boot-key.ko.md): the machine made a key for its own network port; written before the key takes effect, and never with the key itself. `device_grant` (draft, not implemented, docs/device-connections.ko.md): a person let an app use a kind of device, or took it back; a grant is written before it takes effect, a revoke stops the use first and is written before it is answered.",
       "type": "object",
-      "required": ["seq", "at", "change"],
+      "required": [
+        "seq",
+        "at",
+        "change"
+      ],
       "properties": {
-        "seq": { "type": "integer", "minimum": 1 },
-        "at": { "type": "integer" },
-        "change": { "enum": ["set", "revert", "external_verdict", "boot", "kv_compressed", "setup", "api_key", "device_grant"] },
-        "kv": { "$ref": "#/$defs/kvCompressed" },
-        "setup": { "$ref": "#/$defs/setupChange" },
-        "api_key": { "$ref": "#/$defs/apiKeyMade" },
-        "device_grant": { "$ref": "#/$defs/deviceGrant" }
+        "seq": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "at": {
+          "type": "integer"
+        },
+        "change": {
+          "enum": [
+            "set",
+            "revert",
+            "external_verdict",
+            "boot",
+            "kv_compressed",
+            "setup",
+            "api_key",
+            "device_grant",
+            "knowledge_source"
+          ]
+        },
+        "kv": {
+          "$ref": "#/$defs/kvCompressed"
+        },
+        "setup": {
+          "$ref": "#/$defs/setupChange"
+        },
+        "api_key": {
+          "$ref": "#/$defs/apiKeyMade"
+        },
+        "device_grant": {
+          "$ref": "#/$defs/deviceGrant"
+        },
+        "knowledge_source": {
+          "$ref": "#/$defs/knowledgeSource"
+        }
       },
       "if": {
-        "properties": { "change": { "const": "kv_compressed" } }
+        "properties": {
+          "change": {
+            "const": "kv_compressed"
+          }
+        }
       },
       "then": {
-        "required": ["kv"]
+        "required": [
+          "kv"
+        ]
       },
       "else": {
-        "not": { "required": ["kv"] }
+        "not": {
+          "required": [
+            "kv"
+          ]
+        }
       },
       "allOf": [
         {
           "if": {
-            "properties": { "change": { "const": "setup" } }
+            "properties": {
+              "change": {
+                "const": "setup"
+              }
+            }
           },
           "then": {
-            "required": ["setup"]
+            "required": [
+              "setup"
+            ]
           },
           "else": {
-            "not": { "required": ["setup"] }
+            "not": {
+              "required": [
+                "setup"
+              ]
+            }
           }
         },
         {
           "if": {
-            "properties": { "change": { "const": "api_key" } }
+            "properties": {
+              "change": {
+                "const": "api_key"
+              }
+            }
           },
           "then": {
-            "required": ["api_key"]
+            "required": [
+              "api_key"
+            ]
           },
           "else": {
-            "not": { "required": ["api_key"] }
+            "not": {
+              "required": [
+                "api_key"
+              ]
+            }
           }
         },
         {
           "if": {
-            "properties": { "change": { "const": "device_grant" } }
+            "properties": {
+              "change": {
+                "const": "device_grant"
+              }
+            }
           },
           "then": {
-            "required": ["device_grant"]
+            "required": [
+              "device_grant"
+            ]
           },
           "else": {
-            "not": { "required": ["device_grant"] }
+            "not": {
+              "required": [
+                "device_grant"
+              ]
+            }
           }
         },
         {
           "if": {
-            "required": ["device_grant"],
+            "required": [
+              "device_grant"
+            ],
             "properties": {
               "device_grant": {
-                "required": ["authorized_by"],
-                "properties": { "authorized_by": { "const": "admin" } }
+                "required": [
+                  "authorized_by"
+                ],
+                "properties": {
+                  "authorized_by": {
+                    "const": "admin"
+                  }
+                }
               }
             }
           },
           "then": {
-            "required": ["admin"]
+            "required": [
+              "admin"
+            ]
           }
         },
         {
           "if": {
-            "required": ["setup"],
+            "required": [
+              "setup"
+            ],
             "properties": {
               "setup": {
-                "required": ["authorized_by"],
-                "properties": { "authorized_by": { "const": "admin" } }
+                "required": [
+                  "authorized_by"
+                ],
+                "properties": {
+                  "authorized_by": {
+                    "const": "admin"
+                  }
+                }
               }
             }
           },
           "then": {
-            "required": ["admin"]
+            "required": [
+              "admin"
+            ]
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "change": {
+                "const": "knowledge_source"
+              }
+            }
+          },
+          "then": {
+            "required": [
+              "knowledge_source",
+              "admin"
+            ]
+          },
+          "else": {
+            "not": {
+              "required": [
+                "knowledge_source"
+              ]
+            }
           }
         }
       ]
@@ -130,42 +271,99 @@
     "apiKeyMade": {
       "description": "What an `api_key` entry records (AuditEntry.api_key in specs/openapi/llmos.v1.yaml): that the machine made a key, and whether it outlives this boot. No value, no part of it, no length, no hash of it.",
       "type": "object",
-      "required": ["event", "kept"],
+      "required": [
+        "event",
+        "kept"
+      ],
       "properties": {
-        "event": { "enum": ["created", "replaced"] },
-        "kept": { "enum": ["disk", "memory"] }
+        "event": {
+          "enum": [
+            "created",
+            "replaced"
+          ]
+        },
+        "kept": {
+          "enum": [
+            "disk",
+            "memory"
+          ]
+        }
       },
       "additionalProperties": false
     },
     "deviceGrant": {
       "description": "What a `device_grant` entry records (AuditEntry.device_grant in specs/openapi/llmos.v1.yaml). Starting and stopping a device is not recorded here: an app could push other entries out of the log by doing it over and over.",
       "type": "object",
-      "required": ["event", "app", "permission", "authorized_by"],
+      "required": [
+        "event",
+        "app",
+        "permission",
+        "authorized_by"
+      ],
       "properties": {
-        "event": { "enum": ["granted", "revoked"] },
-        "app": { "type": "string", "pattern": "^[a-z][a-z0-9_]{0,31}$" },
+        "event": {
+          "enum": [
+            "granted",
+            "revoked"
+          ]
+        },
+        "app": {
+          "type": "string",
+          "pattern": "^[a-z][a-z0-9_]{0,31}$"
+        },
         "permission": {
           "description": "The same names as llmos-device v1 `grant`. unconfined (run without isolation) is granted only by a person at the machine: docs/security-layers.ko.md.",
-          "enum": ["audio.input", "audio.output", "network", "unconfined"]
+          "enum": [
+            "audio.input",
+            "audio.output",
+            "network",
+            "unconfined"
+          ]
         },
         "authorized_by": {
           "description": "console: a person at the machine. admin: the admin token. none: a revoke without a token (refusing needs no authority, as denying an approval).",
-          "enum": ["console", "admin", "none"]
+          "enum": [
+            "console",
+            "admin",
+            "none"
+          ]
         }
       },
       "if": {
-        "properties": { "event": { "const": "granted" } }
+        "properties": {
+          "event": {
+            "const": "granted"
+          }
+        }
       },
       "then": {
-        "properties": { "authorized_by": { "enum": ["console", "admin"] } }
+        "properties": {
+          "authorized_by": {
+            "enum": [
+              "console",
+              "admin"
+            ]
+          }
+        }
       },
       "allOf": [
         {
           "if": {
-            "properties": { "event": { "const": "granted" }, "permission": { "const": "unconfined" } }
+            "properties": {
+              "event": {
+                "const": "granted"
+              },
+              "permission": {
+                "const": "unconfined"
+              }
+            }
           },
           "then": {
-            "properties": { "authorized_by": { "const": "console" } }
+            "properties": {
+              "authorized_by": {
+                "const": "console"
+              }
+            }
           }
         }
       ],
@@ -174,22 +372,49 @@
     "setupChange": {
       "description": "What a `setup` entry records (AuditEntry.setup in specs/openapi/llmos.v1.yaml).",
       "type": "object",
-      "required": ["before", "after", "key_replaced", "authorized_by"],
+      "required": [
+        "before",
+        "after",
+        "key_replaced",
+        "authorized_by"
+      ],
       "properties": {
-        "before": { "$ref": "#/$defs/destination" },
-        "after": { "$ref": "#/$defs/destination" },
+        "before": {
+          "$ref": "#/$defs/destination"
+        },
+        "after": {
+          "$ref": "#/$defs/destination"
+        },
         "key_replaced": {
           "description": "The change brought a new upstream key, also when one was set before.",
           "type": "boolean"
         },
-        "authorized_by": { "enum": ["first_setup", "console", "admin", "local", "boot_config"] }
+        "authorized_by": {
+          "enum": [
+            "first_setup",
+            "console",
+            "admin",
+            "local",
+            "boot_config"
+          ]
+        }
       },
       "if": {
-        "properties": { "authorized_by": { "const": "local" } }
+        "properties": {
+          "authorized_by": {
+            "const": "local"
+          }
+        }
       },
       "then": {
         "properties": {
-          "after": { "properties": { "backend": { "const": "builtin" } } }
+          "after": {
+            "properties": {
+              "backend": {
+                "const": "builtin"
+              }
+            }
+          }
         }
       },
       "additionalProperties": false
@@ -197,40 +422,98 @@
     "destination": {
       "description": "Where conversations are answered. The key is only ever `set` or `unset`: no value, no part of it, no hash of it.",
       "type": "object",
-      "required": ["backend", "api_key"],
+      "required": [
+        "backend",
+        "api_key"
+      ],
       "properties": {
-        "backend": { "enum": ["builtin", "gateway"] },
+        "backend": {
+          "enum": [
+            "builtin",
+            "gateway"
+          ]
+        },
         "upstream": {
           "description": "The upstream's base URL, without user name, password, query or fragment.",
           "type": "string",
           "pattern": "^https?://[^/?#@\\s]+(/[^?#\\s]*)?$"
         },
-        "api_key": { "enum": ["set", "unset"] }
+        "api_key": {
+          "enum": [
+            "set",
+            "unset"
+          ]
+        }
       },
       "if": {
-        "properties": { "backend": { "const": "gateway" } }
+        "properties": {
+          "backend": {
+            "const": "gateway"
+          }
+        }
       },
       "then": {
-        "required": ["upstream"]
+        "required": [
+          "upstream"
+        ]
       },
       "else": {
-        "not": { "required": ["upstream"] },
-        "properties": { "api_key": { "const": "unset" } }
+        "not": {
+          "required": [
+            "upstream"
+          ]
+        },
+        "properties": {
+          "api_key": {
+            "const": "unset"
+          }
+        }
       },
       "additionalProperties": false
     },
     "kvCompressed": {
       "description": "What a `kv_compressed` entry records (AuditEntry.kv in specs/openapi/llmos.v1.yaml).",
       "type": "object",
-      "required": ["policy", "tokens_dropped", "turn_id", "tokens_before", "tokens_after", "directive_seq", "level"],
+      "required": [
+        "policy",
+        "tokens_dropped",
+        "turn_id",
+        "tokens_before",
+        "tokens_after",
+        "directive_seq",
+        "level"
+      ],
       "properties": {
-        "policy": { "type": "string", "pattern": "^[a-z][a-z0-9_]{0,31}$" },
-        "tokens_dropped": { "type": "integer", "minimum": 0 },
-        "turn_id": { "type": "string", "pattern": "^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$" },
-        "tokens_before": { "type": "integer", "minimum": 0 },
-        "tokens_after": { "type": "integer", "minimum": 0 },
-        "directive_seq": { "type": "integer", "minimum": 1 },
-        "level": { "enum": ["elevated", "critical"] }
+        "policy": {
+          "type": "string",
+          "pattern": "^[a-z][a-z0-9_]{0,31}$"
+        },
+        "tokens_dropped": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "turn_id": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$"
+        },
+        "tokens_before": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "tokens_after": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "directive_seq": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "level": {
+          "enum": [
+            "elevated",
+            "critical"
+          ]
+        }
       },
       "additionalProperties": false
     },
@@ -255,33 +538,91 @@
         "last_change_seq"
       ],
       "properties": {
-        "id": { "type": "string", "pattern": "^[a-z0-9][a-z0-9_.-]{0,63}$" },
-        "at": { "description": "When this line was written, Unix seconds.", "type": "integer" },
-        "origin": { "enum": ["submitted", "derived"] },
+        "id": {
+          "type": "string",
+          "pattern": "^[a-z0-9][a-z0-9_.-]{0,63}$"
+        },
+        "at": {
+          "description": "When this line was written, Unix seconds.",
+          "type": "integer"
+        },
+        "origin": {
+          "enum": [
+            "submitted",
+            "derived"
+          ]
+        },
         "instruction": {
           "description": "The sealed instruction as it was submitted (llmos-task v1). At boot its SHA-256 (as LlmOs.Task.Judge.contract_sha256/1 computes it) must equal `contract_sha256`, or the task comes back failed (`corrupt_record`).",
           "type": "object"
         },
-        "contract_sha256": { "$ref": "#/$defs/sha256" },
-        "started_at": { "description": "When the task was sealed, Unix seconds. The time budget counts from here.", "type": "integer" },
-        "wall_s": { "description": "Seconds spent when this line was written. After a reboot the time spent is never less than this, even if the clock went back.", "type": "integer", "minimum": 0 },
-        "audit_start": { "description": "Audit seq when the task was sealed (audit predicates with scope this_task read entries after it).", "type": "integer", "minimum": 0 },
-        "baseline": { "description": "Settings the instruction names, as they were when it was sealed (eq_baseline).", "type": "object" },
-        "machine": { "$ref": "#/$defs/machine" },
-        "results": { "type": "array", "items": { "type": "object" } },
-        "external_pending": { "type": "array", "items": { "type": "string" } },
-        "approvals": { "type": "array", "items": { "type": "string" } },
-        "tokens": { "type": "integer", "minimum": 0 },
+        "contract_sha256": {
+          "$ref": "#/$defs/sha256"
+        },
+        "started_at": {
+          "description": "When the task was sealed, Unix seconds. The time budget counts from here.",
+          "type": "integer"
+        },
+        "wall_s": {
+          "description": "Seconds spent when this line was written. After a reboot the time spent is never less than this, even if the clock went back.",
+          "type": "integer",
+          "minimum": 0
+        },
+        "audit_start": {
+          "description": "Audit seq when the task was sealed (audit predicates with scope this_task read entries after it).",
+          "type": "integer",
+          "minimum": 0
+        },
+        "baseline": {
+          "description": "Settings the instruction names, as they were when it was sealed (eq_baseline).",
+          "type": "object"
+        },
+        "machine": {
+          "$ref": "#/$defs/machine"
+        },
+        "results": {
+          "type": "array",
+          "items": {
+            "type": "object"
+          }
+        },
+        "external_pending": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "approvals": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "tokens": {
+          "type": "integer",
+          "minimum": 0
+        },
         "last_change_seq": {
           "description": "Seq of the last audit entry (set or revert) this task counted as a change step; 0 before any. When the record is read back (at boot, or when LlmOs.Task restarts) a set or revert entry of this task with a higher seq is counted then (`change_reconciled`).",
           "type": "integer",
           "minimum": 0
         },
-        "summary": { "type": "string" },
-        "agent_fields": { "type": "object" },
+        "summary": {
+          "type": "string"
+        },
+        "agent_fields": {
+          "type": "object"
+        },
         "restore": {
           "type": "array",
-          "items": { "enum": ["approval_lost", "change_reconciled", "rechecked", "corrupt_record"] }
+          "items": {
+            "enum": [
+              "approval_lost",
+              "change_reconciled",
+              "rechecked",
+              "corrupt_record"
+            ]
+          }
         }
       },
       "additionalProperties": false
@@ -305,21 +646,101 @@
         "budget"
       ],
       "properties": {
-        "phase": { "enum": ["plan", "run", "await", "check", "done", "failed"] },
-        "attempts": { "type": "integer", "minimum": 0 },
-        "spent": { "type": "integer", "minimum": 0 },
-        "approved": { "type": "boolean" },
-        "grants": { "type": "integer", "minimum": 0 },
-        "changes": { "type": "integer", "minimum": 0 },
-        "claimed": { "type": "boolean" },
-        "report": { "enum": ["none", "done", "failed", "budget_exceeded", "denied", "invariant_broken"] },
-        "marked": { "type": "boolean" },
-        "rollback_required": { "type": "boolean" },
-        "external": { "type": "boolean" },
-        "max_attempts": { "type": "integer", "minimum": 1 },
-        "budget": { "type": "integer", "minimum": 1 }
+        "phase": {
+          "enum": [
+            "plan",
+            "run",
+            "await",
+            "check",
+            "done",
+            "failed"
+          ]
+        },
+        "attempts": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "spent": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "approved": {
+          "type": "boolean"
+        },
+        "grants": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "changes": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "claimed": {
+          "type": "boolean"
+        },
+        "report": {
+          "enum": [
+            "none",
+            "done",
+            "failed",
+            "budget_exceeded",
+            "denied",
+            "invariant_broken"
+          ]
+        },
+        "marked": {
+          "type": "boolean"
+        },
+        "rollback_required": {
+          "type": "boolean"
+        },
+        "external": {
+          "type": "boolean"
+        },
+        "max_attempts": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "budget": {
+          "type": "integer",
+          "minimum": 1
+        }
       },
       "additionalProperties": false
+    },
+    "knowledgeSource": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "operation",
+        "id",
+        "previous_revision",
+        "revision"
+      ],
+      "properties": {
+        "operation": {
+          "enum": [
+            "put",
+            "delete"
+          ]
+        },
+        "id": {
+          "type": "string",
+          "pattern": "^[a-z0-9-]{1,64}$"
+        },
+        "previous_revision": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "revision": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      }
     }
   }
 }

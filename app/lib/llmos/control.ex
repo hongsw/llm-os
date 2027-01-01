@@ -185,12 +185,13 @@ defmodule LlmOs.Control do
   `kept` is `disk` or `memory`. Never the key, a part of it or a hash.
   `{:ok, seq}` or `{:error, :persistence_degraded}`.
   """
-  def note_api_key(event, kept) when event in ["created", "replaced"] and kept in ["disk", "memory"],
-    do:
-      GenServer.call(
-        __MODULE__,
-        {:note, %{"change" => "api_key", "api_key" => %{"event" => event, "kept" => kept}}}
-      )
+  def note_api_key(event, kept)
+      when event in ["created", "replaced"] and kept in ["disk", "memory"],
+      do:
+        GenServer.call(
+          __MODULE__,
+          {:note, %{"change" => "api_key", "api_key" => %{"event" => event, "kept" => kept}}}
+        )
 
   @doc """
   Writes the `device_grant` audit entry: an app may use a kind of device, or
@@ -203,6 +204,30 @@ defmodule LlmOs.Control do
     fields = %{"change" => "device_grant", "device_grant" => grant}
     fields = if admin, do: Map.put(fields, "admin", admin), else: fields
     GenServer.call(__MODULE__, {:note, fields}, 35_000)
+  end
+
+  @doc "Durably records source mutation metadata, never source content."
+  def note_knowledge_source(change, admin) when is_map(change) and is_map(admin) do
+    allowed = Map.take(change, ~w(operation id previous_revision revision))
+
+    case LlmOs.Store.status() do
+      %{mode: :disk} ->
+        GenServer.call(
+          __MODULE__,
+          {:note,
+           %{
+             "change" => "knowledge_source",
+             "knowledge_source" => allowed,
+             "admin" => Map.take(admin, ~w(method kid jti))
+           }},
+          35_000
+        )
+
+      _ ->
+        {:error, :persistence_degraded}
+    end
+  catch
+    :exit, _ -> {:error, :persistence_degraded}
   end
 
   @doc "The entries that changed a setting (`set`, `revert`), as audit predicates read them."
@@ -236,10 +261,14 @@ defmodule LlmOs.Control do
   @impl true
   def init(_) do
     case LlmOs.Store.take_loaded(:audit) do
-      %{boot: true} = l -> boot(l)
+      %{boot: true} = l ->
+        boot(l)
 
       l ->
-        Logger.warning("control restarted: the setting goes on from audit entry #{l.seq}; waiting approvals are gone")
+        Logger.warning(
+          "control restarted: the setting goes on from audit entry #{l.seq}; waiting approvals are gone"
+        )
+
         log = %{audit: Enum.reverse(l.audit), seq: l.seq, dropped: l.dropped}
         {:ok, fresh() |> Map.merge(l.setting) |> Map.merge(log)}
     end
@@ -247,7 +276,13 @@ defmodule LlmOs.Control do
 
   defp boot(l) do
     kept = Enum.take(l.audit, -@max_audit)
-    s = %{fresh() | audit: Enum.reverse(kept), seq: l.seq, dropped: max(length(l.audit) - length(kept), 0)}
+
+    s = %{
+      fresh()
+      | audit: Enum.reverse(kept),
+        seq: l.seq,
+        dropped: max(length(l.audit) - length(kept), 0)
+    }
 
     s = if l.mode == :memory, do: s, else: boot_entry(s, l)
     {:ok, boot_config(s, l.audit)}

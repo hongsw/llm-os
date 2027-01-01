@@ -2156,7 +2156,14 @@ components:
                 then:
                   required: [device_grant]
                 else:
-                  required: [task_id, judge, results, contract_sha256]
+                  if:
+                    properties:
+                      change:
+                        const: knowledge_source
+                  then:
+                    required: [knowledge_source, admin]
+                  else:
+                    required: [task_id, judge, results, contract_sha256]
       properties:
         seq:
           type: integer
@@ -2170,7 +2177,7 @@ components:
           type: integer
           description: Unix time, seconds (the machine's clock).
         change:
-          enum: [set, revert, external_verdict, boot, kv_compressed, setup, api_key, device_grant]
+          enum: [set, revert, external_verdict, boot, kv_compressed, setup, api_key, device_grant, knowledge_source]
         before:
           $ref: "#/components/schemas/Overrides"
         after:
@@ -2294,6 +2301,15 @@ components:
                 `memory`: there is no data disk, so the next boot makes
                 another key.
           additionalProperties: false
+        knowledge_source:
+          type: object
+          additionalProperties: false
+          required: [operation, id, previous_revision, revision]
+          properties:
+            operation: {enum: [put, delete]}
+            id: {type: string}
+            previous_revision: {type: [string, 'null']}
+            revision: {type: [string, 'null']}
         device_grant:
           type: object
           description: |
