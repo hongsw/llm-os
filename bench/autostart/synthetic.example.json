@@ -1,0 +1,23 @@
+{
+  "source": "synthetic",
+  "device": "fictional-device",
+  "model_sha256": "0000000000000000000000000000000000000000000000000000000000000000",
+  "setup": "Invented numbers for testing only. No hardware run.",
+  "llm_os_build": "example-image",
+  "linux_app_build": "example-distro + example-service",
+  "trials": [
+    {"id":"i1","kind":"install","llm_os":{"status":"ok"},"linux_app":{"status":"failed","reason":"timeout"}},
+    {"id":"i2","kind":"install","llm_os":{"status":"failed","reason":"boot"},"linux_app":{"status":"ok"}},
+    {"id":"r1","kind":"recovery","llm_os":{"status":"ok"},"linux_app":{"status":"ok"}},
+    {"id":"r2","kind":"recovery","llm_os":null,"linux_app":{"status":"failed","reason":"settings lost"}},
+    {"id":"q1","kind":"voice",
+     "llm_os":{"status":"ok","user_end_ms":500,"audio_ms":800,"answer_ms":900,"done_ms":2500},
+     "linux_app":{"status":"ok","user_end_ms":700,"audio_ms":1100,"answer_ms":1100,"done_ms":2400}},
+    {"id":"q2","kind":"voice",
+     "llm_os":{"status":"ok","user_end_ms":100,"audio_ms":600,"answer_ms":600,"done_ms":1900},
+     "linux_app":{"status":"ok","user_end_ms":200,"audio_ms":800,"answer_ms":900,"done_ms":2200}},
+    {"id":"q3","kind":"voice",
+     "llm_os":{"status":"failed","reason":"no response"},
+     "linux_app":{"status":"ok","user_end_ms":100,"done_ms":1900}}
+  ]
+}
