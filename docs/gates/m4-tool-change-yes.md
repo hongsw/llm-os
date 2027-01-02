@@ -36,7 +36,7 @@ linux-builder는 공용이고 루트 디스크가 거의 찼다. 그래서 서�
 | core | 커널, 전·뒤 initramfs, 0.5B 볼륨, QEMU 10.0.13과 라이브러리, 시험 스크립트 | 742 MiB (압축 570 MiB) |
 | gpu | llama.cpp b13409 서버와 CUDA 12.8 라이브러리, 3B 모델 | 3,495 MiB |
 
-core는 CI가 이미 만들었다: [실행 53278433313](https://github.com/hongsw/llm-os/actions/runs/53278433313)의 `measure-754-core`(2027-02-01까지 보관, `core.tar.zst`의 SHA-256 `cca16ddf39fe061cd17dad8d13e61cdc67e772551da9a380a64f0e6c6daa6a84`).
+core는 CI가 이미 만들었다: [실행 53285104882](https://github.com/hongsw/llm-os/actions/runs/53285104882)의 `measure-754-core`(2027-02-01까지 보관, `core.tar.zst`의 SHA-256 `ce36a14fd5a3918ca3c4b101e97716ff4ec9bcd33b3136bffd000b50b5cec51f`).
 
 | 파일 | SHA-256 | 출처 |
 |---|---|---|
@@ -51,12 +51,14 @@ core는 CI가 이미 만들었다: [실행 53278433313](https://github.com/hongs
 
 ```sh
 # 서버가 아닌 곳에서. 빈 공간 6 GB
-gh run download 53278433313 --repo hongsw/llm-os -n measure-754-core
+gh run download 53285104882 --repo hongsw/llm-os -n measure-754-core
 zstd -dc core.tar.zst | tar -xf -
 python3 bundle/repo/scripts/measure-bundle.py check --out bundle
 python3 bundle/repo/scripts/measure-bundle.py gpu --out bundle
 rsync -a --bwlimit=50000 bundle linux-builder:/mnt/data/bot-work/<날짜>/llm-os-754/
 ```
+
+옮긴 직후에는 디스크가 밀린 쓰기를 하느라 I/O PSI가 10%를 넘어 시작하지 못할 수 있다(CI에서 겪었다). `sync` 뒤 1분쯤 기다린다.
 
 ### 측정
 
@@ -78,22 +80,40 @@ QEMU는 원본 디스크에 쓰지 않고 작업 디렉터리의 임시 파일�
 
 ### 감시와 중단
 
-`measure-yes.sh`는 [`guarded-run.py`](../../scripts/guarded-run.py) 아래에서 돈다. 2초마다 보고, 하나라도 걸리면 자기가 띄운 프로세스만 끝낸다(SIGTERM, 10초 뒤 SIGKILL). 시작 전에도 같은 것을 보고, 걸리면 아무것도 띄우지 않는다.
+`measure-yes.sh`는 [`guarded-run.py`](../../scripts/guarded-run.py) 아래에서 돈다. 2초마다 보고, 하나라도 걸리면 자기가 띄운 프로세스만 끝낸다(SIGTERM, 10초 뒤 SIGKILL). 시작 전에도 10초 동안 같은 것을 보고, 걸리면 아무것도 띄우지 않는다.
 
 | 조건 | 값 |
 |---|---|
-| CPU | `0,1,4,6,7,10`에 고정 |
-| 메모리 상한 | 0.5B 4 GiB, 3B 7 GiB. cgroup(`systemd-run --user`)이 막고, 감시도 따로 센다 |
+| CPU | `0,1,4,6,7,10`에 `sched_setaffinity`로 고정. 우리 프로세스의 스레드 하나라도 `Cpus_allowed_list`가 이 밖에 닿음 |
+| 메모리 상한 | 0.5B 4 GiB, 3B 7 GiB, 스왑 0. cgroup(`systemd-run --user --scope`)이 막고, 감시도 따로 센다. 작업 그룹의 `memory.max`나 `memory.swap.max`가 이 값이 아니거나 읽히지 않음 |
 | 디스크 | 작업 디렉터리 30 GiB, 그 디스크의 여유 5 GiB 미만 |
 | 1분 부하 | 10 이상 |
 | MemAvailable | 8 GiB 이하 |
 | PSI avg10 | 메모리 some 1% 이상, I/O full 10% 이상 |
 | GPU 여유(3B) | 시작 전 4 GiB 미만, 도는 동안 1 GiB 미만 |
-| 경합 | GitHub Actions 작업(`Runner.Worker`)이 있음. 또는 남이 배정된 CPU의 25%를 넘게 씀(10초 평균, 이 값은 제안이다) |
+| 먼저 도는 작업 | 아래 표의 것이 하나라도 있음. 평균을 내지 않고 보이는 즉시 |
+| 남의 CPU 사용 | 배정된 논리 CPU 가운데 **하나라도** 우리 몫을 뺀 10초 평균이 25%를 넘음 |
 | 시간 | 모델마다 90분 |
 | 감시 실패 | 값을 못 읽음, 이상한 값, 응답 없음, 감시 프로세스가 죽음 |
 
-연구 작업의 이름은 모른다. 장비 담당이 알려 주면 `GUARD="--busy Runner\.Worker --busy 이름"`으로 더한다. `--busy`를 쓰면 기본값이 빠지므로 `Runner\.Worker`도 함께 적고, 이름은 공백과 따옴표 없이 적는다.
+| 먼저 도는 작업 | 알아보는 법 |
+|---|---|
+| 연구 | 인자 가운데 파일 이름이 `m4.py`인 것이 있는 Python 프로세스. 다른 Python은 세지 않는다 |
+| GitLab CI | 이름이 `runner-…-project-…-concurrent-…`인 컨테이너(build, helper, service). 늘 떠 있는 `gitlab-runner`는 세지 않는다 |
+| GitHub Actions | `Runner.Worker` |
+| 공용 GPU(3B만) | 우리 것이 아닌 NVIDIA 연산 PID는 무엇이든. SGLang(`sglang::…`), vLLM, 모델을 올린 Ollama(`ollama runner`)는 이름으로도 본다 |
+
+- **공용 GPU 서버가 늘 떠 있으면 3B는 시작하지 못한다.** 연산 PID가 하나라도 있으면 막는 보수적인 기준이기 때문이다. 모델을 올리지 않은 `ollama serve`만은 GPU를 쓰지 않으므로 세지 않는다. GPU를 쓰면 연산 PID로 걸린다.
+- **컨테이너 이름에는 Docker 소켓 권한이 필요하다.** `/var/run/docker.sock`에 `GET /containers/json` 하나만 보낸다. 측정하는 사용자가 이 소켓을 읽고 쓸 수 있어야 하고, 보통 `docker` 그룹이다. 이 그룹은 사실상 root와 같은 권한이므로 줄지는 장비 담당이 정한다. 읽지 못하면 감시 실패로 보고 시작하지 않는다.
+- 이름을 더하려면 `GUARD="--busy 정규식"`을 쓴다. 기본값에 더해진다. 공백과 따옴표는 쓸 수 없다.
+
+**시작하는 순서.** 감시 스크립트가 먼저 자기를 배정된 CPU에 고정하고 작업 그룹을 만든다. 명령은 그 안의 문 앞에서 기다린다. 메모리 한도와 CPU를 커널에서 다시 읽어 맞고, 감시 프로세스의 첫 확인까지 끝나야 문이 열려 QEMU나 llama.cpp가 뜬다. 도는 동안에도 2초마다 다시 읽는다. 한도 없이 도는 방법(`--mem-limit watch`)은 없앴다.
+
+**우리 CPU 몫을 빼는 법.** 커널은 프로세스가 CPU마다 얼마나 썼는지 알려 주지 않는다. 그래서 0.5초마다 우리 스레드(감시 스크립트 포함)가 쓴 시간을 읽어, 그때 마지막으로 돈 CPU의 몫으로 친다. 남의 사용은 CPU마다 `/proc/stat`의 사용 시간에서 이 몫을 뺀 것이다.
+
+- 스레드가 0.5초 사이에 CPU를 옮기면 몫이 다른 CPU로 잘못 간다. 이 탓에 우리 것이 남의 것으로 보이지 않도록, 어느 CPU의 값도 **모든 CPU의 남의 사용 합**을 넘지 못하게 한다. 합은 CPU별로 나누지 않아도 되므로 정확하다. 그래서 남이 없으면 우리가 아무리 옮겨 다녀도 멈추지 않는다.
+- 반대로 남이 여러 CPU에 조금씩 있을 때는 한 CPU의 값이 그 합까지 크게 보일 수 있다. 이때는 필요 없이 멈출 수 있다. 잘못 간 몫이 남의 사용을 가려 늦게 멈출 수도 있다.
+- 인터럽트 처리 시간은 남의 것으로 친다. 커널의 시간 단위(10 ms) 때문에 1~2%쯤 어긋난다.
 
 멈추려면 작업 디렉터리에 `STOP` 파일을 만든다. 마지막 줄과 `guard-<모델>.json`에 까닭, 최댓값, 남은 프로세스와 포트가 적힌다. 종료 코드는 정상 0, 중단 75, 무엇인가 남음 70이다. 중단된 결과는 `results/<모델>.partial`에만 남고, 다시 시작하면 지우고 전부터 다시 잰다. 정리는 결과를 옮긴 뒤 작업 디렉터리를 지우면 된다.
 
@@ -108,7 +128,8 @@ QEMU는 원본 디스크에 쓰지 않고 작업 디렉터리의 임시 파일�
 | 3B: 메모리(QEMU와 llama.cpp, **CPU로 추론**) | 4.3 GiB | 7 GiB |
 | 3B: CPU(같은 조건) | 2.1 | 배정된 6개 |
 | 작업 디렉터리 | 4.1 GiB | 30 GiB |
-| I/O PSI full | 0.5B 0.9%, 3B 2.4% | 10% |
+| I/O PSI full | 0.5B 0.2~4.1%, 3B 1.1~2.4% | 10% |
+| 남의 CPU로 친 값(가장 높은 CPU, 10초 평균) | 0.5B 2.7%, 3B 6.9% | 25% |
 
 3B를 GPU로 돌릴 때의 호스트 메모리와 CPU는 재지 못했다. GPU 메모리는 지난 측정에서 약 2.5 GB였다.
 
@@ -120,13 +141,26 @@ QEMU는 원본 디스크에 쓰지 않고 작업 디렉터리의 임시 파일�
 
 시간 어림: 한 실행은 192줄(64개 × 3바퀴)과 먼저 묻는 72요청, 모두 264요청이다. 지난 linux-builder 측정의 요청당 시간(0.5B 1.7~3.7초, 3B 2.1~3.0초)에 0.5B만 vCPU 감소분 25%를 더하면 전과 뒤를 합쳐 0.5B 19~41분, 3B 18~27분이다. 부팅과 파일 읽기를 더해 모두 **40~75분**이다. 중단되면 그 모델을 처음부터 다시 한다.
 
-## 서버에서 확인하지 못한 가정
+## 서버에 대한 가정
 
-- `/dev/kvm`을 그 사용자가 읽고 쓸 수 있다. CPU에 AVX2가 있다.
-- `/mnt/data`는 루트와 다른 디스크이고 실행 파일을 돌릴 수 있다(`noexec`이 아니다).
-- `python3` 3.9 이상, `bash`, `curl`, `free`가 있다. QEMU와 Docker는 없어도 된다.
-- 커널에 PSI가 켜져 있고 cgroup v2이며, `systemd-run --user`가 메모리 한도를 걸 수 있다. 안 되면 시작하지 않거나 10초 안에 멈춘다. 그때는 `GUARD="--mem-limit watch"`로 감시만으로 막을 수 있지만 더 약하다.
-- NVIDIA 드라이버가 CUDA 12.8(570 이상)을 지원하고 `libcuda.so.1`이 `ldconfig`에 있다. **RTX 5090에서 이 묶음을 돌려 본 적은 없다.** GPU에 올리지 못하면 CPU로 재지 않고 멈춘다.
+**확인된 것.** 장비 쪽에서 알려 준 값이다(2027-01-02). 이 저장소의 작업은 아직 서버에 접속한 적이 없다.
+
+- `/dev/kvm`을 읽고 쓸 수 있고 CPU에 AVX2가 있다.
 - CPU 0·6, 1·7, 4·10이 각각 같은 물리 코어다.
+- `/mnt/data`는 루트와 다른 물리 디스크이고 `noexec`이 아니다.
+- Python은 3.14.4다. CI도 3.14로 감시 시험을 돌린다.
+- PSI와 cgroup v2가 켜져 있다. `systemd-run`과 사용자 관리자가 있고, 이미 있는 사용자 서비스에는 `memory.max`가 걸려 있다.
+- 사용자 cgroup에는 cpuset이 없다. 그래서 CPU는 cgroup이 아니라 `sched_setaffinity`로 고정한다.
+- GPU는 RTX 5090, 드라이버는 595.112.13이다. CUDA 12.8에 필요한 570보다 새것이다.
+
+**남은 것.** 서버에서만 알 수 있다.
+
+- 새 scope에도 `memory.max`와 `memory.swap.max`가 걸리는가. 안 걸리면 시작하지 않는다.
+- 측정하는 사용자가 Docker 소켓을 읽을 수 있는가. 못 읽으면 시작하지 않는다.
+- 연구 작업, GitLab 컨테이너, 공용 GPU 서버의 실제 이름이 위의 규칙에 맞는가. 그 작업이 돌 때 한 번 견주어 보아야 한다.
+- 이 묶음의 llama.cpp가 RTX 5090에서 도는가. `libcuda.so.1`이 `ldconfig`에 있는가. GPU에 올리지 못하면 CPU로 재지 않고 멈춘다.
+- 3B를 GPU로 돌릴 때의 호스트 메모리와 CPU.
+- 평소에 남이 CPU 하나를 25% 넘게 쓰는 일이 얼마나 잦은가. 잦으면 여러 번 다시 시작하게 된다.
+- `bash`, `curl`, `free`가 있는가. QEMU와 Docker 명령은 없어도 된다.
 
 `systemd-run`은 범위를 시작할 때 systemd 저널에 몇 줄을 남긴다. 저널이 루트에 있으면 그만큼은 루트에 쓰인다. CI에서 본 결과 그 밖에 이 측정이 작업 디렉터리 밖에 쓴 파일은 찾지 못했다.

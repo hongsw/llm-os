@@ -5,10 +5,11 @@ Runs one command on a machine other people use, and stops it when the machine
 needs the room. Made for the measurement of docs/gates/m4-tool-change-yes.md;
 knows nothing about it.
 
-The command runs in its own session, on the given CPUs only, with a memory
-limit, and with HOME, TMPDIR and the caches inside --work. Every --interval
-seconds a monitor reads the machine and this command's processes. It stops the
-command at the first of:
+The command runs in its own session, on the given CPUs only, in a cgroup with
+a memory limit and no swap, and with HOME, TMPDIR and the caches inside --work.
+It waits at a gate until the limit and the CPUs were read back and are right.
+Every --interval seconds a monitor reads the machine and this command's
+processes. It stops the command at the first of:
 
   load      1-minute load average >= --load-max
   memory    MemAvailable <= --mem-available-min-gib
@@ -18,24 +19,32 @@ command at the first of:
   disk      --work holds more than --disk-max-gib, or its disk has less than
             --disk-free-min-gib left
   own       this command's processes use more than --mem-max-gib
-  busy      a process that matches --busy (a CI job by default), or others use
-            more than --foreign-cpu-max percent of the given CPUs (10 s mean)
+  busy      somebody else's job is there (at once, no mean):
+              a Python process with an argument m4.py (research)
+              a container of a GitLab CI job (names read from the Docker socket)
+              Runner.Worker (a GitHub Actions job), and every --busy
+              (--gpu) a GPU compute process that is not ours, or a process of
+              SGLang, vLLM or an Ollama model
+            or others use more than --foreign-cpu-max percent of any one of
+            the given CPUs, as a mean over --foreign-window seconds
+  escape    a process of ours may run on a CPU that was not given, or is not
+            in the cgroup, or the cgroup's limit changed
   asked     a file named STOP in --work, or SIGTERM, SIGINT, SIGHUP
   time      --time-max-min
   watch     any reading that fails, is not understood or takes too long, and
             the end of the monitor itself
 
-The same is checked once before the start; then nothing is started at all.
-Only processes this command started are ended: SIGTERM, 10 seconds, SIGKILL.
-Two processes watch each other. The supervisor owns the command and stops it
-when the monitor says so, is silent or is gone; the monitor does it when the
-supervisor is gone.
+The same is checked before the start, the CPUs for one whole window; then
+nothing is started at all. Only processes this command started are ended:
+SIGTERM, 10 seconds, SIGKILL. Two processes watch each other. The supervisor
+owns the command and stops it when the monitor says so, is silent or is gone;
+the monitor does it when the supervisor is gone.
 
 Exit status: the command's own; 75 stopped or not started; 70 a process or a
 port was left at the end. The last line, and --report, is JSON with the reason
 and the highest values seen. Python's standard library only.
 """
-import argparse, collections, ctypes, fcntl, glob, json, os, re, select, shutil, signal, socket, subprocess, sys, time, uuid
+import argparse, collections, ctypes, fcntl, http.client, json, os, re, select, signal, socket, subprocess, sys, threading, time, uuid
 
 LINUX = sys.platform.startswith("linux")
 GIB = 1 << 30
@@ -49,9 +58,13 @@ class Stop(Exception):
 
 # --------------------------------------------------------------- processes
 
+P = collections.namedtuple("P", "ppid start cpu rss group zombie")
+
+
 def processes():
-    """pid -> (ppid, start, cpu seconds, resident bytes, process group). Start tells a process
-    from a later one with the same pid."""
+    """pid -> P. `start` tells a process from a later one with the same pid;
+    `cpu` also holds the seconds of the children it has waited for, so that
+    the sum over a tree loses nothing when a process ends."""
     out = {}
     if LINUX:
         tick, page = os.sysconf("SC_CLK_TCK"), os.sysconf("SC_PAGE_SIZE")
@@ -62,34 +75,33 @@ def processes():
                         s = f.read().rsplit(")", 1)[1].split()
                 except (FileNotFoundError, ProcessLookupError):
                     continue
-                if s[0] not in "ZX":
-                    out[int(d)] = (int(s[1]), s[19], (int(s[11]) + int(s[12])) / tick, int(s[21]) * page, int(s[2]))
+                out[int(d)] = P(int(s[1]), s[19], sum(map(int, s[11:15])) / tick, int(s[21]) * page, int(s[2]), s[0] in "ZX")
         return out
     r = subprocess.run(["ps", "-axo", "pid=,ppid=,pgid=,stat=,time=,rss=,lstart="], capture_output=True, text=True, timeout=10, check=True)
     for line in r.stdout.splitlines():
         pid, ppid, pgid, stat, cpu, rss, start = line.split(None, 6)
-        if not stat.startswith("Z"):
-            sec = 0.0
-            for part in cpu.split(":"):
-                sec = sec * 60 + float(part)
-            out[int(pid)] = (int(ppid), start, sec, int(rss) * 1024, int(pgid))
+        sec = 0.0
+        for part in cpu.split(":"):
+            sec = sec * 60 + float(part)
+        out[int(pid)] = P(int(ppid), start, sec, int(rss) * 1024, int(pgid), stat.startswith("Z"))
     return out
 
 
 def command_lines():
+    """(pid, arguments) of every process."""
     if LINUX:
         for d in os.listdir("/proc"):
             if d.isdigit():
                 try:
                     with open(f"/proc/{d}/cmdline", "rb") as f:
-                        yield int(d), f.read().replace(b"\0", b" ").decode(errors="replace").strip()
+                        yield int(d), [x.strip() for x in f.read().decode(errors="replace").split("\0") if x.strip()]
                 except (FileNotFoundError, ProcessLookupError):
                     pass
         return
     r = subprocess.run(["ps", "-axo", "pid=,command="], capture_output=True, text=True, timeout=10, check=True)
     for line in r.stdout.splitlines():
         pid, _, cmd = line.strip().partition(" ")
-        yield int(pid), cmd
+        yield int(pid), cmd.split()
 
 
 def marked(run_id):
@@ -113,31 +125,28 @@ class Tree:
     after its parent is gone."""
 
     def __init__(self, root, run_id):
-        self.root, self.run_id, self.known, self.cpu = root, run_id, {}, {}
+        self.root, self.run_id, self.known, self.ever, self.dead = root, run_id, {}, {root}, {}
         p = processes()
         if root in p:
-            self.known[root] = p[root][1]
+            self.known[root] = p[root].start
 
     def alive(self):
+        """pid -> P of ours. Zombies go to self.dead: they still hold CPU time."""
         p = processes()
-        ours = {pid for pid, start in self.known.items() if pid in p and p[pid][1] == start}
+        ours = {pid for pid, start in self.known.items() if pid in p and p[pid].start == start}
         ours |= {pid for pid in marked(self.run_id) if pid in p}
         # Its process group: the number is not given out again while one is left.
-        ours |= {pid for pid, v in p.items() if v[4] == self.root and self.known}
+        ours |= {pid for pid, v in p.items() if v.group == self.root and self.known}
         grew = True
         while grew:
-            new = {pid for pid, v in p.items() if v[0] in ours} - ours
+            new = {pid for pid, v in p.items() if v.ppid in ours} - ours
             grew = bool(new)
             ours |= new
         ours -= {os.getpid()}
-        self.known = {pid: p[pid][1] for pid in ours}
-        return {pid: p[pid] for pid in ours}
-
-    def spent(self, now):
-        """CPU seconds used since the last call."""
-        used = sum(v[2] - self.cpu.get((pid, v[1]), 0.0) for pid, v in now.items())
-        self.cpu = {(pid, v[1]): v[2] for pid, v in now.items()}
-        return used
+        self.known = {pid: p[pid].start for pid in ours}
+        self.ever |= ours
+        self.dead = {pid: p[pid] for pid in ours if p[pid].zombie}
+        return {pid: p[pid] for pid in ours if not p[pid].zombie}
 
     def end(self, grace):
         for sig, wait in ((signal.SIGTERM, grace), (signal.SIGKILL, 10)):
@@ -181,17 +190,74 @@ def psi(text, kind):
 
 
 def busy_seconds(proc, cpus):
-    """Seconds the given CPUs did not idle since boot."""
-    tick, total, seen = os.sysconf("SC_CLK_TCK"), 0, 0
+    """cpu -> seconds it did not idle since boot."""
+    tick, out = os.sysconf("SC_CLK_TCK"), {}
     for line in read(f"{proc}/stat").splitlines():
         m = re.match(r"cpu(\d+) (.*)", line)
         if m and int(m.group(1)) in cpus:
             v = [int(x) for x in m.group(2).split()]
-            total += sum(v[:3]) + sum(v[5:8])  # user nice system irq softirq steal; guest is in user
-            seen += 1
-    if seen != len(cpus):
-        raise ValueError(f"{proc}/stat knows {seen} of the {len(cpus)} CPUs")
-    return total / tick
+            out[int(m.group(1))] = (sum(v[:3]) + sum(v[5:8])) / tick  # user nice system irq softirq steal; guest is in user
+    if set(out) != set(cpus):
+        raise ValueError(f"{proc}/stat knows {sorted(out)}, not all of {sorted(cpus)}")
+    return out
+
+
+class OwnCpu:
+    """Which of the CPUs our threads used. The kernel tells how long a thread
+    ran and where it ran last, not how long it ran where: what it used since
+    the last look is put down to the CPU it is on now. Looks are short, and
+    Foreign does not trust the split further than the exact sum."""
+
+    def __init__(self):
+        self.last, self.used = None, collections.Counter()
+
+    def look(self, pids):
+        if not LINUX:
+            return
+        tick, now = os.sysconf("SC_CLK_TCK"), {}
+        for pid in pids:
+            try:
+                for tid in os.listdir(f"/proc/{pid}/task"):
+                    try:
+                        s = read(f"/proc/{pid}/task/{tid}/stat").rsplit(")", 1)[1].split()
+                    except (FileNotFoundError, ProcessLookupError):
+                        continue
+                    t = (int(s[11]) + int(s[12])) / tick
+                    now[tid, s[19]] = t
+                    if self.last is not None:
+                        self.used[int(s[36])] += max(0.0, t - self.last.get((tid, s[19]), 0.0))
+            except (FileNotFoundError, ProcessLookupError):
+                continue
+        self.last = now
+
+    def take(self):
+        used, self.used = self.used, collections.Counter()
+        return used
+
+
+class Foreign:
+    """What others use of each CPU, in percent, as a mean over a window.
+
+    busy - own is off by what OwnCpu put down to the wrong CPU. The sum over all
+    CPUs is not: nothing of ours runs elsewhere. No single CPU can have more
+    foreign work than there is in all, so a thread of ours that moves about
+    does not look like somebody else when nobody else is there."""
+
+    def __init__(self, cpus, window):
+        self.cpus, self.window, self.looks = cpus, window, collections.deque()
+
+    def add(self, seconds, busy, own, own_sum):
+        self.looks.append((seconds, busy, own, own_sum))
+        while sum(x[0] for x in self.looks) - self.looks[0][0] >= self.window:
+            self.looks.popleft()
+
+    def full(self):
+        return sum(x[0] for x in self.looks) >= self.window * 0.95
+
+    def percent(self):
+        t = sum(x[0] for x in self.looks)
+        every = sum(sum(x[1].values()) - x[3] for x in self.looks)
+        return {c: 100 * max(0.0, min(every, sum(x[1][c] - x[2].get(c, 0.0) for x in self.looks))) / t for c in sorted(self.cpus)}
 
 
 def used_bytes(top):
@@ -205,22 +271,96 @@ def used_bytes(top):
     return total
 
 
+def nvidia(a, *query):
+    return subprocess.run([a.nvidia_smi, f"--id={a.gpu_id}", *query], capture_output=True, text=True, timeout=5, check=True).stdout
+
+
 def gpu_free_gib(a):
-    r = subprocess.run([a.nvidia_smi, f"--id={a.gpu_id}", "--query-gpu=memory.free", "--format=csv,noheader,nounits"],
-                       capture_output=True, text=True, timeout=5, check=True)
-    return float(r.stdout.strip()) / 1024
+    return float(nvidia(a, "--query-gpu=memory.free", "--format=csv,noheader,nounits").strip()) / 1024
+
+
+def gpu_processes(a):
+    """pid -> name of every process that computes on the GPU."""
+    lines = nvidia(a, "--query-compute-apps=pid,process_name", "--format=csv,noheader").splitlines()
+    return {int(x.partition(",")[0]): x.partition(",")[2].strip() for x in lines if x.strip()}
+
+
+# The containers of one job of GitLab's Docker executor: -build, -predefined
+# (the helper), and one per service. `gitlab-runner` itself is not one.
+GITLAB_JOB = re.compile(r"/?runner-.+-project-\d+-concurrent-\d+(-.*)?")
+
+
+class DockerSocket(http.client.HTTPConnection):
+    def connect(self):
+        self.sock = socket.socket(socket.AF_UNIX)
+        self.sock.settimeout(5)
+        self.sock.connect(self.host)
+
+
+def container_names(path):
+    """Names of the running containers. Only ever asks: one GET."""
+    c = DockerSocket("localhost")
+    c.host = path
+    try:
+        c.request("GET", "/containers/json", headers={"Host": "docker"})
+        r = c.getresponse()
+        data = json.loads(r.read())
+        if r.status != 200:
+            raise ValueError(f"the Docker socket says {r.status}")
+        return [name for x in data for name in x["Names"]]
+    finally:
+        c.close()
+
+
+def research(args):
+    """python ... m4.py ..."""
+    return re.fullmatch(r"python[0-9.]*t?", os.path.basename(args[0]), re.I) and any(re.search(r"(^|[/=])m4\.py$", x) for x in args[1:])
+
+
+def serves_gpu(args):
+    """SGLang, vLLM, or Ollama with a model loaded (`ollama serve` alone is not)."""
+    if any(re.fullmatch(r"sglang::.*|sglang\.launch_server|vllm::.*|vllm(\.entrypoints\..*)?|ollama_llama_server", os.path.basename(x), re.I) for x in args[:4]):
+        return True
+    return os.path.basename(args[0]) == "ollama" and args[1:2] == ["runner"]
 
 
 class Readings:
-    def __init__(self, a):
-        self.a, self.last, self.shares, self.disk = a, None, collections.deque(), (0.0, 0)
+    def __init__(self, a, guard, scope=None):
+        """guard: the processes of the guard itself, whose CPU time is ours too."""
+        self.a, self.guard, self.scope, self.disk, self.values = a, guard, scope, (0.0, 0), {}
+        self.own, self.foreign, self.last = OwnCpu(), Foreign(a.cpus, a.foreign_window), None
+
+    def between(self, tree):
+        """Between two looks: where our threads are."""
+        self.own.look([*self.guard, *(tree.known if tree else ())])
 
     def take(self, tree, starting):
         """One look at the machine. Raises Stop; any other exception means
         that the watch failed."""
         a, v = self.a, {}
-        if os.path.exists(os.path.join(a.work, "STOP")):
-            raise Stop("asked", "the file STOP is there")
+
+        def over(kind, bad, words):
+            if bad:
+                raise Stop(kind, words)
+
+        self.values = v
+        over("asked", os.path.exists(os.path.join(a.work, "STOP")), "the file STOP is there")
+
+        # Somebody else's job first: that one does not wait for anything.
+        on_gpu = gpu_processes(a) if a.gpu else {}  # before the tree: what is ours there is in the tree
+        ours = tree.alive() if tree else {}
+        mine = (tree.ever if tree else set()) | set(self.guard)
+        for pid, args in command_lines():
+            if args and pid not in mine:
+                line = " ".join(args)
+                over("busy", research(args), f"research runs: {pid} {line[:120]}")
+                over("busy", any(re.search(b, line) for b in a.busy), f"another job runs: {pid} {line[:120]}")
+                over("busy", a.gpu and serves_gpu(args), f"a GPU server runs: {pid} {line[:120]}")
+        others = {pid: name for pid, name in on_gpu.items() if pid not in mine}
+        over("busy", others, f"others compute on the GPU: {others}")
+        jobs = [n for n in container_names(a.docker_socket) if GITLAB_JOB.fullmatch(n)]
+        over("busy", jobs, f"a GitLab job runs: {jobs[:3]}")
+
         v["load1"] = float(read(f"{a.proc}/loadavg").split()[0])
         v["mem_available_gib"] = int(re.search(r"^MemAvailable:\s+(\d+) kB", read(f"{a.proc}/meminfo"), re.M).group(1)) / (1 << 20)
         v["psi_mem_some"] = psi(read(f"{a.proc}/pressure/memory"), "some")
@@ -232,28 +372,9 @@ class Readings:
         v["work_gib"] = self.disk[1] / GIB
         fs = os.statvfs(a.work)
         v["disk_free_gib"] = fs.f_bavail * fs.f_frsize / GIB
-
-        ours = tree.alive() if tree else {}
         v["own_processes"] = len(ours)
-        v["own_rss_gib"] = sum(p[3] for p in ours.values()) / GIB
-        spent = tree.spent(ours) if tree else 0.0
-        now, busy = time.monotonic(), busy_seconds(a.proc, a.cpus)
-        if self.last:
-            t = now - self.last[0]
-            v["own_cpus"] = spent / t
-            self.shares.append((now, t, max(0.0, busy - self.last[1] - spent)))
-            while now - self.shares[0][0] > a.foreign_window:
-                self.shares.popleft()
-            v["foreign_cpu_percent"] = 100 * sum(s[2] for s in self.shares) / sum(s[1] for s in self.shares) / len(a.cpus)
-        self.last = (now, busy)
-        mine = set(ours) | {os.getpid(), os.getppid()}
-        others = [(pid, c) for pid, c in command_lines() if pid not in mine and any(re.search(b, c) for b in a.busy)]
+        v["own_rss_gib"] = sum(p.rss for p in ours.values()) / GIB
 
-        def over(kind, bad, words):
-            if bad:
-                raise Stop(kind, words)
-
-        self.values = v
         over("load", v["load1"] >= a.load_max, f"load {v['load1']:.1f}")
         over("memory", v["mem_available_gib"] <= a.mem_available_min_gib, f"MemAvailable {v['mem_available_gib']:.1f} GiB")
         over("psi", v["psi_mem_some"] >= a.psi_mem_max, f"memory PSI some {v['psi_mem_some']} %")
@@ -264,26 +385,82 @@ class Readings:
         over("disk", v["work_gib"] > a.disk_max_gib, f"{v['work_gib']:.1f} GiB in {a.work}")
         over("disk", v["disk_free_gib"] < a.disk_free_min_gib, f"{v['disk_free_gib']:.1f} GiB free on the disk of {a.work}")
         over("own", v["own_rss_gib"] > a.mem_max_gib, f"own processes hold {v['own_rss_gib']:.1f} GiB")
-        over("busy", others, "another job runs: " + " | ".join(f"{pid} {c[:80]}" for pid, c in others[:3]))
-        full = self.shares and now - self.shares[0][0] + self.shares[0][1] >= a.foreign_window * 0.8
-        over("busy", full and v["foreign_cpu_percent"] > a.foreign_cpu_max,
-             f"others use {v.get('foreign_cpu_percent', 0):.0f} % of the CPUs of this run")
+        self.escaped(tree, ours)
+        self.cpus(tree, ours, v)
         return v
 
+    def escaped(self, tree, ours):
+        """Every process of ours is on the given CPUs and in the cgroup."""
+        a = self.a
+        if self.scope:
+            check_limit(a, self.scope)
+        for pid in ours:
+            try:
+                check_cpus("/proc", pid, a.cpus) if LINUX else None
+                if self.scope and a.proc_cgroup == "/proc" and not (where := cgroup_of(a, pid)).startswith(self.scope):
+                    raise Stop("escape", f"process {pid} is in {where}, not in {self.scope}")
+            except (FileNotFoundError, ProcessLookupError):
+                if pid in tree.alive():
+                    raise
 
-def check_cgroup(pid, limit):
-    """The memory limit is really there (cgroup v2)."""
-    path = re.search(r"^0::(.*)$", read(f"/proc/{pid}/cgroup"), re.M).group(1)
-    have = read(f"/sys/fs/cgroup{path}/memory.max").strip()
-    if have == "max" or int(have) > limit:
-        raise Stop("watch", f"the memory limit is not in force (memory.max is {have})")
+    def cpus(self, tree, ours, v):
+        a, p = self.a, processes()
+        total = sum(p[pid].cpu for pid in {*self.guard, *ours, *(tree.dead if tree else ())} if pid in p)
+        self.own.look([*self.guard, *ours])
+        now, busy = time.monotonic(), busy_seconds(a.proc, a.cpus)
+        own = self.own.take()
+        if self.last:
+            t, was, had = self.last
+            self.foreign.add(now - t, {c: busy[c] - was[c] for c in busy}, own, total - had)
+            v["own_cpus"] = (total - had) / (now - t)
+            share = self.foreign.percent()
+            if self.foreign.full():
+                top = max(share, key=share.get)
+                v["foreign_cpu_percent"] = share[top]
+                if share[top] > a.foreign_cpu_max:
+                    raise Stop("busy", f"others use {share[top]:.0f} % of CPU {top} (by CPU: " +
+                               ", ".join(f"{c}: {x:.0f}" for c, x in share.items()) + ")")
+        self.last = (now, busy, total)
+
+
+# ------------------------------------------------------ the limits, read back
+
+def cgroup_of(a, pid):
+    return re.search(r"^0::(/.*)$", read(f"{a.proc_cgroup}/{pid}/cgroup"), re.M).group(1)
+
+
+def check_limit(a, scope):
+    for name, want in (("memory.max", a.mem_max), ("memory.swap.max", 0)):
+        have = read(f"{a.cgroup_root}{scope}/{name}").strip()
+        if have != str(want):
+            raise Stop("escape", f"{name} of {scope} is {have}, not {want}")
+
+
+def cpu_list(text):
+    out = set()
+    for part in text.split(","):
+        first, _, last = part.partition("-")
+        out |= set(range(int(first), int(last or first) + 1))
+    return out
+
+
+def check_cpus(proc, pid, cpus):
+    """Cpus_allowed_list of every thread is within the given CPUs."""
+    for tid in os.listdir(f"{proc}/{pid}/task"):
+        try:
+            text = re.search(r"^Cpus_allowed_list:\s*(\S+)$", read(f"{proc}/{pid}/task/{tid}/status"), re.M).group(1)
+        except (FileNotFoundError, ProcessLookupError):
+            continue  # this thread is gone
+        if not cpu_list(text) <= set(cpus):
+            raise Stop("escape", f"process {pid} (thread {tid}) may run on CPUs {text}")
 
 
 # ------------------------------------------------- the monitor, a process
 
-def monitor(a, child, run_id, out, log):
+def monitor(a, child, run_id, scope, out, log):
     """Writes one line per look to `out`. Ends with a line that has "stop"."""
-    parent, seen = os.getppid(), Readings(a)
+    parent = os.getppid()
+    seen = Readings(a, [parent, os.getpid()], scope)
     for s in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP):
         signal.signal(s, signal.SIG_IGN)  # the supervisor's to answer
     tree = Tree(child, run_id)
@@ -306,11 +483,13 @@ def monitor(a, child, run_id, out, log):
                 raise Stop("time", f"{a.time_max_min} minutes are over")
             say({"values": v, "known": tree.known})
         except Stop as e:
-            stop = {"stop": e.args[0], "words": e.args[1], "values": getattr(seen, "values", {}), "known": tree.known}
+            stop = {"stop": e.args[0], "words": e.args[1], "values": seen.values, "known": tree.known}
         except Exception as e:  # a watch that fails stops the run
             stop = {"stop": "watch", "words": f"a reading failed: {type(e).__name__}: {e}"}
-        if stop is None:
-            time.sleep(a.interval)
+        for _ in range(4):
+            if stop is None:
+                time.sleep(a.interval / 4)
+                seen.between(tree)
     if stop:
         say(stop)
         until = time.monotonic() + a.grace + 25  # the supervisor's turn first
@@ -342,22 +521,59 @@ def port_open(port):
         return s.connect_ex(("127.0.0.1", port)) == 0
 
 
+def pin(cpus):
+    """This process and all it starts from now on."""
+    if LINUX:
+        os.sched_setaffinity(0, cpus)
+
+
+def prctl(option, value):
+    if LINUX:
+        ctypes.CDLL(None).prctl(option, value, 0, 0, 0)
+
+
+def gate(parent, command):
+    """In the cgroup, in place of the command: waits for the word of the
+    supervisor, then becomes the command."""
+    prctl(1, signal.SIGKILL)  # PR_SET_PDEATHSIG, kept over exec
+    if os.getppid() != int(parent) or sys.stdin.readline() != "go\n":
+        sys.exit("the guard did not open the gate")
+    null = os.open(os.devnull, os.O_RDONLY)
+    os.dup2(null, 0)
+    os.close(null)
+    os.execvp(command[0], command)
+
+
 def start(a, run_id):
-    cmd = list(a.command)
-    if a.mem_limit == "cgroup":
-        cmd = ["systemd-run", "--user", "--scope", "--quiet", "--collect", f"--unit=llmos-guard-{run_id[:8]}",
-               "-p", f"MemoryMax={int(a.mem_max_gib * GIB)}", "-p", "MemorySwapMax=0", "--", *cmd]
-    libc = ctypes.CDLL(None) if LINUX else None
-    if libc:
-        libc.prctl(36, 1, 0, 0, 0)  # PR_SET_CHILD_SUBREAPER
-
-    def child():
-        os.setsid()
-        if libc:
-            libc.prctl(1, signal.SIGKILL, 0, 0, 0)  # PR_SET_PDEATHSIG
-            os.sched_setaffinity(0, a.cpus)
-
-    return subprocess.Popen(cmd, env=environment(a, run_id), stdin=subprocess.DEVNULL, preexec_fn=child)
+    """The command at the gate, and its cgroup; nothing of it has run yet.
+    Raises Stop when the limits are not as they should be."""
+    prctl(36, 1)  # PR_SET_CHILD_SUBREAPER: orphans of the command come to us
+    unit = f"llmos-guard-{run_id[:8]}.scope"
+    p = subprocess.Popen(
+        [a.systemd_run, "--user", "--scope", "--quiet", "--collect", f"--unit={unit}", "-p", f"MemoryMax={a.mem_max}", "-p", "MemorySwapMax=0", "--",
+         sys.executable, os.path.abspath(__file__), "--gate", str(os.getpid()), *a.command],
+        env=environment(a, run_id), stdin=subprocess.PIPE, start_new_session=True)
+    try:
+        until, scope = time.monotonic() + a.gate_max, None
+        while scope is None:
+            if p.poll() is not None:
+                raise Stop("watch", f"systemd-run ended with {p.returncode}")
+            if time.monotonic() > until:
+                raise Stop("watch", f"not in {unit} after {a.gate_max:.0f} s")
+            try:
+                here = cgroup_of(a, p.pid)
+                scope = here if here.endswith("/" + unit) else None
+            except FileNotFoundError:
+                pass
+            time.sleep(0.05)
+        check_limit(a, scope)
+        if LINUX:
+            check_cpus("/proc", p.pid, a.cpus)
+        return p, scope
+    except BaseException:
+        Tree(p.pid, run_id).end(a.grace)
+        p.stdin.close()
+        raise
 
 
 def arguments():
@@ -365,8 +581,6 @@ def arguments():
     p.add_argument("--work", required=True)
     p.add_argument("--cpus", required=True, type=lambda s: {int(x) for x in s.split(",")})
     p.add_argument("--mem-max-gib", type=float, required=True)
-    p.add_argument("--mem-limit", choices=["cgroup", "watch"], default="cgroup",
-                   help="cgroup: systemd-run --user sets the limit (default). watch: the monitor alone stops the run above it")
     p.add_argument("--disk-max-gib", type=float, default=30)
     p.add_argument("--disk-free-min-gib", type=float, default=5)
     p.add_argument("--disk-every", type=float, default=10, help="seconds between two looks at the size of --work")
@@ -378,8 +592,9 @@ def arguments():
     p.add_argument("--gpu-id", default="0")
     p.add_argument("--gpu-start-min-gib", type=float, default=4)
     p.add_argument("--gpu-free-min-gib", type=float, default=1)
-    p.add_argument("--busy", action="append", default=None, metavar="REGEX",
-                   help=r"command line of a job that goes first; may be repeated (default: Runner\.Worker, a GitHub Actions job)")
+    p.add_argument("--busy", action="append", default=[], metavar="REGEX", help="command line of one more job that goes first; may be repeated")
+    p.add_argument("--on-github", action="store_true", help="for trials in a GitHub Actions job: Runner.Worker is this job's own")
+    p.add_argument("--docker-socket", default="/var/run/docker.sock", help="where the names of the containers are read")
     p.add_argument("--foreign-cpu-max", type=float, default=25)
     p.add_argument("--foreign-window", type=float, default=10)
     p.add_argument("--time-max-min", type=float, default=90)
@@ -391,11 +606,16 @@ def arguments():
     p.add_argument("--report", help="file for the last line; default guard-report.json in --work")
     p.add_argument("--allow-root-disk", action="store_true", help="--work may be on the disk of /")
     p.add_argument("--proc", default="/proc", help="for tests: where to read the machine from")
+    p.add_argument("--proc-cgroup", default="/proc", help="for tests: where PID/cgroup is")
+    p.add_argument("--cgroup-root", default="/sys/fs/cgroup", help="for tests")
+    p.add_argument("--systemd-run", default="systemd-run", help="for tests")
     p.add_argument("--nvidia-smi", default="nvidia-smi", help="for tests")
+    p.add_argument("--gate-max", type=float, default=10, help="seconds until the cgroup has to be there")
     p.add_argument("command", nargs=argparse.REMAINDER)
     a = p.parse_args()
     a.command = a.command[1:] if a.command[:1] == ["--"] else a.command
-    a.busy = a.busy or [r"Runner\.Worker"]
+    a.busy += [] if a.on_github else [r"Runner\.Worker"]
+    a.mem_max = int(a.mem_max_gib * GIB) // 4096 * 4096  # whole pages, as the kernel keeps it
     a.work = os.path.realpath(a.work)
     if not a.command:
         p.error("no command")
@@ -407,6 +627,8 @@ def arguments():
 
 
 def main():
+    if sys.argv[1:2] == ["--gate"]:
+        gate(sys.argv[2], sys.argv[3:])
     a, run_id = arguments(), uuid.uuid4().hex
     lock = open(os.path.join(a.work, "guard.lock"), "w")
     try:
@@ -428,14 +650,22 @@ def main():
         print(line, flush=True)
         sys.exit(status)
 
-    first = Readings(a)
+    asked = []
+    for s in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP):
+        signal.signal(s, lambda n, _f: asked.append(signal.Signals(n).name))
     try:
+        pin(a.cpus)
         for port in a.port:
             if port_open(port):
                 raise Stop("busy", f"port {port} is taken")
-        if a.mem_limit == "cgroup" and not shutil.which("systemd-run"):
-            raise Stop("watch", "no systemd-run for the memory limit (--mem-limit watch does without)")
+        first = Readings(a, [os.getpid()])
         note(first.take(None, True))
+        while not first.foreign.full():  # the CPUs for one window
+            time.sleep(min(a.interval, a.foreign_window / 4))
+            note(first.take(None, True))
+            if asked:
+                raise Stop("asked", asked[0])
+        cmd, scope = start(a, run_id)
     except Stop as e:
         report.update(outcome="not started", stop=e.args[0], words=e.args[1])
         finish(STOPPED)
@@ -443,28 +673,23 @@ def main():
         report.update(outcome="not started", stop="watch", words=f"a reading failed: {type(e).__name__}: {e}")
         finish(STOPPED)
 
-    asked = []
-    for s in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP):
-        signal.signal(s, lambda n, _f: asked.append(signal.Signals(n).name))
     log = open(os.path.join(a.work, "guard.jsonl"), "a")
-    try:
-        cmd = start(a, run_id)
-    except OSError as e:
-        report.update(outcome="not started", stop="watch", words=f"the command did not start: {e}")
-        finish(STOPPED)
     tree = Tree(cmd.pid, run_id)
     r, w = os.pipe()
+    # A fork of a process with more than one thread may hang: there is one.
+    assert threading.active_count() == 1
     watcher = os.fork()
     if watcher == 0:
         try:
             os.setpgid(0, 0)  # with the nvidia-smi it may be waiting for
             os.close(r)
-            monitor(a, cmd.pid, run_id, w, log)
+            cmd.stdin.close()
+            monitor(a, cmd.pid, run_id, scope, w, log)
         finally:
             os._exit(1)
     os.close(w)
 
-    stop, heard, buf, checked = None, time.monotonic(), b"", a.mem_limit != "cgroup"
+    stop, heard, buf, watched, opened = None, time.monotonic(), b"", False, False
     while stop is None:
         ready, _, _ = select.select([r], [], [], 0.2)
         if ready:
@@ -477,6 +702,7 @@ def main():
             for d in map(json.loads, lines):
                 note(d.get("values", {}))
                 tree.known.update({int(pid): began_at for pid, began_at in d.get("known", {}).items()})
+                watched = True
                 if "stop" in d:
                     stop = (d["stop"], d["words"])
         if stop:
@@ -487,16 +713,13 @@ def main():
             break
         elif time.monotonic() - heard > a.silence_max:
             stop = ("watch", f"no word from the monitor for {a.silence_max:.0f} s")
-        elif not checked and time.time() - began > 3:
+        elif watched and not opened:  # the monitor is at work: now the command may be
+            opened = True
             try:
-                check_cgroup(cmd.pid, a.mem_max_gib * GIB)
-                checked = True
-            except Stop as e:  # systemd-run may still be at it
-                stop = e.args if time.time() - began > 10 else None
-            except FileNotFoundError:
-                pass  # it ended just now; the next turn sees that
-            except Exception as e:
-                stop = ("watch", f"the memory limit could not be read: {e}")
+                cmd.stdin.write(b"go\n")
+                cmd.stdin.close()
+            except BrokenPipeError:
+                pass  # it is gone; the next turn sees that
     status = cmd.poll()
     left = tree.end(a.grace)  # also after a good end: nothing may stay
     try:
@@ -508,7 +731,7 @@ def main():
     ports = [p for p in a.port if port_open(p)]
     report.update(left_processes=left, left_ports=ports)
     if stop:
-        report.update(stop=stop[0], words=stop[1])
+        report.update(stop=stop[0], words=stop[1], **({} if opened else {"outcome": "not started"}))
     else:
         report.update(outcome="done" if status == 0 else "failed", command_status=status)
     if left or ports:

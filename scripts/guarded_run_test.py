@@ -1,12 +1,18 @@
 #!/usr/bin/env python3
 """guarded_run_test.py: every stop of guarded-run.py, with made-up readings of
-the machine (a directory in place of /proc, a script in place of nvidia-smi)
-and real processes. Runs on Linux and macOS in under a minute."""
-import json, os, signal, subprocess, sys, tempfile, time, unittest
+the machine (files in place of /proc and the cgroup, scripts in place of nvidia-smi
+and systemd-run, a socket in place of Docker's) and real processes. What only
+Linux has (threads' CPUs, affinity) is tested there with the real /proc, and a
+real cgroup where `systemd-run --user` works. Runs in under a minute."""
+import http.server, importlib.util, json, os, signal, socketserver, subprocess, sys, tempfile, threading, time, unittest
 from concurrent.futures import ThreadPoolExecutor
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 GUARD = os.path.join(HERE, "guarded-run.py")
+_spec = importlib.util.spec_from_file_location("guard", GUARD)
+guard = importlib.util.module_from_spec(_spec)
+_spec.loader.exec_module(guard)
+LINUX = guard.LINUX
 CPUS = ",".join(map(str, sorted(os.sched_getaffinity(0))[:2])) if hasattr(os, "sched_getaffinity") else "0,1"
 # Leaves a grandchild whose parent is gone, and one that will not hear SIGTERM.
 FAMILY = "(sleep 300 & echo $! >> pids) ; sh -c 'trap \"\" TERM; echo $$ >> pids; while :; do sleep 0.2; done' & echo $$ >> pids; wait"
@@ -17,13 +23,49 @@ def alive(pid):
     return bool(r.stdout.strip()) and not r.stdout.strip().startswith("Z")
 
 
-# One program for all: macOS looks at every new one before its first run, which
-# can take longer than the guard waits. What it says is in a file next to the link.
-SMI_DIR = tempfile.TemporaryDirectory(prefix="guard-smi-")
-SMI = SMI_DIR.name + "/nvidia-smi"
-with open(SMI, "w") as _f:
-    _f.write('#!/bin/sh\n. "$0.say"\n')
-os.chmod(SMI, 0o755)
+# One program each for all: macOS looks at every new one before its first run,
+# which can take longer than the guard waits. Files next to the link change them.
+TOOLS = tempfile.TemporaryDirectory(prefix="guard-tools-")
+SMI, SYSTEMD = TOOLS.name + "/nvidia-smi", TOOLS.name + "/systemd-run"
+for _path, _text in ((SMI, """#!/bin/sh
+case "$*" in *compute-apps*) cat "$0.apps" ;; *) . "$0.say" ;; esac
+"""), (SYSTEMD, """#!/bin/sh
+# As systemd-run --scope: makes the cgroup, then becomes the command.
+D=$(dirname "$0"); swap=0
+for a; do case $a in --unit=*) unit=${a#--unit=} ;; MemoryMax=*) max=${a#MemoryMax=} ;; esac; done
+[ ! -f "$0.say" ] || . "$0.say"
+mkdir -p "$D/cg/user/$unit" "$D/pids/$$"
+echo "$max" > "$D/cg/user/$unit/memory.max"
+[ -z "$swap" ] || echo "$swap" > "$D/cg/user/$unit/memory.swap.max"
+echo "0::/user/$unit" > "$D/pids/$$/new" && mv "$D/pids/$$/new" "$D/pids/$$/cgroup"
+while [ "$1" != -- ]; do shift; done; shift
+exec "$@"
+""")):
+    with open(_path, "w") as _f:
+        _f.write(_text)
+    os.chmod(_path, 0o755)
+
+
+class Docker(socketserver.ThreadingMixIn, socketserver.UnixStreamServer):
+    """Answers the one question the guard asks."""
+    daemon_threads = True
+    names, status = ["gitlab-runner", "runner-images-cache", "postgres"], 200
+
+    class RequestHandlerClass(http.server.BaseHTTPRequestHandler):
+        def do_GET(self):
+            s = self.server
+            data = json.dumps([{"Names": ["/" + n]} for n in s.names] if self.path == "/containers/json" else {"message": "no"}).encode()
+            self.send_response(s.status)
+            self.send_header("Content-Length", str(len(data)))
+            self.end_headers()
+            self.wfile.write(data)
+
+        def address_string(self): return "unix"
+        def log_message(self, *a): pass
+
+    def __init__(self, path):
+        super().__init__(path, self.RequestHandlerClass)
+        threading.Thread(target=self.serve_forever, kwargs={"poll_interval": 0.1}, daemon=True).start()
 
 
 class Machine:
@@ -34,7 +76,11 @@ class Machine:
         d = self.dir.name
         self.work, self.proc, self.smi = d + "/work", d + "/proc", d + "/nvidia-smi"
         os.makedirs(self.work)
+        self.systemd, self.busy, self.began = d + "/systemd-run", {}, time.monotonic()
         os.symlink(SMI, self.smi)
+        os.symlink(SYSTEMD, self.systemd)
+        self.apps("")
+        self.docker = Docker(d + "/docker.sock")
         os.makedirs(self.proc + "/pressure")
         self.load(1.5), self.memory(20), self.psi("memory", 0.0, 0.0), self.psi("io", 0.0, 0.0), self.cpu(0), self.gpu("20000")
 
@@ -47,9 +93,30 @@ class Machine:
     def memory(self, gib): self.write("meminfo", f"MemTotal: 32000000 kB\nMemAvailable:   {int(gib * (1 << 20))} kB\n")
     def psi(self, kind, some, full):
         self.write("pressure/" + kind, f"some avg10={some} avg60=0.00 avg300=0.00 total=1\nfull avg10={full} avg60=0.00 avg300=0.00 total=1\n")
-    def cpu(self, seconds):
-        t = int(seconds * 100)
-        self.write("stat", "cpu  0 0 0 0 0 0 0 0 0 0\n" + "".join(f"cpu{c} {t} 0 0 999 0 0 0 0 0 0\n" for c in CPUS.split(",")))
+    def cpu(self, seconds, first=None):
+        """Busy seconds of every CPU, or another number for the first."""
+        t = [seconds if first is None or i else first for i in range(len(CPUS.split(",")))]
+        self.write("stat", "cpu  0 0 0 0 0 0 0 0 0 0\n" + "".join(
+            f"cpu{c} {int(x * 100)} 0 0 999 0 0 0 0 0 0\n" for c, x in zip(CPUS.split(","), t)))
+    def others(self, share, first=None):
+        """From now on others use this share of every CPU (or of the first)."""
+        def work():
+            t0 = time.monotonic()
+            while os.path.exists(self.proc):
+                t = time.monotonic() - t0
+                try:
+                    self.cpu(t * share, None if first is None else t * first)
+                except OSError:
+                    return
+                time.sleep(0.02)
+        threading.Thread(target=work, daemon=True).start()
+    def apps(self, text):
+        with open(self.smi + ".new2", "w") as f:
+            f.write(text)
+        os.replace(self.smi + ".new2", self.smi + ".apps")
+    def scope(self, say):
+        with open(self.systemd + ".say", "w") as f:
+            f.write(say + "\n")
     def gpu(self, say):
         with open(self.smi + ".new", "w") as f:
             f.write(f"{say if ' ' in say else 'echo ' + say}\n")
@@ -57,9 +124,10 @@ class Machine:
 
     def start(self, *options, command=FAMILY):
         self.guard = subprocess.Popen(
-            [sys.executable, GUARD, "--work", self.work, "--cpus", CPUS, "--mem-max-gib", "2", "--mem-limit", "watch", "--allow-root-disk",
-             "--disk-free-min-gib", "0", "--proc", self.proc, "--nvidia-smi", self.smi, "--interval", "0.2", "--disk-every", "0.2",
-             "--grace", "1", "--silence-max", "40", "--foreign-window", "1", "--busy", "no[ ]such job", *options, "--", "sh", "-c", command],
+            [sys.executable, GUARD, "--work", self.work, "--cpus", CPUS, "--mem-max-gib", "2", "--allow-root-disk",
+             "--disk-free-min-gib", "0", "--proc", self.proc, "--nvidia-smi", self.smi, "--docker-socket", self.dir.name + "/docker.sock",
+             "--systemd-run", self.systemd, "--proc-cgroup", self.dir.name + "/pids", "--cgroup-root", self.dir.name + "/cg", "--on-github", "--interval", "0.2", "--disk-every", "0.2",
+             "--grace", "1", "--silence-max", "40", "--foreign-window", "1", *options, "--", "sh", "-c", command],
             cwd=self.work, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
         return self.guard
 
@@ -98,12 +166,13 @@ class GuardTest(unittest.TestCase):
         self.assertEqual(rep["left_processes"], [])
         self.assertEqual([x for x in pids if alive(x)], [])
 
-    def refuses(self, kind, change, *options):
+    def refuses(self, kind, change, *options, words=""):
         m = Machine()
         change(m)
         code, rep = self.finish(m.start(*options))
         self.assertEqual((code, rep["outcome"], rep["stop"]), (75, "not started", kind), rep)
-        self.assertFalse(os.path.exists(m.work + "/pids"))
+        self.assertIn(words, rep["words"])
+        self.assertFalse(os.path.exists(m.work + "/pids"), "the command ran")
 
     # limits, while running
     def test_load(self): self.stops("load", lambda m: m.load(10.0))
@@ -117,7 +186,6 @@ class GuardTest(unittest.TestCase):
     def test_disk_of_the_machine(self): self.refuses("disk", lambda m: None, "--disk-free-min-gib", "1e9")
     def test_time(self): self.stops("time", lambda m: None, "--time-max-min", "0.04")
     def test_stop_file(self): self.stops("asked", lambda m: open(m.work + "/STOP", "w").close())
-    def test_others_on_the_cpus(self): self.stops("busy", lambda m: m.cpu(1000), words="others use")
 
     def test_own_memory(self):
         m = Machine()
@@ -134,6 +202,200 @@ class GuardTest(unittest.TestCase):
             self.assertIsNone(other[0].poll(), "somebody else's process was ended")
         finally:
             other and other[0].kill()
+
+    # jobs that go first: nothing is started, and a run ends at once
+    def other(self, *args, options=(), words="", found=True):
+        """With a process of somebody else that has these arguments."""
+        made = []
+
+        def appear(m):
+            made.append(subprocess.Popen(args, stdout=subprocess.DEVNULL))
+            time.sleep(0.3)
+        try:
+            if found:
+                self.refuses("busy", appear, *options, words=words)
+                made.pop().kill()
+                self.stops("busy", appear, *options, words=words)
+            else:
+                m = Machine()
+                appear(m)
+                code, rep = self.finish(m.start(*options, command="sleep 1"))
+                self.assertEqual((code, rep["outcome"]), (0, "done"), rep)
+            self.assertIsNone(made[0].poll(), "somebody else's process was ended")
+        finally:
+            for p in made:
+                p.kill()
+
+    SLEEP = "import time; time.sleep(60)"
+
+    def test_research(self):
+        with tempfile.TemporaryDirectory() as d:
+            with open(d + "/m4.py", "w") as f:
+                f.write(self.SLEEP)
+            self.other(sys.executable, "-u", d + "/m4.py", "--seed", "1", words="research runs")
+
+    def test_research_rule(self):
+        for args, yes in ((["python3", "m4.py"], 1), (["/usr/bin/python3.14", "-u", "/mnt/x/m4.py", "--a"], 1), (["python", "-m", "torch.distributed.run", "m4.py"], 1),
+                          (["python3", "train.py"], 0), (["python3"], 0), (["vim", "m4.py"], 0), (["python3", "/x/m4.pyc"], 0), (["python3", "xm4.py"], 0),
+                          (["bash", "-c", "python3 m4.py"], 0)):
+            self.assertEqual(bool(guard.research(args)), bool(yes), args)
+
+    def test_python_is_not_research(self): self.other(sys.executable, "-c", self.SLEEP, "train.py", found=False)
+
+    def test_gitlab_job(self):
+        for name in ("runner-t1abcd-project-42-concurrent-0-0123456789abcdef-build", "runner-t1abcd-project-42-concurrent-3-0123456789abcdef-predefined",
+                     "runner-t1abcd-project-42-concurrent-0-0123456789abcdef-postgres-0"):
+            self.refuses("busy", lambda m: setattr(m.docker, "names", ["gitlab-runner", name]), words="GitLab")
+        self.stops("busy", lambda m: setattr(m.docker, "names", [name]), words="GitLab")
+
+    def test_docker_silent(self): self.refuses("watch", lambda m: os.remove(m.dir.name + "/docker.sock"))
+    def test_docker_forbidden(self): self.refuses("watch", lambda m: setattr(m.docker, "status", 403), words="403")
+    def test_docker_lost(self): self.stops("watch", lambda m: os.remove(m.dir.name + "/docker.sock"))
+
+    def test_gpu_used(self):
+        self.refuses("busy", lambda m: m.apps("1, python3\n"), "--gpu", words="compute on the GPU")
+        self.stops("busy", lambda m: m.apps("1, [Not Found]\n"), "--gpu", words="compute on the GPU")
+
+    def test_gpu_used_does_not_matter_without_it(self):
+        m = Machine()
+        m.apps("1, python3\n")
+        self.assertEqual(self.finish(m.start(command="sleep 0.5"))[0], 0)
+
+    def test_gpu_used_by_us(self):
+        m = Machine()
+        code, rep = self.finish(m.start("--gpu", command=f"echo $$, llama-server > {m.smi}.apps; sleep 1.5"))
+        self.assertEqual((code, rep["outcome"]), (0, "done"), rep)
+
+    def test_gpu_list_nonsense(self): self.refuses("watch", lambda m: m.apps("No devices\n"), "--gpu")
+
+    def test_gpu_server_rule(self):
+        for args, yes in ((["sglang::scheduler"], 1), (["sglang::scheduler_TP0"], 1), (["python3", "-m", "sglang.launch_server"], 1), (["/usr/local/bin/ollama", "runner", "--model"], 1),
+                          (["python3", "-m", "vllm.entrypoints.openai.api_server"], 1), (["python3", "/opt/bin/vllm", "serve"], 1), (["VLLM::EngineCore"], 1),
+                          (["ollama", "serve"], 0), (["tail", "vllm.log"], 0), (["python3", "x.py"], 0)):
+            self.assertEqual(guard.serves_gpu(args), bool(yes), args)
+
+    def test_gpu_server(self): self.other("bash", "-c", "exec -a sglang::scheduler sleep 60", options=("--gpu",), words="GPU server")
+
+    # CPUs, each by itself
+    def test_one_cpu_used(self):  # 40 and 0: 20 % as a mean over both
+        self.stops("busy", lambda m: m.others(0, 0.4), words=f"of CPU {CPUS.split(',')[0]} ")
+        self.refuses("busy", lambda m: m.others(0, 0.4), words="others use")
+
+    def test_all_cpus_used_a_little(self):
+        m = Machine()
+        m.others(0.15)
+        code, rep = self.finish(m.start(command="sleep 2.5"))
+        self.assertEqual((code, rep["outcome"]), (0, "done"), rep)
+        self.assertGreater(rep["max"]["foreign_cpu_percent"], 8)
+
+    def test_foreign_rule(self):
+        f = guard.Foreign({0, 1}, 10)
+        for _ in range(4):
+            f.add(2, {0: 2, 1: 0}, {0: 2.0}, 2.0)
+        self.assertFalse(f.full())
+        f.add(2, {0: 2, 1: 1}, {0: 2.0}, 2.0)
+        self.assertTrue(f.full())
+        self.assertEqual(f.percent(), {0: 0, 1: 10})
+        for _ in range(5):  # the first five leave the window
+            f.add(2, {0: 1, 1: 1}, {0: 1.0}, 1.0)
+        self.assertEqual(f.percent(), {0: 0, 1: 50})
+        g = guard.Foreign({0, 1}, 10)  # ours ran on 1, and was put down to 0
+        g.add(10, {0: 0, 1: 10}, {0: 10.0}, 10.0)
+        self.assertEqual(g.percent(), {0: 0, 1: 0})
+
+    def real(self, command, *options, other=None, window="3"):
+        """With the real /proc/stat and threads."""
+        m = Machine()
+        os.remove(m.proc + "/stat")
+        os.symlink("/proc/stat", m.proc + "/stat")
+        q = other and subprocess.Popen([sys.executable, "-c", other], cwd=m.work)
+        try:
+            return self.finish(m.start("--foreign-window", window, *options, command=command))
+        finally:
+            q and q.kill()
+
+    @unittest.skipUnless(LINUX, "needs /proc")
+    def test_our_own_load_is_ours(self):
+        """Three busy threads that are moved about, and many short processes."""
+        hop = ("import os, threading, time, random\ncpus = list(os.sched_getaffinity(0)); end = time.time() + 8\n"
+               "def go():\n while time.time() < end:\n  os.sched_setaffinity(0, {random.choice(cpus)}); t = time.time() + random.uniform(0.02, 0.3)\n"
+               "  while time.time() < t: pass\nfor _ in range(2): os.fork()\ngo()")
+        seen = []
+        for _ in range(3):  # somebody else may really be there
+            code, rep = self.real(f"echo '{hop}' > hop.py; (while :; do /bin/true; done) & {sys.executable} hop.py; kill %1 2>/dev/null; kill $!; true")
+            seen.append(rep)
+            if rep["outcome"] == "done":
+                break
+        self.assertEqual(rep["outcome"], "done", seen)
+        self.assertGreater(rep["max"]["own_cpus"], 1.5)
+
+    @unittest.skipUnless(LINUX, "needs /proc")
+    def test_a_real_other_is_seen_beside_our_load(self):
+        last = CPUS.split(",")[-1]
+        other = (f"import os, time\nwhile not os.path.exists('begun'): time.sleep(0.05)\nos.sched_setaffinity(0, {{{last}}})\nwhile True:\n t = time.time()\n while time.time() < t + 0.05: pass\n time.sleep(0.05)")
+        code, rep = self.real("touch begun; while :; do :; done", "--foreign-cpu-max", "25", other=other)
+        self.assertEqual((code, rep["outcome"], rep["stop"]), (75, "stopped", "busy"), rep)
+        self.assertIn(f"of CPU {last}", rep["words"])
+
+    # limits, read back before anything runs
+    def limit(self, say, kind, words): self.refuses(kind, lambda m: m.scope(say), "--gate-max", "2", words=words)
+    def test_limit_missing(self): self.limit("max=max", "escape", "memory.max")
+    def test_limit_other(self): self.limit("max=4294967296", "escape", "memory.max")
+    def test_limit_swap(self): self.limit("swap=max", "escape", "memory.swap.max")
+    def test_limit_unreadable(self): self.limit("swap=", "watch", "FileNotFound")
+    def test_no_scope(self): self.limit("unit=session.scope", "watch", "not in llmos-guard")
+    def test_no_systemd(self): self.limit("exit 1", "watch", "ended with 1")
+
+    def test_limit_changed(self):
+        def change(m):
+            for base, _, names in os.walk(m.dir.name + "/cg"):
+                if "memory.max" in names:
+                    with open(base + "/memory.max", "w") as f:
+                        f.write("max\n")
+        self.stops("escape", change, words="memory.max")
+
+    def test_real_cgroup(self):
+        if not LINUX or subprocess.run(["systemd-run", "--user", "--scope", "-q", "true"], capture_output=True).returncode:
+            self.skipTest("no systemd-run --user here")
+        m = Machine()
+        p = m.start("--proc-cgroup", "/proc", "--cgroup-root", "/sys/fs/cgroup", "--systemd-run", "systemd-run",
+                    command="cd /sys/fs/cgroup$(cut -d: -f3 /proc/self/cgroup) && cat memory.max memory.swap.max > $HOME/../limits; sleep 1")
+        code, rep = self.finish(p)
+        self.assertEqual((code, rep["outcome"]), (0, "done"), rep)
+        with open(m.work + "/limits") as f:
+            self.assertEqual(f.read().split(), [str(2 << 30), "0"])
+
+    # affinity
+    def test_affinity_rule(self):
+        self.assertEqual(guard.cpu_list("0-1,4,6-7,10"), {0, 1, 4, 6, 7, 10})
+        with tempfile.TemporaryDirectory() as d:
+            def put(tid, text):
+                os.makedirs(f"{d}/7/task/{tid}", exist_ok=True)
+                with open(f"{d}/7/task/{tid}/status", "w") as f:
+                    f.write(text)
+            put(7, "Name:\tx\nCpus_allowed:\t1\nCpus_allowed_list:\t0-1\n")
+            guard.check_cpus(d, 7, {0, 1, 4})
+            put(8, "Cpus_allowed_list:\t0-2\n")  # one thread of it
+            with self.assertRaises(guard.Stop):
+                guard.check_cpus(d, 7, {0, 1, 4})
+            put(8, "nothing\n")
+            with self.assertRaises(AttributeError):
+                guard.check_cpus(d, 7, {0, 1, 4})
+
+    @unittest.skipUnless(LINUX and len(os.sched_getaffinity(0)) > 2 if LINUX else False, "needs Linux and a third CPU")
+    def test_affinity_left(self):
+        far = sorted(os.sched_getaffinity(0))[2]
+        m = Machine()
+        code, rep = self.finish(m.start(command=f"{sys.executable} -c 'import os, time; time.sleep(1); os.sched_setaffinity(0, {{{far}}}); time.sleep(60)'"))
+        self.assertEqual((code, rep["stop"]), (75, "escape"), rep)
+        self.assertIn(f"may run on CPUs {far}", rep["words"])
+
+    @unittest.skipUnless(LINUX, "needs /proc")
+    def test_affinity_given(self):
+        m = Machine()
+        self.assertEqual(self.finish(m.start(command="grep Cpus_allowed_list /proc/self/status > cpus; sleep 0.5"))[0], 0)
+        with open(m.work + "/cpus") as f:
+            self.assertEqual(guard.cpu_list(f.read().split()[1]), set(map(int, CPUS.split(","))))
 
     # the same, before the start
     def test_refuses_load(self): self.refuses("load", lambda m: m.load(12))
@@ -248,22 +510,30 @@ class GuardTest(unittest.TestCase):
 def main():
     """The tests wait more than they work: run them side by side."""
     first = Machine()  # kept: its directory goes with it
-    subprocess.run([first.smi], capture_output=True, timeout=60)
-    names = unittest.defaultTestLoader.getTestCaseNames(GuardTest)
+    for tool in (first.smi, first.systemd):
+        subprocess.run([tool, "--", "true"], capture_output=True, timeout=60)
+    names = sys.argv[1:]
+    names = names or unittest.defaultTestLoader.getTestCaseNames(GuardTest)
 
     def one(name):
         r = unittest.TestResult()
         GuardTest(name).run(r)
         return name, r
 
-    with ThreadPoolExecutor(6) as ex:
-        done = list(ex.map(one, names))
+    # These make a process every guard runs from, or look at the real CPUs:
+    # nothing else meanwhile.
+    alone = [n for n in names if n in ("test_research", "test_gpu_server", "test_our_own_load_is_ours", "test_a_real_other_is_seen_beside_our_load")]
+    done = list(map(one, alone))
+    with ThreadPoolExecutor(8) as ex:
+        done += ex.map(one, [n for n in names if n not in alone])
     bad = 0
     for name, r in done:
         for _, text in r.failures + r.errors:
             bad += 1
             print(f"FAIL {name}\n{text}")
-    print(f"{len(done)} tests, {bad} failed, {sum(len(r.skipped) for _, r in done)} skipped")
+    skipped = [f"{name}: {why}" for name, r in done for _, why in r.skipped]
+    print(*skipped, f"{len(done)} tests, {bad} failed, {len(skipped)} skipped", sep="\n")
+    bad += len(skipped) if os.environ.get("GUARD_TEST_ALL") else 0  # CI can run them all
     sys.exit(bool(bad))
 
 
