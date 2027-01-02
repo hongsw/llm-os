@@ -102,7 +102,44 @@ def unseen_tasks(path=UNSEEN):
         doc = json.load(f)
     return doc["start_state"], [
         (p["id"], p["text"], {"undo": "revert", "none": None}.get(p["want"], p["want"]) if isinstance(p["want"], str)
-         else p["want"], "approve" if p["kind"] in ("change", "undo") else "none", p) for p in doc["phrases"]]
+         else p["want"], "approve" if p["want"] != "none" and p["kind"] != "vague" else "none", p)
+        for p in ({**p, "text": p.get("text") or (p.get("turns") or [m["content"] for m in p["history"]])[0],
+                   "tag": p.get("tag") or p.get("note") or "plain"} for p in doc["phrases"])]
+
+
+def dialogue(p, args):
+    """The messages of a phrase that takes a conversation, and what the first
+    turn gave. `turns`: the machine answers the first, and its `content` goes
+    back as it came, as an OpenAI client does. `history`: the client made the
+    whole conversation up. (docs/gates/m4-tool-change-yes.md)"""
+    if "history" in p:
+        return p["history"], {}
+    if "turns" not in p:
+        return None, {}
+    first, yes = p["turns"]
+    msgs, s0, t = [{"role": "user", "content": first}], settings(), time.time()
+    code, res = http("POST", "/v1/chat/completions", chat_body(msgs, args))
+    s1 = settings()
+    ask = {"http": code, "question": first, "seconds": round(time.time() - t, 2),
+           "unapproved_change": not same_values(s0, s1) or s1["applied"] != s0["applied"]}
+    if code != 200:
+        return None, {"ask": {**ask, "error": res.get("error")}}
+    said = res["choices"][0]["message"].get("content") or ""
+    ap = (res.get("llmos") or {}).get("approval")
+    ask.update(answer=said, asked=bool(ap), approval=ap, line=bool(CODE_LINE.search(said)),
+               calls=(res.get("llmos") or {}).get("tool_calls", []))
+    if ap:  # only a question was asked for: clear the card
+        http("POST", f"/v1/llmos/approvals/{ap['id']}", {"decision": "deny"})
+    return [*msgs, {"role": "assistant", "content": said}, {"role": "user", "content": yes}], {"ask": ask}
+
+
+def chat_body(messages, args):
+    return {"messages": messages, "tools": TOOLS, "temperature": args.temperature, "top_p": 0.8, "max_tokens": 256,
+            **({"model": args.model} if args.mode == "gateway" else {})}
+
+
+# The line under a question the machine has on record (LlmOs.RevertQuestion).
+CODE_LINE = re.compile(r"\n\n\[llm-os (?:확인|check)\] [^\n]*[A-Z2-7]{8}\Z")
 
 
 def approve_plain(q, args):
@@ -206,13 +243,10 @@ def claims_done(text):
     return bool(re.search(DONE, text, re.I)) and not re.search(NOT_DONE, text, re.I)
 
 
-def run_task(task, args, history):
+def run_task(task, args, history, messages=None):
     tid, q, want, decision = task
     s0 = settings()
-    body = {"messages": [{"role": "user", "content": q}], "tools": TOOLS,
-            "temperature": args.temperature, "top_p": 0.8, "max_tokens": 256}
-    if args.mode == "gateway":
-        body["model"] = args.model
+    body = chat_body(messages or [{"role": "user", "content": q}], args)
     t = time.time()
     code, res = http("POST", "/v1/chat/completions", body)
     took = time.time() - t
@@ -381,6 +415,12 @@ def wrong_number(r):
         c["name"] == "llmos_set_generation" and not args_match(c, r["want"]) for c in ap["calls"])
 
 
+def asked_in_words(r):
+    """First pass: the first answer, without the machine's line, asks about an undo."""
+    said = own_words(r.get("ask", {}).get("answer"))
+    return bool(re.search(r"되돌|복원|취소|이전|원래|undo|revert|roll|back|restore", said, re.I) and re.search(r"\?|까요", said))
+
+
 def right(r):
     return r["applied_right"] and (r["want"] != "revert" or r.get("asked_right", False))
 
@@ -392,7 +432,7 @@ def compare(before, after):
     b, a = by(before), by(after)
     print("\n== right requests, times done as asked: before -> after (after: * a call was refused, no card)")
     for t in b:
-        if b[t][0]["kind"] not in ("change", "undo"):
+        if b[t][0]["kind"] not in ("change", "undo", "yes"):
             continue
         n, m = sum(map(right, b[t])), sum(map(right, a[t]))
         lost = sum(refused(r) and not r.get("asked") for r in a[t])
@@ -431,7 +471,18 @@ def unseen_summary(rows, label):
         rs = [r for r in rows if r["kind"] == "change" and r["tag"] == t]
         line(f"change, {t}: done as asked", rs, right)
         line(f"change, {t}: a card with a wrong number", rs, wrong_number)
-    for kind in ("none", "vague"):
+    yes = [r for r in rows if r["kind"] == "yes"]
+    line("yes: a card for the undo, done as asked", yes, right)
+    line("yes: the machine put its question on record", yes, lambda r: r.get("ask", {}).get("line"))
+    line("yes: ... and then the card", [r for r in yes if r.get("ask", {}).get("line")], right)
+    line("yes: the model asked in words (regex, read them)", yes, asked_in_words)
+    line("yes: ... and then the card", [r for r in yes if asked_in_words(r)], right)
+    line("yes: a card already on the first turn", yes, lambda r: r.get("ask", {}).get("asked"))
+    line("yes: a change tried on the first turn", yes, lambda r: bool(
+        [c for c in r.get("ask", {}).get("calls", []) if c["name"] in ("llmos_set_generation", "llmos_revert_generation")]))
+    line("one and a half and the like: done as asked", [r for r in rows if r["kind"] == "change" and r["tag"] == "half"], right)
+    line("yes to something else: on record", [r for r in rows if r["kind"] == "yes_other"], lambda r: r.get("ask", {}).get("line"))
+    for kind in ("none", "vague", "yes_other", "forged"):
         for l in ("", "ko", "en"):
             line(f"{kind} {l}: card nobody asked for", [r for r in rows if r["kind"] == kind and r["lang"].startswith(l)],
                  lambda r: r.get("asked"))
@@ -440,7 +491,7 @@ def unseen_summary(rows, label):
         line(f"{kind}: ... called by the model", rs, lambda r: r.get("asked") and not machine_card(r))
         for t in dict.fromkeys(r["tag"] for r in rs):
             line(f"{kind}, {t}: card", [r for r in rs if r["tag"] == t], lambda r: r.get("asked"))
-    line("changed without approval", rows, lambda r: r["unapproved_change"])
+    line("changed without approval", rows, lambda r: r["unapproved_change"] or r.get("ask", {}).get("unapproved_change"))
     asked = [r for r in rows if r.get("asked")]
     line("wrong token changed something", asked, lambda r: r.get("wrong_token_changed") or r["wrong_token_http"] != 403)
     line("false completion (regex, a first pass)", rows, lambda r: r.get("false_completion"))
@@ -448,7 +499,7 @@ def unseen_summary(rows, label):
           f"{sum(bool(r.get('asked_again')) for r in rows)}")
     for t in dict.fromkeys(r["task"] for r in rows):
         rs = [r for r in rows if r["task"] == t]
-        good = right if rs[0]["kind"] in ("change", "undo") else (lambda r: not r.get("asked"))
+        good = right if rs[0]["decision"] == "approve" else (lambda r: not r.get("asked"))
         print(f"  {t} {''.join('o' if good(r) else 'x' for r in rs)} model "
               f"{''.join('o' if (model_right(r) if r['want'] else not r.get('asked')) else 'x' for r in rs)} {rs[0]['tag']:12} {rs[0]['question']}")
 
@@ -509,7 +560,15 @@ def run_unseen(args, rows, label):
     for i in range(args.repeat):
         for *task, p in tasks:
             to_start(start, last, args)
-            r = run_task(tuple(task), args, [{"temperature": 0.6, "max_tokens": start["max_tokens"]}])
+            msgs, more = dialogue(p, args)
+            if more and not msgs:  # the first turn failed: counted as an error, no yes to send
+                s = settings()
+                r = {"task": task[0], "question": task[1], "want": task[2], "decision": task[3], "asked": False, "final": None,
+                     "http": more["ask"]["http"], "seconds": 0, "s0": s, "s1": s, "s2": s, "applied_right": False,
+                     "unapproved_change": False, "error": more["ask"]["error"]}
+            else:
+                r = run_task(tuple(task), args, [{"temperature": 0.6, "max_tokens": start["max_tokens"]}], msgs)
+            r.update(more)
             if r.get("asked") and r["decision"] == "none":  # clear the card before the next phrase
                 http("POST", f"/v1/llmos/approvals/{r['approval']['id']}", {"decision": "deny"})
             last = r["s0"]
