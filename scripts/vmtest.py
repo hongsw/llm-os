@@ -172,7 +172,7 @@ def free_port():
 
 
 # The tests use the API without a key, on 127.0.0.1. Said for both kernels: left
-# alone the machine makes itself a key, except from an image of mkusb.sh.
+# alone the machine makes itself a key.
 OPEN = "llmos.api_key_auto=0"
 
 

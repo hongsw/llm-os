@@ -14,26 +14,30 @@ seconds since QEMU was started:
 
 The host-side /healthz poll is the method meant for a real machine with no
 serial port (docs/n100-baremetal.md). Same environment as run-usb.sh
-(FIRMWARE, MEM, SMP, HTTP_PORT). Standard library only; run on the KVM host.
+(FIRMWARE, MEM, SMP, HTTP_PORT), and API_KEY: the key the image was made with
+(mkusb.sh API_KEY=; an image made without one makes a key nobody here can
+read, so give both the same). Standard library only; run on the KVM host.
 """
-import json, os, statistics, subprocess, sys, threading, time, urllib.request
+import json, os, statistics, subprocess, sys, threading, time, urllib.error, urllib.request
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 PORT = os.environ.get("HTTP_PORT", "18080")
 BASE = "http://127.0.0.1:" + PORT
-NAME = "llmos-qemu-usb-test"
+NAME = os.environ.get("LLMOS_QEMU_NAME", "llmos-qemu-usb-test")
+KEY = os.environ.get("API_KEY")
+AUTH = {"authorization": "Bearer " + KEY} if KEY else {}
 PROMPT = "What is a unikernel? Answer in one sentence."
 
 
 def get(path, timeout=1):
-    with urllib.request.urlopen(BASE + path, timeout=timeout) as r:
+    with urllib.request.urlopen(urllib.request.Request(BASE + path, headers=AUTH), timeout=timeout) as r:
         return r.status, r.read()
 
 
 def stream(t0):
     body = json.dumps({"stream": True, "max_tokens": 48, "temperature": 0,
                        "messages": [{"role": "user", "content": PROMPT}]}).encode()
-    req = urllib.request.Request(BASE + "/v1/chat/completions", body, {"content-type": "application/json"})
+    req = urllib.request.Request(BASE + "/v1/chat/completions", body, {"content-type": "application/json", **AUTH})
     first = None; text = ""
     with urllib.request.urlopen(req, timeout=300) as res:
         for raw in res:
@@ -83,6 +87,9 @@ def boot(image):
                 if json.loads(get("/v1/llmos/status")[1]).get("engine", {}).get("status") == "ready":
                     r["ready"] = time.time() - t0
                     break
+            except urllib.error.HTTPError as e:
+                if e.code == 401:
+                    sys.exit("401: give API_KEY= the key the image was made with (scripts/mkusb.sh API_KEY=)")
             except Exception:
                 pass
             time.sleep(0.1)
