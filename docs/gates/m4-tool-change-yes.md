@@ -6,7 +6,7 @@
 
 - **전**: 구현 직전의 main `71d3a1e`. **뒤**: 이 구현의 커밋.
 - **모델**: 내장 0.5B(Qwen2.5-0.5B-Instruct Q4_K_M), 게이트웨이 3B(Qwen2.5-3B-Instruct Q4_K_M).
-- 같은 커널, 같은 시험 스크립트(뒤 커밋의 것), 같은 문구와 바퀴 수를 쓴다. initramfs만 다르다.
+- 같은 커널, 같은 시험 스크립트(묶음에 든 것), 같은 문구와 바퀴 수를 쓴다. initramfs만 다르다.
 
 ## 문구
 
@@ -27,66 +27,106 @@
 
 ## 실행
 
-linux-builder의 시간을 배정받은 뒤, 공용 체크아웃이 아닌 새 디렉터리에서 한다.
+linux-builder는 공용이고 루트 디스크가 거의 찼다. 그래서 서버에서는 빌드도 Docker도 쓰지 않는다. 필요한 것을 다른 곳에서 한 묶음으로 만들어 `/mnt/data` 아래 작업 디렉터리로 옮기고, 감시 스크립트 아래에서만 돌린다. 시간을 배정받기 전에는 접속하지 않는다.
+
+### 묶음
+
+| 부분 | 들어 있는 것 | 크기(잰 값) |
+|---|---|---|
+| core | 커널, 전·뒤 initramfs, 0.5B 볼륨, QEMU 10.0.13과 라이브러리, 시험 스크립트 | 742 MiB (압축 570 MiB) |
+| gpu | llama.cpp b13409 서버와 CUDA 12.8 라이브러리, 3B 모델 | 3,495 MiB |
+
+core는 CI가 이미 만들었다: [실행 53278433313](https://github.com/hongsw/llm-os/actions/runs/53278433313)의 `measure-754-core`(2027-02-01까지 보관, `core.tar.zst`의 SHA-256 `cca16ddf39fe061cd17dad8d13e61cdc67e772551da9a380a64f0e6c6daa6a84`).
+
+| 파일 | SHA-256 | 출처 |
+|---|---|---|
+| 커널 | `f12b991ff8c0a7c30d44877c97eab7f8897daef3ddf375de9f964dd158819c3d` | 전과 뒤가 같다 |
+| 전 initramfs | `1ce8d7d42fcf98af556e9ee00fa31a00c20f62860dea7d8908bb9b75fe339462` | main `1a399ae`의 CI 산출물. `71d3a1e`와는 문서만 다르다 |
+| 뒤 initramfs | `65e07d612560e36d401eff9362d563278a2eeb562c04fb3db84df50730189917` | `664f1ee`의 CI 산출물 |
+| 0.5B 볼륨 | `18499dbe5f02f5ad13273343d34bb7466ebfe3462e0dd38a70fd115f085ad444` | CI 캐시 |
+
+두 initramfs를 풀어 견주면 이 구현이 고친 모듈, 빌드 시각을 담는 `AdminToken`, 릴리스 파일(부트 스크립트, 쿠키)만 다르다.
+
+3B 가중치는 연구용 라이선스라 공개 산출물에 넣지 않고, 아래처럼 옮기기 직전에 고정한 주소에서 받는다. Docker는 필요 없다.
 
 ```sh
-# 준비: 전과 뒤의 initramfs. 커널과 모델 볼륨은 같은 것을 쓴다
-git clone https://github.com/hongsw/llm-os.git after && git clone after before
-git -C after checkout feat/verified-revert-yes
-git -C before checkout 71d3a1e
-(cd before && UI=none scripts/build.sh initramfs)
-cd after
-UI=none scripts/build.sh initramfs && make kernel-asterinas model model-volume
-mkdir -p build/before/asterinas build/logs
-cp ../before/build/initramfs.cpio.gz build/before/
-cp build/asterinas/aster-nix-osdk-bin build/before/asterinas/
-sha256sum build/initramfs.cpio.gz build/before/initramfs.cpio.gz build/asterinas/aster-nix-osdk-bin
-
-D=docs/gates/m4-tool-change-yes
-export LLMOS_QEMU_DOCKER=1 ACCEL=kvm CPU=host,+x2apic HTTP_PORT=18080
-T="--repeat 3 --tasks unseen --phrases $D/phrases.json"
-
-# 내장 0.5B. 실행마다 새 디스크
-cp build/model.raw build/run.raw
-BUILD=build/before MODEL_IMG=build/run.raw MEM=2G SMP=6 scripts/tool-change-test.py builtin --label before $T --out $D/builtin-0.5b-before.jsonl
-cp build/model.raw build/run.raw
-BUILD=build MODEL_IMG=build/run.raw MEM=2G SMP=6 scripts/tool-change-test.py builtin --label after $T --out $D/builtin-0.5b-after.jsonl
-
-# 게이트웨이 3B. models/에 qwen2.5-3b-instruct-q4_k_m.gguf가 있어야 한다
-docker run -d --rm --name llmos-754-upstream --gpus all -p 127.0.0.1:18198:8080 \
-  -v "$PWD/models:/models:ro" ghcr.io/ggml-org/llama.cpp:server-cuda \
-  -m /models/qwen2.5-3b-instruct-q4_k_m.gguf --jinja -c 4096 -ngl 99 \
-  --alias qwen2.5-3b-instruct --host 0.0.0.0 --port 8080
-G="--upstream http://10.0.2.2:18198/v1 --model qwen2.5-3b-instruct"
-BUILD=build/before MODEL_IMG= MEM=1G SMP=2 scripts/tool-change-test.py gateway --label before $G $T --out $D/gateway-3b-before.jsonl
-BUILD=build MODEL_IMG= MEM=1G SMP=2 scripts/tool-change-test.py gateway --label after $G $T --out $D/gateway-3b-after.jsonl
-
-# 채점
-for m in builtin-0.5b gateway-3b; do
-  scripts/tool-change-test.py summary $D/$m-before.jsonl
-  scripts/tool-change-test.py summary $D/$m-after.jsonl
-  scripts/tool-change-test.py compare $D/$m-before.jsonl $D/$m-after.jsonl
-done
+# 서버가 아닌 곳에서. 빈 공간 6 GB
+gh run download 53278433313 --repo hongsw/llm-os -n measure-754-core
+zstd -dc core.tar.zst | tar -xf -
+python3 bundle/repo/scripts/measure-bundle.py check --out bundle
+python3 bundle/repo/scripts/measure-bundle.py gpu --out bundle
+rsync -a --bwlimit=50000 bundle linux-builder:/mnt/data/bot-work/<날짜>/llm-os-754/
 ```
 
-`/dev/kvm`에 쓸 권한이 없는 사용자면 `scripts/qemu.sh`가 컨테이너에 KVM을 넘기지 않는다. 지난 측정에서는 측정용 체크아웃에서만 그 줄의 `-w`를 `-e`로 바꿨다.
-
-## 필요한 자원과 시간
-
-| 실행 | CPU | 메모리 | GPU |
-|---|---|---|---|
-| 내장 0.5B | 게스트 6 vCPU | 게스트 2 GB | 없음 |
-| 게이트웨이 3B | 게스트 2 vCPU와 llama.cpp 서버 | 게스트 1 GB와 서버 | 3B Q4 한 개. 지난 측정에서 여유가 3,767 → 1,261 MiB로 줄었다(약 2.5 GB) |
-
-한 실행은 192줄(64개 × 3바퀴)이고, `yes`·`yes_other`는 질문을 받는 요청이 하나 더 있어 모두 264요청이다. 지난 측정에서 결정까지 포함해 요청 하나에 0.5B가 1.7~3.7초, 3B가 2.1~3.0초 걸렸으므로 한 실행은 약 8~16분, 네 실행을 차례로 하면 약 35~60분으로 어림한다. 이미지 빌드, 모델 내려받기, 답을 읽는 시간은 넣지 않았다. 장비가 바쁘면 늘어난다. 0.5B의 전과 뒤는 CPU를 나눠 쓰면 시간 초과가 결과에 섞일 수 있으니 동시에 돌리지 않는다.
-
-## 멈추고 정리하기
+### 측정
 
 ```sh
-# 멈추기: 스크립트를 Ctrl-C로 끊고, 남은 것이 있으면 이 두 이름만 내린다
-docker kill llmos-qemu-tool-state-test llmos-754-upstream
-docker ps --filter name=llmos-qemu-tool-state-test --filter name=llmos-754-upstream   # 비어 있어야 한다
-# 정리: 결과(*.jsonl)를 옮긴 뒤, 위에서 만든 before/와 after/ 디렉터리만 지운다
+cd /mnt/data/bot-work/<날짜>/llm-os-754
+bundle/repo/scripts/measure-yes.sh 0.5b     # 전과 뒤를 이어서
+bundle/repo/scripts/measure-yes.sh 3b
 ```
 
-스크립트는 끝나면 게스트를 스스로 내린다. 공용 vLLM과 다른 컨테이너는 건드리지 않는다.
+결과는 `results/0.5b-<시각>/{before,after}.jsonl`과 `results/3b-<시각>/…`에 남는다. 이 저장소로 옮겨 채점한다.
+
+```sh
+scripts/tool-change-test.py summary before.jsonl
+scripts/tool-change-test.py summary after.jsonl
+scripts/tool-change-test.py compare before.jsonl after.jsonl
+```
+
+QEMU는 원본 디스크에 쓰지 않고 작업 디렉터리의 임시 파일에 쓴다(`-snapshot`). 그래서 실행마다 디스크가 새것이다. `HOME`, `TMPDIR`, 캐시, 로그도 작업 디렉터리 안이다. 게스트와 llama.cpp는 `127.0.0.1`에만 연다. 포트는 `HTTP_PORT=18081 UPSTREAM_PORT=18199`로 바꿀 수 있다.
+
+### 감시와 중단
+
+`measure-yes.sh`는 [`guarded-run.py`](../../scripts/guarded-run.py) 아래에서 돈다. 2초마다 보고, 하나라도 걸리면 자기가 띄운 프로세스만 끝낸다(SIGTERM, 10초 뒤 SIGKILL). 시작 전에도 같은 것을 보고, 걸리면 아무것도 띄우지 않는다.
+
+| 조건 | 값 |
+|---|---|
+| CPU | `0,1,4,6,7,10`에 고정 |
+| 메모리 상한 | 0.5B 4 GiB, 3B 7 GiB. cgroup(`systemd-run --user`)이 막고, 감시도 따로 센다 |
+| 디스크 | 작업 디렉터리 30 GiB, 그 디스크의 여유 5 GiB 미만 |
+| 1분 부하 | 10 이상 |
+| MemAvailable | 8 GiB 이하 |
+| PSI avg10 | 메모리 some 1% 이상, I/O full 10% 이상 |
+| GPU 여유(3B) | 시작 전 4 GiB 미만, 도는 동안 1 GiB 미만 |
+| 경합 | GitHub Actions 작업(`Runner.Worker`)이 있음. 또는 남이 배정된 CPU의 25%를 넘게 씀(10초 평균, 이 값은 제안이다) |
+| 시간 | 모델마다 90분 |
+| 감시 실패 | 값을 못 읽음, 이상한 값, 응답 없음, 감시 프로세스가 죽음 |
+
+연구 작업의 이름은 모른다. 장비 담당이 알려 주면 `GUARD="--busy '정규식'"`처럼 더하되(공백 없는 정규식), `--busy`를 쓰면 기본값이 빠지므로 `--busy Runner\.Worker`도 함께 적는다.
+
+멈추려면 작업 디렉터리에 `STOP` 파일을 만든다. 마지막 줄과 `guard-<모델>.json`에 까닭, 최댓값, 남은 프로세스와 포트가 적힌다. 종료 코드는 정상 0, 중단 75, 무엇인가 남음 70이다. 중단된 결과는 `results/<모델>.partial`에만 남고, 다시 시작하면 지우고 전부터 다시 잰다. 정리는 결과를 옮긴 뒤 작업 디렉터리를 지우면 된다.
+
+## 자원과 시간
+
+잰 값은 모두 GitHub CI 러너(KVM, 논리 CPU 4개 = 물리 2코어, 16 GB)에서 나왔다. 고정한 문구가 아닌 옛 과제 8개(`DRY=1`)를 썼다. linux-builder에서는 아무것도 재지 않았다.
+
+| | 잰 값 | 상한 |
+|---|---|---|
+| 0.5B: 메모리(QEMU) | 1.0 GiB | 4 GiB |
+| 0.5B: CPU | 게스트 vCPU 수만큼 늘 꽉 쓴다(3개면 3.0) | 배정된 6개 |
+| 3B: 메모리(QEMU와 llama.cpp, **CPU로 추론**) | 4.3 GiB | 7 GiB |
+| 3B: CPU(같은 조건) | 2.1 | 배정된 6개 |
+| 작업 디렉터리 | 4.1 GiB | 30 GiB |
+| I/O PSI full | 0.5B 0.9%, 3B 2.4% | 10% |
+
+3B를 GPU로 돌릴 때의 호스트 메모리와 CPU는 재지 못했다. GPU 메모리는 지난 측정에서 약 2.5 GB였다.
+
+묶음의 파일은 시작할 때 천천히(최대 50 MiB/s, 디스크를 기다리는 시간 4% 이하) 읽어 체크섬을 확인하고 페이지 캐시에 올린다. 이렇게 하지 않으면 모델을 읽는 것만으로 CI에서 I/O PSI가 10%를 넘었다.
+
+**vCPU는 3개로 한다.** llama.cpp의 스레드는 서로 기다리는 동안에도 CPU를 쓰고, 하나가 밀리면 모두 기다린다. 물리 3코어에 6개를 올리면 QEMU와 시험 스크립트가 쓸 자리가 없고, 우리만으로 1분 부하가 6쯤 되어 중단 기준 10에 가까워진다. 3개면 3쯤이다. CI의 물리 2코어에서 4개와 2개를 번갈아 견주니 2개가 요청에서 약 10~20% 느렸을 뿐이다. 전과 뒤는 한 명령이 같은 값으로 잇달아 돌린다. 지난 측정은 6 vCPU였으므로 지난 시간과는 견주지 않는다. 3B의 게스트는 추론하지 않으므로 지난번처럼 2개다.
+
+가장 긴 답도 CI에서 7초쯤이었고 시험의 제한 시간은 15분이라, 느려져도 시간 초과로 실패할 가능성은 낮다.
+
+시간 어림: 한 실행은 192줄(64개 × 3바퀴)과 먼저 묻는 72요청, 모두 264요청이다. 지난 linux-builder 측정의 요청당 시간(0.5B 1.7~3.7초, 3B 2.1~3.0초)에 0.5B만 vCPU 감소분 20%를 더하면 전과 뒤를 합쳐 0.5B 18~40분, 3B 18~27분이다. 부팅과 파일 읽기를 더해 모두 **40~75분**이다. 중단되면 그 모델을 처음부터 다시 한다.
+
+## 서버에서 확인하지 못한 가정
+
+- `/dev/kvm`을 그 사용자가 읽고 쓸 수 있다. CPU에 AVX2가 있다.
+- `/mnt/data`는 루트와 다른 디스크이고 실행 파일을 돌릴 수 있다(`noexec`이 아니다).
+- `python3` 3.9 이상, `bash`, `curl`, `free`가 있다. QEMU와 Docker는 없어도 된다.
+- 커널에 PSI가 켜져 있고 cgroup v2이며, `systemd-run --user`가 메모리 한도를 걸 수 있다. 안 되면 시작하지 않거나 10초 안에 멈춘다. 그때는 `GUARD="--mem-limit watch"`로 감시만으로 막을 수 있지만 더 약하다.
+- NVIDIA 드라이버가 CUDA 12.8(570 이상)을 지원하고 `libcuda.so.1`이 `ldconfig`에 있다. **RTX 5090에서 이 묶음을 돌려 본 적은 없다.** GPU에 올리지 못하면 CPU로 재지 않고 멈춘다.
+- CPU 0·6, 1·7, 4·10이 각각 같은 물리 코어다.
+
+`systemd-run`은 범위를 시작할 때 systemd 저널에 몇 줄을 남긴다. 저널이 루트에 있으면 그만큼은 루트에 쓰인다. CI에서 본 결과 그 밖에 이 측정이 작업 디렉터리 밖에 쓴 파일은 찾지 못했다.
