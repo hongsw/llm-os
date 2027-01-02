@@ -1,0 +1,18 @@
+{
+  "source": "synthetic",
+  "device": "macOS-26.7.3-arm64-arm-64bit-Mach-O",
+  "model_sha256": "03d79e90ea4ebf803f2d17a1f5ae553111350d8990f7c273d6ae5bc511376f2e",
+  "setup": "stub-upstream.py source SHA256, saved-smoke-model, {'messages': [{'role': 'user', 'content': 'What is a unikernel?'}], 'temperature': 0, 'max_tokens': 8, 'stream': False}, 20s per phase",
+  "llm_os_build": "not run",
+  "linux_app_build": "host Router subset 1a399ae82ff8a967ab3a85614d59a7555219b8ba, Supervisor 4.3.0 autostart=true autorestart=unexpected startsecs=0",
+  "trials": [
+    {
+      "id": "kill-1",
+      "kind": "recovery",
+      "llm_os": null,
+      "linux_app": {
+        "status": "ok"
+      }
+    }
+  ]
+}

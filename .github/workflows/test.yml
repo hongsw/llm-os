@@ -67,3 +67,10 @@ jobs:
         run: |
           mix deps.get
           mix test
+      - name: Supervised gateway smoke (loopback stub)
+        run: |
+          python3 -m venv "$RUNNER_TEMP/autostart"
+          source "$RUNNER_TEMP/autostart/bin/activate"
+          python -m pip install supervisor==4.3.0
+          python bench/autostart/test_summarize.py
+          python bench/autostart/test_smoke.py
