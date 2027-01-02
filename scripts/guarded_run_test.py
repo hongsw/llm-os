@@ -17,6 +17,15 @@ def alive(pid):
     return bool(r.stdout.strip()) and not r.stdout.strip().startswith("Z")
 
 
+# One program for all: macOS looks at every new one before its first run, which
+# can take longer than the guard waits. What it says is in a file next to the link.
+SMI_DIR = tempfile.TemporaryDirectory(prefix="guard-smi-")
+SMI = SMI_DIR.name + "/nvidia-smi"
+with open(SMI, "w") as _f:
+    _f.write('#!/bin/sh\n. "$0.say"\n')
+os.chmod(SMI, 0o755)
+
+
 class Machine:
     """A quiet machine; a test makes it busy."""
 
@@ -25,6 +34,7 @@ class Machine:
         d = self.dir.name
         self.work, self.proc, self.smi = d + "/work", d + "/proc", d + "/nvidia-smi"
         os.makedirs(self.work)
+        os.symlink(SMI, self.smi)
         os.makedirs(self.proc + "/pressure")
         self.load(1.5), self.memory(20), self.psi("memory", 0.0, 0.0), self.psi("io", 0.0, 0.0), self.cpu(0), self.gpu("20000")
 
@@ -42,9 +52,8 @@ class Machine:
         self.write("stat", "cpu  0 0 0 0 0 0 0 0 0 0\n" + "".join(f"cpu{c} {t} 0 0 999 0 0 0 0 0 0\n" for c in CPUS.split(",")))
     def gpu(self, say):
         with open(self.smi + ".new", "w") as f:
-            f.write(f"#!/bin/sh\n{say if ' ' in say else 'echo ' + say}\n")
-        os.chmod(self.smi + ".new", 0o755)
-        os.replace(self.smi + ".new", self.smi)
+            f.write(f"{say if ' ' in say else 'echo ' + say}\n")
+        os.replace(self.smi + ".new", self.smi + ".say")
 
     def start(self, *options, command=FAMILY):
         self.guard = subprocess.Popen(
@@ -234,6 +243,7 @@ class GuardTest(unittest.TestCase):
 
 def main():
     """The tests wait more than they work: run them side by side."""
+    subprocess.run([Machine().smi], capture_output=True, timeout=60)
     names = unittest.defaultTestLoader.getTestCaseNames(GuardTest)
 
     def one(name):
