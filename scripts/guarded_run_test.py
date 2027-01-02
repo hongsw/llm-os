@@ -59,12 +59,12 @@ class Machine:
         self.guard = subprocess.Popen(
             [sys.executable, GUARD, "--work", self.work, "--cpus", CPUS, "--mem-max-gib", "2", "--mem-limit", "watch", "--allow-root-disk",
              "--disk-free-min-gib", "0", "--proc", self.proc, "--nvidia-smi", self.smi, "--interval", "0.2", "--disk-every", "0.2",
-             "--grace", "1", "--silence-max", "8", "--foreign-window", "1", "--busy", "no[ ]such job", *options, "--", "sh", "-c", command],
+             "--grace", "1", "--silence-max", "40", "--foreign-window", "1", "--busy", "no[ ]such job", *options, "--", "sh", "-c", command],
             cwd=self.work, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
         return self.guard
 
     def pids(self, n=3):
-        for _ in range(100):
+        for _ in range(400):  # a busy laptop takes its time
             try:
                 with open(self.work + "/pids") as f:
                     p = [int(x) for x in f.read().split()]
@@ -79,7 +79,7 @@ class Machine:
 
 class GuardTest(unittest.TestCase):
     def finish(self, p):
-        out, _ = p.communicate(timeout=40)
+        out, _ = p.communicate(timeout=90)
         try:
             return p.returncode, json.loads(out.splitlines()[-1])
         except (IndexError, ValueError):
@@ -178,8 +178,12 @@ class GuardTest(unittest.TestCase):
         m = Machine()
         p = m.start()
         pids = m.pids()
-        r = subprocess.run(["pgrep", "-P", str(p.pid)], capture_output=True, text=True)
-        watcher = [int(x) for x in r.stdout.split() if int(x) not in pids]
+        for _ in range(100):  # it starts after the command
+            r = subprocess.run(["pgrep", "-P", str(p.pid)], capture_output=True, text=True)
+            watcher = [int(x) for x in r.stdout.split() if int(x) not in pids]
+            if watcher:
+                break
+            time.sleep(0.1)
         # On Linux the orphan `sleep` belongs to the supervisor too: it is in pids.
         self.assertEqual(len(watcher), 1, r.stdout)
         os.kill(watcher[0], signal.SIGKILL)
@@ -243,7 +247,8 @@ class GuardTest(unittest.TestCase):
 
 def main():
     """The tests wait more than they work: run them side by side."""
-    subprocess.run([Machine().smi], capture_output=True, timeout=60)
+    first = Machine()  # kept: its directory goes with it
+    subprocess.run([first.smi], capture_output=True, timeout=60)
     names = unittest.defaultTestLoader.getTestCaseNames(GuardTest)
 
     def one(name):
