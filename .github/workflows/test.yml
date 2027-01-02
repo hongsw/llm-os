@@ -28,6 +28,8 @@ jobs:
       - run: cc -O2 -Wall -Wextra -Werror -o /dev/null native/llmos_sound/llmos_sound.c -lm
       # The judges of the smoke and E2E tests against broken answers (a second).
       - run: python3 scripts/vmtest_test.py
+      # Every stop of the guard for measurements on a shared machine.
+      - run: python3 scripts/guarded_run_test.py
   # The C++ around llama.cpp (native/llama_shim), at the image's commit.
   native:
     runs-on: ubuntu-24.04
