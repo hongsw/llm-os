@@ -28,6 +28,20 @@ jobs:
       - run: cc -O2 -Wall -Wextra -Werror -o /dev/null native/llmos_sound/llmos_sound.c -lm
       # The judges of the smoke and E2E tests against broken answers (a second).
       - run: python3 scripts/vmtest_test.py
+  # Every stop of the guard for measurements on a shared machine, with the
+  # Python of linux-builder, real cgroups and real CPUs.
+  guard:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.14'
+      - run: |
+          sudo loginctl enable-linger "$USER"
+          export XDG_RUNTIME_DIR=/run/user/$(id -u) GUARD_TEST_ALL=1 PYTHONWARNINGS=error::DeprecationWarning
+          python3 --version && python3 scripts/guarded_run_test.py
   # The C++ around llama.cpp (native/llama_shim), at the image's commit.
   native:
     runs-on: ubuntu-24.04

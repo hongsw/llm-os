@@ -117,6 +117,88 @@ defmodule LlmOs.Asked do
     end
   end
 
+  @doc "Whether the text is a yes and nothing else (docs/gates/m4-tool-change.md, item 754)."
+  def bare_yes?(text) when is_binary(text),
+    do: Regex.match?(~r/\A\s*(?:네|예|응|그래|yes|yeah|yep|ok)[.!~]*\s*\z/iu, text)
+
+  def bare_yes?(_), do: false
+
+  @doc """
+  Whether an answer of the model is one direct question, in Korean or
+  English, whether to undo the last change of the two settings. A yes to it
+  asks for an approval card, so what is not plainly that is not: quoted or
+  reported words, another thing to undo, a second question or choice, more
+  to do than the undo, a question that a yes would answer with "no".
+  """
+  def undo_question?(text) when is_binary(text) and byte_size(text) <= 1200 do
+    text = plain(text)
+    bare = Regex.replace(~r/\(?\s*(?:\byes\s*(?:\/|or)\s*no\b|\by\s*\/\s*n\b|(?:예|네)\s*(?:\/|,|또는|혹은)\s*아니(?:요|오))\s*\)?\s*\??/iu, text, " ")
+    about = Enum.reduce([other_token(), other_temperature(), other_length()], bare, &String.replace(&2, &1, " "))
+
+    asks =
+      bare
+      |> String.split(~r/(?<=[!?…])\s*|(?<=\.)\s+|\n+/u, trim: true)
+      |> Enum.filter(&Regex.match?(~r/\?|까요?[\s.!~]*$/u, &1))
+
+    case asks do
+      [q] ->
+        LlmOs.Lang.detect(bare) in ["ko", "en"] and
+          not Regex.match?(~r/["`]|^\s*>|\b(?:example|translation)\b|예시|예를\s*들|번역|라고\s*(?:물|말|질문|답|하)/imu, bare) and
+          Regex.match?(~r/설정|기본\s*값|온도|max[_ ]?tokens?|토큰|길이|temperature|setting|length/iu, about) and
+          not Regex.match?(undo_other(), bare) and not Regex.match?(elsewhere(), bare) and
+          not Regex.match?(~r/유지|그대로|아니면|또는|혹은|둘\s*중|\b(?:keep|leave|or|which|whether|either)\b/iu, bare) and
+          length(Regex.scan(~r/까요?(?![가-힣])|\?/u, String.replace(q, ~r/까요?\s*\?/u, "까"))) == 1 and
+          (undo_asked_ko?(q) or undo_asked_en?(q))
+
+      _ ->
+        false
+    end
+  end
+
+  def undo_question?(_), do: false
+
+  @doc "The same, for a question that may name values: only those of the undo itself."
+  def undo_question?(text, before, after_) do
+    nums = text |> plain() |> digits() |> numbers()
+    values = fn m -> for v <- Map.values(m), is_number(v), do: v * 1.0 end
+    {was, back} = {values.(before), values.(after_)}
+
+    undo_question?(text) and Enum.all?(nums, &if(&1.target, do: &1.n in back, else: &1.n in was or &1.n in back))
+  end
+
+  # Settings of something else.
+  defp elsewhere,
+    do:
+      ~r/문서|이메일|메일|일정|캘린더|비밀번호|계정|알림|화면|네트워크|와이파이|번역|코드|글꼴|\b(?:documents?|docs?|e-?mails?|calendar|passwords?|accounts?|notifications?|display|network|wi-?fi|browser|privacy|code|essay|draft)\b/iu
+
+  # "… 되돌릴까요?", "되돌리시겠습니까?", "되돌려 드릴까요?", "되돌리는 것을
+  # 원하시나요?": the undo is the last verb, and nothing is joined to it.
+  defp undo_asked_ko?(q) do
+    with [_, before, between] <-
+           Regex.run(
+             ~r/\A(.*)(?:되돌|복원|복구|롤백|원상\s*복구|취소|무르|무를|(?:원래|이전|전)\s*(?:대로|으로|값으로|상태로|설정으로)\s*(?:돌리|돌릴|돌려|돌아))([가-힣\s]{0,16}?)(?:까요?|래요?|겠어요|겠습니까|원하시나요|원하세요|원하십니까|원하나요|으신가요|으세요|으십니까)\s*[?.!~\s]*\z/su,
+             q
+           ) do
+      not Regex.match?(~r/(?<!최)고\s(?!싶)|[가-힣]서\s|면서|까\s/u, before <> " ") and
+        not Regex.match?(~r/(?<!것|기)[을를]\s|지\s*(?:말|마|않)|않|(?<!싶)고\s(?!싶)|방법|(?:되돌)?린\s/u, between) and
+        not Regex.match?(~r/(?:기본\s*값|초기\s*(?:값|설정)|처음)\s*으로|어떻게|왜\s|언제|무엇|뭘|얼마|몇/u, q)
+    else
+      _ -> false
+    end
+  end
+
+  # "Should I undo …?", "Do you want me to revert …?", "Should … be undone?"
+  defp undo_asked_en?(q) do
+    asks =
+      ~r/\b(?:(?:should|shall|can|may|could)\s+(?:i|we)|(?:do|would)\s+you\s+(?:want|like|wish)(?:\s+(?:me|us))?\s+to|want\s+me\s+to|is\s+it\s+ok(?:ay)?\s+(?:to|if\s+i)|are\s+you\s+sure\s+(?:that\s+)?you\s+want(?:\s+me)?\s+to)\s+(?:(?:please|now|just|also|go\s+ahead\s+and)\s+)*(?:undo|revert|roll\s*back|roll\s+(?:\w+\s+){1,6}back|restore|cancel|go\s+back|put\s+(?:\w+\s+){1,6}back)\b|\b(?:should|shall)\s+(?:[\w'-]+\s+){1,10}be\s+(?:undone|reverted|rolled\s+back|restored)\b/iu
+
+    Regex.match?(asks, q) and
+      not Regex.match?(
+        ~r/\b(?:not|never|without|instead|how|why|when|what)\b|n't\b|\bto\s+(?:the\s+|its\s+|their\s+)?(?:default|factory|original|initial)|\band\s+(?!(?:the\s+|its\s+)?(?:temperature|max|length|settings?)\b)/iu,
+        Regex.replace(~r/\bgo\s+ahead\s+and\b/iu, q, " ")
+      )
+  end
+
   # The ones for which `f` holds, or all when it holds for none.
   defp narrow(list, f) do
     case Enum.filter(list, f) do
@@ -203,6 +285,9 @@ defmodule LlmOs.Asked do
 
   # One form for the same character: full-width digits, curly quotes.
   defp plain(words) do
+    # "1½" would become "11/2".
+    words = String.replace(words, ["½", "¼", "¾"], &(" " <> %{"½" => "1/2", "¼" => "1/4", "¾" => "3/4"}[&1]))
+
     (:unicode.characters_to_nfkc_binary(words) |> then(&if(is_binary(&1), do: &1, else: words)))
     |> String.replace(["’", "‘"], "'")
     |> String.replace(["“", "”", "「", "」", "«", "»"], "\"")
@@ -357,7 +442,7 @@ defmodule LlmOs.Asked do
   # A number said in a way that needs arithmetic or a guess.
   defp unclear,
     do:
-      ~r/(?:몇|수)\s?(?:십|백|천)|(?:두|세|네|\d)\s?배(?![가-힣]{2})|절반|반으로|\bdoubl|\btripl|\btwice\s+(?:the|as)\b|\bhal(?:f|ve)\b|\bby\s+\d|\d\s?(?:만큼|더\s|씩)|\d\s?만\s*(?:더\s*)?(?:올|높|낮|내|늘|줄)|\d\s*사이|\bbetween\s+\d|\d\s*(?:이?나|아니면|\bor(?:\s+maybe)?)\s*\d|\d\s+(?:more|less|higher|lower)\b/iu
+      ~r/(?:몇|수)\s?(?:십|백|천)|(?:두|세|네|\d)\s?배(?![가-힣]{2})|절반|반으로|\bdoubl|\btripl|\btwice\s+(?:the|as)\b|\bhal(?:f|ve)\b|\bby\s+\d|\d\s?(?:만큼|더\s|씩)|\d\s?만\s*(?:더\s*)?(?:올|높|낮|내|늘|줄)|\d\s*사이|\bbetween\s+\d|\d\s*(?:이?나|아니면|\bor(?:\s+maybe)?)\s*\d|\d\s+(?:more|less|higher|lower)\b|\band\s+(?:a|one|two|three)\s+(?:bit|little|third|quarter|fifth|sixth|eighth|tenth)s?\b|(?<![\d.\/])\d\/\d(?![\d\/])|\b(?:one|two|three|four|five|zero)\s+or\s+\d|\d\s+or\s+(?:maybe\s+)?(?:one|two|three|four|five|zero)\b/iu
 
   @ko_digits %{"영" => 0, "공" => 0, "제로" => 0, "일" => 1, "이" => 2, "삼" => 3, "사" => 4, "오" => 5, "육" => 6, "칠" => 7, "팔" => 8, "구" => 9}
   @ko_units %{"십" => 10, "백" => 100, "천" => 1000, "만" => 10_000}
@@ -407,7 +492,27 @@ defmodule LlmOs.Asked do
       {n, _} = Float.parse(s)
       whole(n * 1000)
     end)
+    |> halves()
     |> english()
+  end
+
+  # one and a half, 1 and a half, one-and-three-quarters, 1 1/2, "one and a
+  # half thousand". Half of something ("a half", "half of that") stays words,
+  # and is unclear.
+  defp halves(text) do
+    word = @en_words |> Map.drop(["a", "oh"]) |> Map.keys() |> Enum.join("|")
+    num = "(?:\\d{1,4}|(?:(?:#{word}|hundred|thousand)[\\s-]+){0,5}(?:#{word}|hundred|thousand))"
+    part = "(?:and|&)[\\s-]+(?:(?:an?|one)[\\s-]+)?(?:half|quarter)|(?:and|&)[\\s-]+three[\\s-]+quarters|1/2|1/4|3/4"
+
+    Regex.replace(
+      ~r/(?<![\w.\/-])(?<!\bpoint )(#{num})[\s-]+(#{part})(?![\w\/])(?:\s+(hundred|thousand)\b)?/iu,
+      text,
+      fn _, n, part, times ->
+        words = n |> String.downcase() |> String.split(~r/[\s-]+/, trim: true)
+        more = if part =~ ~r/three|3/i, do: 0.75, else: if(part =~ ~r/half|2/i, do: 0.5, else: 0.25)
+        whole((en_whole(words) + more) * %{"" => 1, "hundred" => 100, "thousand" => 1000}[String.downcase(times)])
+      end
+    )
   end
 
   defp replace(text, re, f), do: Regex.replace(re, text, fn s -> keep_space(s, f) end)

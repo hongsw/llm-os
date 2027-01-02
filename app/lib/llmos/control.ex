@@ -241,6 +241,34 @@ defmodule LlmOs.Control do
   """
   def revert_preview, do: GenServer.call(__MODULE__, :revert_preview)
 
+  @doc """
+  Puts a question on record that this machine is about to ask: whether to
+  undo the last change (`LlmOs.RevertQuestion`, item 754 in
+  docs/gates/m4-tool-change.md). `expect` is the revert the person is shown,
+  from `revert_preview/0`; `:error` if it is not the one due any more.
+
+  In memory only, for #{div(@ttl_ms, 1000)} s and one use. Any applied change
+  drops them all, and so does this server starting again.
+  """
+  def ask_revert(code, conversation, caller, expect),
+    do: question_call({:ask_revert, code, %{conversation: conversation, caller: caller}, expect})
+
+  @doc """
+  Takes such a question off the record, once, if the code, the conversation
+  and the caller are its own: `{:ok, before, after, expect}` (the revert, as
+  in `revert_preview/0`) or `:error`, which says no more than that.
+  """
+  def take_revert(code, conversation, caller),
+    do: question_call({:take_revert, code, %{conversation: conversation, caller: caller}})
+
+  # Without this server nothing can be verified. The exit would also carry
+  # the code and the fingerprint into a log.
+  defp question_call(msg) do
+    GenServer.call(__MODULE__, msg)
+  catch
+    :exit, _ -> :error
+  end
+
   @doc "Parks a stopped tool loop. Returns its approval id."
   def park(entry), do: GenServer.call(__MODULE__, {:park, entry})
 
@@ -368,6 +396,7 @@ defmodule LlmOs.Control do
       undo: [],
       applied: 0,
       pending: %{},
+      questions: %{},
       audit: [],
       seq: 0,
       dropped: 0,
@@ -401,7 +430,7 @@ defmodule LlmOs.Control do
     case record(s, "set", new, meta) do
       {:ok, s2} ->
         {:reply, {:ok, effective(s.overrides), effective(new), s2.seq},
-         %{s2 | overrides: new, undo: [s.overrides | s.undo], applied: s.applied + 1}}
+         %{s2 | overrides: new, undo: [s.overrides | s.undo], applied: s.applied + 1, questions: %{}}}
 
       {:error, _} = e ->
         {:reply, e, s}
@@ -434,7 +463,7 @@ defmodule LlmOs.Control do
       case record(s, "revert", prev, meta) do
         {:ok, s2} ->
           {:reply, {:ok, effective(s.overrides), effective(prev), s2.seq},
-           %{s2 | overrides: prev, undo: rest, applied: s.applied + 1}}
+           %{s2 | overrides: prev, undo: rest, applied: s.applied + 1, questions: %{}}}
 
         {:error, _} = e ->
           {:reply, e, s}
@@ -444,21 +473,33 @@ defmodule LlmOs.Control do
     end
   end
 
+  def handle_call({:ask_revert, code, who, %{from: from, to: to}}, _from, s) do
+    s = prune(s)
+
+    if s.overrides == from and match?([^to | _], s.undo),
+      do: {:reply, :ok, %{s | questions: put_capped(s.questions, code, who)}},
+      else: {:reply, :error, s}
+  end
+
+  # Looked up and used up in one call: of two yeses at once, one gets it.
+  def handle_call({:take_revert, code, who}, _from, s) do
+    s = prune(s)
+
+    with %{} = q <- s.questions[code],
+         true <- Map.delete(q, :parked_at) == who,
+         # A question is only there while the change it is about is the last.
+         [prev | _] <- s.undo do
+      revert = {:ok, effective(s.overrides), effective(prev), %{from: s.overrides, to: prev}}
+      {:reply, revert, %{s | questions: Map.delete(s.questions, code)}}
+    else
+      _ -> {:reply, :error, s}
+    end
+  end
+
   def handle_call({:park, entry}, _from, s) do
     s = prune(s)
     id = "apr_" <> Base.encode16(:crypto.strong_rand_bytes(12), case: :lower)
-    now = System.monotonic_time(:millisecond)
-
-    # Oldest out first when full: a flood of requests cannot grow memory.
-    pending =
-      if map_size(s.pending) >= @max_pending do
-        {old, _} = Enum.min_by(s.pending, fn {_, e} -> e.parked_at end)
-        Map.delete(s.pending, old)
-      else
-        s.pending
-      end
-
-    {:reply, id, %{s | pending: Map.put(pending, id, Map.put(entry, :parked_at, now))}}
+    {:reply, id, %{s | pending: put_capped(s.pending, id, entry)}}
   end
 
   def handle_call({:peek, id}, _from, s) do
@@ -479,6 +520,34 @@ defmodule LlmOs.Control do
     LlmOs.Store.forget()
     {:reply, :ok, fresh()}
   end
+
+  # What people said, and the codes of open questions, are not for a crash
+  # report in the log.
+  @impl true
+  def format_status(status) do
+    Map.new(status, fn
+      {:state, %{pending: p, questions: q} = s} -> {:state, %{s | pending: map_size(p), questions: map_size(q)}}
+      {:message, {:"$gen_call", from, msg}} when is_tuple(msg) -> {:message, {:"$gen_call", from, elem(msg, 0)}}
+      kv -> kv
+    end)
+  end
+
+  # Oldest out first when full: a flood of requests cannot grow memory.
+  defp put_capped(map, id, entry) do
+    map =
+      if map_size(map) >= @max_pending do
+        {old, _} = Enum.min_by(map, fn {_, e} -> e.parked_at end)
+        Map.delete(map, old)
+      else
+        map
+      end
+
+    Map.put(map, id, Map.put(entry, :parked_at, now()))
+  end
+
+  # Milliseconds that only go forward; a test puts its own clock here.
+  defp now, do: Application.get_env(:llmos, :control_clock, &monotonic/0).()
+  defp monotonic, do: System.monotonic_time(:millisecond)
 
   # An entry that changes no generation setting. `{{:ok, seq} | {:error, _}, s}`.
   defp note(s, fields) do
@@ -521,7 +590,8 @@ defmodule LlmOs.Control do
   end
 
   defp prune(s) do
-    now = System.monotonic_time(:millisecond)
-    %{s | pending: Map.reject(s.pending, fn {_, e} -> now - e.parked_at > @ttl_ms end)}
+    now = now()
+    fresh = &Map.reject(&1, fn {_, e} -> now - e.parked_at > @ttl_ms end)
+    %{s | pending: fresh.(s.pending), questions: fresh.(s.questions)}
   end
 end

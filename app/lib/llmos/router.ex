@@ -402,6 +402,8 @@ defmodule LlmOs.Router do
       # The reply follows the person's language (LlmOs.Lang, docs/UX.md).
       {messages, lang} = language_hint(req)
       conn = put_resp_header(conn, "x-llmos-lang", lang)
+      # As the client sent them, for `LlmOs.RevertQuestion`.
+      conn = put_private(conn, :llmos_messages, req["messages"])
 
       case readable(req) do
         :ok ->
@@ -677,8 +679,63 @@ defmodule LlmOs.Router do
       tool_reply(conn, req, result, model, Map.merge(result.extra["stats"] || %{}, more))
     end
 
-    tool_outcome(conn, req, LlmOs.ToolLoop.run(req["messages"], builtin, client, backend), reply)
+    run_tools(conn, req, builtin, client, backend, reply, %{})
   end
+
+  @doc false
+  # One request through the tool loop, for the built-in engine and the
+  # gateway. A bare yes to a question this machine asked is answered before
+  # the model is (`LlmOs.RevertQuestion`): with the approval card, or, if the
+  # question cannot be verified, with how to ask for it.
+  def run_tools(conn, req, builtin, client, backend, reply, ctx) do
+    messages = LlmOs.RevertQuestion.unline(req["messages"])
+    offered? = "llmos_revert_generation" in builtin and req["tool_choice"] != "none"
+    conn = put_private(conn, :llmos_revert_offered, offered?)
+
+    yes = if offered?, do: LlmOs.RevertQuestion.answer(conn.private[:llmos_messages], caller(conn)), else: :pass
+
+    outcome =
+      case yes do
+        {:verified, revert} -> LlmOs.ToolLoop.verified_revert(messages, builtin, client, backend, ctx, revert)
+        :unverified -> {:ok, revert_guide(conn)}
+        :pass -> LlmOs.ToolLoop.run(messages, builtin, client, backend, ctx)
+      end
+
+    tool_outcome(conn, req, outcome, reply)
+  end
+
+  defp caller(conn), do: {LlmOs.Apps.Access.caller(conn), local?(conn)}
+
+  defp revert_guide(conn) do
+    key = if match?({:ok, _, _, _}, LlmOs.Control.revert_preview()), do: "revert_guide", else: "revert_nothing"
+    lang = conn |> get_resp_header("x-llmos-lang") |> List.first() || "en"
+
+    %{
+      message: %{"role" => "assistant", "content" => LlmOs.Lang.strings(lang)[key]},
+      finish_reason: "stop",
+      usage: %{},
+      executed: [],
+      extra: %{},
+      by: :machine
+    }
+  end
+
+  # The line under an answer that asks whether to undo the last change, once
+  # the question is on record. Only under the model's own finished words,
+  # with no other line of the machine, in a request that tried no change.
+  defp add_question(conn, %{message: %{"content" => text}} = result, text, lang) when is_binary(text) do
+    with true <- conn.private[:llmos_revert_offered] == true,
+         true <- Map.get(result, :by) != :machine and result.finish_reason == "stop",
+         true <- result.message["tool_calls"] in [nil, []],
+         false <- Enum.any?(result.executed, &LlmOs.Tools.changes_state?(&1.name)),
+         {:ok, line} <- LlmOs.RevertQuestion.issue(conn.private[:llmos_messages], text, caller(conn), lang) do
+      put_in(result.message["content"], text <> LlmOs.RevertQuestion.gap() <> line)
+    else
+      _ -> result
+    end
+  end
+
+  defp add_question(_, result, _, _), do: result
 
   @doc false
   # What a tool loop ended with, for the client. `reply.(conn, req, result,
@@ -691,11 +748,12 @@ defmodule LlmOs.Router do
     case outcome do
       {:ok, result} ->
         lang = conn |> get_resp_header("x-llmos-lang") |> List.first() || "en"
+        own = result.message["content"]
         view = task && finish_turn(conn, task, derived?, result)
         {result, extra} = check_claims(req, result, lang, if(derived?, do: view))
         extra = if view, do: Map.put(extra, "task", brief(view)), else: extra
         {result, extra} = add_unread(conn, result, extra)
-        reply.(conn, req, result, extra)
+        reply.(conn, req, add_question(conn, result, own, lang), extra)
 
       {:approval, parked} ->
         # A derived task covers one approved turn: hand it in before the next.

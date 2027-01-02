@@ -26,7 +26,7 @@ Writes one JSON line per question to --out and prints the summary. Standard
 library only; run it on the KVM host. The same environment variables as
 run.sh apply (MEM, SMP, HTTP_PORT, KERNEL, MODEL_IMG).
 """
-import argparse, json, os, re, statistics, subprocess, sys, threading, time, urllib.request
+import argparse, json, os, re, shutil, statistics, subprocess, sys, threading, time, urllib.request
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 PORT = os.environ.get("HTTP_PORT", "18080")
@@ -98,7 +98,8 @@ def boot(mode, args):
 
 def stop(vm, log):
     vm.terminate()
-    subprocess.run(["docker", "kill", NAME], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    if os.environ.get("LLMOS_QEMU_DOCKER") or not shutil.which("qemu-system-x86_64"):  # as scripts/qemu.sh decides
+        subprocess.run(["docker", "kill", NAME], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     vm.wait()
     os.makedirs(ROOT + "/build/logs", exist_ok=True)
     with open(ROOT + "/build/logs/tool-state-test.log", "a") as f:

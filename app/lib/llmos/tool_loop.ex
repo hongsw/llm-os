@@ -38,18 +38,39 @@ defmodule LlmOs.ToolLoop do
   comes back (`set_aside/3`).
   """
   def run(messages, builtin, client_tools, backend, ctx \\ %{}) do
-    tools = Tools.definitions(builtin) ++ client_tools
+    loop(start(messages, builtin, client_tools, backend, ctx))
+  end
 
-    loop(%{
+  @doc """
+  The parked loop of a revert the person said yes to, when the machine has
+  verified its own question (`LlmOs.RevertQuestion.answer/2`). The model is
+  not asked. `revert` is what was shown with the question, so the card is
+  for that change or, if another came in between, stale.
+  """
+  def verified_revert(messages, builtin, client_tools, backend, ctx, revert) do
+    {args, summary} = Tools.revert_card(revert)
+    id = call_id()
+
+    {:approval,
+     %{
+       loop: start(messages, builtin, client_tools, backend, ctx),
+       reply: %{content: "", calls: [{id, @revert, "{}"}], usage: nil},
+       plan: [{id, @revert, "{}", {:change, args, summary}}],
+       added: [id]
+     }}
+  end
+
+  defp start(messages, builtin, client_tools, backend, ctx) do
+    %{
       messages: distrust(messages),
       words: user_words(messages),
-      tools: tools,
+      tools: Tools.definitions(builtin) ++ client_tools,
       backend: backend,
       ctx: ctx,
       round: 1,
       executed: [],
       usage: %{}
-    })
+    }
   end
 
   @doc """
@@ -184,7 +205,8 @@ defmodule LlmOs.ToolLoop do
   only. `arguments` are the ones that will be applied; when the machine held
   the model's to the user's words (`Tools.ground/2`), `model_arguments` has
   what the model wrote. A revert the machine asked for on the person's
-  words has `model_call`: nil when the model called no tool,
+  words has `model_call`: nil when the model called no tool (or was not
+  asked, `verified_revert/6`),
   `%{name, arguments}` when it called the set tool instead.
   """
   def asks(%{plan: plan} = parked) do

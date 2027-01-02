@@ -82,10 +82,7 @@ defmodule LlmOs.Gateway do
       Router.tool_reply(conn, req, result, result.extra["model"] || req["model"], more)
     end
 
-    outcome =
-      LlmOs.ToolLoop.run(req["messages"], builtin, client, backend, %{model: req["model"]})
-
-    Router.tool_outcome(conn, req, outcome, reply)
+    Router.run_tools(conn, req, builtin, client, backend, reply, %{model: req["model"]})
   end
 
   # The loop stops offering a change tool once the person's words did not

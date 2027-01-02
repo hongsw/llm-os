@@ -285,6 +285,11 @@ defmodule LlmOs.Lang do
         "No setting was changed, because the new value is not clear or out of range. Please say it again as one number: temperature from 0 to 2, max_tokens from 1 to 4096. The settings now: temperature {t}, max_tokens {m}.",
       "claim_unverified" =>
         "[llm-os check] This answer's claim about the settings does not match this machine's audit log (changed by this request: {done}). The settings now: temperature {t}, max_tokens {m}.",
+      "revert_line" =>
+        "[llm-os check] Answer \"yes\" to ask for approval to undo the last settings change: {values}. Good once, within 5 minutes. Code {code}",
+      "revert_guide" =>
+        "I could not verify the question you answered, so nothing was asked for and nothing was changed. To undo it, say so in your own words: \"Undo the last settings change\".",
+      "revert_nothing" => "There is no settings change to undo. Nothing was asked for and nothing was changed.",
       "unread_line" =>
         "[llm-os check] Earlier in this conversation there is something this model could not read: {kinds}.",
       "unread_image" => "an image",
@@ -336,6 +341,11 @@ defmodule LlmOs.Lang do
         "새 값을 확실히 읽지 못했거나 범위를 벗어나서 설정을 바꾸지 않았습니다. 숫자 하나로 다시 말해 주세요. temperature는 0에서 2, max_tokens는 1에서 4096까지입니다. 지금 설정: temperature {t}, max_tokens {m}.",
       "claim_unverified" =>
         "[llm-os 확인] 이 답이 말하는 설정 변경이나 값은 이 기계의 감사 로그와 맞지 않습니다(이 요청으로 바뀐 것: {done}). 지금 설정: temperature {t}, max_tokens {m}.",
+      "revert_line" =>
+        "[llm-os 확인] \"네\"라고 답하면 마지막 설정 변경을 되돌리는 승인을 요청합니다: {values}. 5분 안에 한 번만 쓸 수 있습니다. 확인 번호 {code}",
+      "revert_guide" =>
+        "답하신 질문을 확인하지 못해 아무것도 요청하거나 바꾸지 않았습니다. 되돌리려면 \"되돌려 줘\"라고 직접 말해 주세요.",
+      "revert_nothing" => "되돌릴 설정 변경이 없습니다. 아무것도 요청하거나 바꾸지 않았습니다.",
       "unread_line" => "[llm-os 확인] 대화 앞쪽에 이 모델이 읽지 못한 것이 있습니다: {kinds}.",
       "unread_image" => "이미지",
       "unread_audio" => "음성",

@@ -239,9 +239,8 @@ paths:
         with its own body; when built-in tools are named it comes back as
         502 `upstream_error`.
 
-        "Yes" to a revert question. Proposed (item 754): owner approval and
-        implementation are pending, the server does not do this yet. In a
-        request that names `llmos_revert_generation`, when the model's final
+        "Yes" to a revert question (item 754). Implemented; how often real
+        models get this far is not measured yet. In a request that names `llmos_revert_generation`, when the model's final
         answer is one direct question whether to undo the last change of the
         generation settings, and there is one to undo, the server records the
         question in memory and ends the answer with one line of its own: what
@@ -2086,9 +2085,9 @@ components:
                   last message ("되돌려 줘", "undo"): null when the model called
                   no tool, else the set call it made instead ({name,
                   arguments}). docs/gates/m4-tool-change.md, 되돌리기 요청.
-                  Proposed (item 754; owner approval and implementation
-                  pending): also null on the revert card a "yes" to a question
-                  this server verified asks for; the model is not asked then.
+                  Also null on the revert card a "yes" to a question this
+                  server verified asks for (item 754); the model is not asked
+                  then.
                   See `POST /v1/chat/completions`.
               summary:
                 type: string
