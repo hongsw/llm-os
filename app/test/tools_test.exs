@@ -585,6 +585,52 @@ defmodule LlmOs.ToolsTest do
           do: assert(Tools.revert_words?(w), w)
     end
 
+    test "ground: numbers and a half in English" do
+      t = &%{"temperature" => &1}
+
+      for {w, want} <- [
+            {"Set the temperature to one and a half", 1.5},
+            {"temperature one-and-a-half please", 1.5},
+            {"make the temperature 1 and a half", 1.5},
+            {"set the temperature to 1 1/2", 1.5},
+            {"set the temperature to 1½", 1.5},
+            {"raise the temperature to one and a quarter", 1.25},
+            {"raise the temperature to one and three quarters.", 1.75},
+            {"set the temperature to one point five", 1.5},
+            {"not two, set the temperature to one and a half", 1.5},
+            {"change the temperature from one and a half to one", 1.0},
+            {"set the temperature to zero and a half", 0.5}
+          ],
+          do: assert(Tools.ground(t.(0.5), w) == {:ok, t.(want)}, w)
+
+      assert Tools.ground(%{"max_tokens" => 1}, "set max_tokens to one and a half thousand") ==
+               {:ok, %{"max_tokens" => 1500}}
+
+      # Half of something, a range, a choice, a fraction that is not read, or
+      # a value out of range: nobody is asked to approve a guess.
+      for w <- [
+            "cut the temperature in half",
+            "set the temperature to a half",
+            "set the temperature to half of one and a half",
+            "set the temperature to one and a third",
+            "set the temperature to one and a bit",
+            "set the temperature to 1/2",
+            "set the temperature to two and a half",
+            "make the temperature one and a half times higher",
+            "raise the temperature by one and a half",
+            "set the temperature between one and a half and two",
+            "set the temperature to one or one and a half",
+            "set the temperature to one and a half or two"
+          ],
+          do: assert({:error, "unclear number" <> _} = Tools.ground(t.(0.5), w), w)
+
+      assert {:error, "unclear number" <> _} = Tools.ground(%{"max_tokens" => 1}, "set max_tokens to one and a half")
+
+      # Not about the setting.
+      for w <- ["What would a temperature of one and a half do?", "My son is one and a half."],
+          do: assert({:error, "not asked" <> _} = Tools.ground(t.(1.5), w), w)
+    end
+
     test "a long pasted text is judged in time" do
       for unit <- [
             "복구 작업을 하고 원래대로 한다고 적었다 ",
@@ -594,6 +640,7 @@ defmodule LlmOs.ToolsTest do
             "1,200,",
             "천 이백 만 ",
             "one hundred ",
+            "one and a half ",
             "5 ",
             "다. ",
             "\""

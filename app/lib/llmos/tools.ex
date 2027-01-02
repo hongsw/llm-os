@@ -222,7 +222,8 @@ defmodule LlmOs.Tools do
       case LlmOs.Control.revert_preview() do
         # What the administrator is shown is what will be undone, or nothing.
         {:ok, before, after_, expect} ->
-          {:ok, %{expect: expect}, "revert: " <> describe(before, after_)}
+          {args, summary} = revert_card({before, after_, expect})
+          {:ok, args, summary}
 
         {:error, :nothing_to_revert} ->
           {:error, "nothing to revert: no change has been approved since boot"}
@@ -231,6 +232,9 @@ defmodule LlmOs.Tools do
   end
 
   def prepare(name, _, _), do: {:error, "#{name} is not a change tool"}
+
+  @doc "The prepared arguments and the summary of a revert (`LlmOs.Control.revert_preview/0`)."
+  def revert_card({before, after_, expect}), do: {%{expect: expect}, "revert: " <> describe(before, after_)}
 
   # ------------------------------------------------ grounding in the user's words
 
